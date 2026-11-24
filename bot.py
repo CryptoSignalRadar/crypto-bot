@@ -17,12 +17,16 @@ exchange = ccxt.okx({"options": {"defaultType": "swap"}})
 
 
 def get_top_symbols():
-  tickers = exchange.fetch_tickers()
-  return [
-      s
-      for s, d in tickers.items()
-      if s.endswith("/USDT:USDT") and (d.get("quoteVolume") or 0) >= MIN_24H_VOLUME
-  ]
+    tickers = exchange.fetch_tickers()
+    symbols = []
+    for s, d in tickers.items():
+        if s.endswith("/USDT:USDT"):
+            vol = float(d.get("quoteVolume") or 0)
+            if vol == 0:
+                vol = float(d.get("baseVolume") or 0) * float(d.get("last") or 0)
+            if vol >= MIN_24H_VOLUME:
+                symbols.append(s)
+    return symbols
 
 
 def generate_chart(df, symbol, entry, tp, sl, filename="chart.png"):
