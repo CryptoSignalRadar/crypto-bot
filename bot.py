@@ -37,22 +37,34 @@ def get_binance_coins():
 
 
 def get_bybit_coins():
-    """Загружает список USDT-фьючерсов Bybit через домен api.bytick.com (без блокировки US IP)."""
-    try:
-        resp = requests.get(
-            "https://api.bytick.com/v5/market/instruments-info",
-            params={"category": "linear", "limit": 1000},
-            timeout=15,
-        )
-        data = resp.json()
-        return {
-            item["baseCoin"]
-            for item in data.get("result", {}).get("list", [])
-            if item.get("quoteCoin") == "USDT" and item.get("status") == "Trading"
-        }
-    except Exception as e:
-        print(f"Ошибка загрузки рынков Bybit: {e}")
-        return set()
+    """Загружает список USDT-фьючерсов Bybit через глобальные зеркала, доступные из US IP."""
+    endpoints = [
+        "https://api.bybit.nl/v5/market/instruments-info",
+        "https://api.bybit-global.com/v5/market/instruments-info",
+        "https://api.bybit.com/v5/market/instruments-info",
+    ]
+    headers = {"User-Agent": "Mozilla/5.0"}
+    for url in endpoints:
+        try:
+            resp = requests.get(
+                url,
+                params={"category": "linear", "limit": 1000},
+                headers=headers,
+                timeout=15,
+            )
+            if resp.status_code == 200 and resp.text.strip().startswith("{"):
+                data = resp.json()
+                coins = {
+                    item["baseCoin"]
+                    for item in data.get("result", {}).get("list", [])
+                    if item.get("quoteCoin") == "USDT" and item.get("status") == "Trading"
+                }
+                if coins:
+                    return coins
+        except Exception:
+            continue
+    print("Не удалось загрузить рынки Bybit ни с одного зеркала")
+    return set()
 
 
 def get_mexc_coins():
