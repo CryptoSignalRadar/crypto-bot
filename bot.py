@@ -1,3 +1,4 @@
+import json
 import os
 from datetime import datetime, timezone
 import ccxt
@@ -8,13 +9,61 @@ import requests
 
 TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
 CHANNEL_ID = os.environ["CHANNEL_ID"]
-REFERRAL_LINK = os.environ.get("REFERRAL_LINK", "https://www.binance.com")
+BINANCE_REF_LINK = os.environ.get("REFERRAL_LINK", "https://www.binance.com")
+BYBIT_REF_LINK = os.environ.get("BYBIT_REF_LINK", "https://www.bybit.com")
+MEXC_REF_LINK = os.environ.get("MEXC_REF_LINK", "https://www.mexc.com")
+OKX_REF_LINK = os.environ.get("OKX_REF_LINK", "https://www.okx.com")
 
 TIMEFRAME = "15m"
 MIN_24H_VOLUME = 15_000_000
 VOLUME_SPIKE_MULT = 3.0
 
 exchange = ccxt.okx({"options": {"defaultType": "swap"}})
+
+
+def get_exchange_coins(exchange_instance):
+    """Загружает множество базовых тикеров активных USDT-фьючерсов на бирже."""
+    try:
+        markets = exchange_instance.load_markets()
+        return {
+            m["base"]
+            for m in markets.values()
+            if m.get("quote") == "USDT" and m.get("active")
+        }
+    except Exception as e:
+        print(f"Ошибка загрузки рынков {exchange_instance.id}: {e}")
+        return set()
+
+
+def build_trade_buttons(clean_symbol, binance_coins, bybit_coins, mexc_coins, action_word="Торговать"):
+    """Формирует кнопки исключительно для тех бирж, где торгуется данная монета."""
+    buttons = []
+
+    if clean_symbol in binance_coins:
+        buttons.append([{
+            "text": f"⚡ {action_word} {clean_symbol} на Binance (-10% комиссия)",
+            "url": BINANCE_REF_LINK,
+        }])
+
+    if clean_symbol in bybit_coins:
+        buttons.append([{
+            "text": f"🟡 {action_word} {clean_symbol} на Bybit (бонус до $500)",
+            "url": BYBIT_REF_LINK,
+        }])
+
+    if clean_symbol in mexc_coins:
+        buttons.append([{
+            "text": f"🔵 {action_word} {clean_symbol} на MEXC (0% мейкер)",
+            "url": MEXC_REF_LINK,
+        }])
+
+    # OKX — источник сигнала, поэтому кнопка доступна всегда
+    buttons.append([{
+        "text": f"🔥 {action_word} {clean_symbol} на OKX (-20% комиссия)",
+        "url": OKX_REF_LINK,
+    }])
+
+    return {"inline_keyboard": buttons}
 
 
 def get_top_symbols(tickers):
@@ -49,7 +98,9 @@ def generate_chart(df, symbol, entry, tp, sl, filename="chart.png"):
     )
 
 
-def send_telegram_signal(symbol, direction, entry, tp1, tp2, sl, vol_ratio, rsi_val):
+def send_telegram_signal(
+    symbol, direction, entry, tp1, tp2, sl, vol_ratio, rsi_val, binance_coins, bybit_coins, mexc_coins
+):
     clean_symbol = symbol.split("/")[0]
     emoji = "🟢" if direction == "LONG" else "🔴"
 
@@ -64,12 +115,9 @@ def send_telegram_signal(symbol, direction, entry, tp1, tp2, sl, vol_ratio, rsi_
         f"<i>⚠️ Соблюдайте риск-менеджмент (1–2% на сделку).</i>"
     )
 
-    reply_markup = {
-        "inline_keyboard": [[{
-            "text": f"⚡ Торговать {clean_symbol} на Binance (-10% комиссия)",
-            "url": REFERRAL_LINK,
-        }]]
-    }
+    reply_markup = build_trade_buttons(
+        clean_symbol, binance_coins, bybit_coins, mexc_coins, action_word="Торговать"
+    )
 
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendPhoto"
     with open("chart.png", "rb") as photo:
@@ -77,12 +125,12 @@ def send_telegram_signal(symbol, direction, entry, tp1, tp2, sl, vol_ratio, rsi_
             "chat_id": CHANNEL_ID,
             "caption": caption,
             "parse_mode": "HTML",
-            "reply_markup": str(reply_markup).replace("'", '"'),
+            "reply_markup": json.dumps(reply_markup),
         }
         requests.post(url, data=payload, files={"photo": photo})
 
 
-def send_tp_report(symbol, direction, entry, target_price, tp_num):
+def send_tp_report(symbol, direction, entry, target_price, tp_num, binance_coins, bybit_coins, mexc_coins):
     clean_symbol = symbol.split("/")[0]
     if direction == "LONG":
         profit_pct = ((target_price - entry) / entry) * 100
@@ -97,12 +145,9 @@ def send_tp_report(symbol, direction, entry, target_price, tp_num):
         f"<i>Поздравляем всех, кто заходил в сделку! Часть позиции можно фиксировать, стоп — в безубыток.</i>"
     )
 
-    reply_markup = {
-        "inline_keyboard": [[{
-            "text": f"⚡ Открыть {clean_symbol} на Binance (-10% комиссия)",
-            "url": REFERRAL_LINK,
-        }]]
-    }
+    reply_markup = build_trade_buttons(
+        clean_symbol, binance_coins, bybit_coins, mexc_coins, action_word="Открыть"
+    )
 
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     requests.post(url, json={
@@ -148,14 +193,21 @@ def send_morning_digest(tickers):
         f"Ξ <b>ETH:</b> <code>${eth_price:,.1f}</code> ({eth_chg:+.2f}%)\n\n"
         f"🚀 <b>Топ роста за 24ч:</b>\n{gainers_txt}\n\n"
         f"📉 <b>Топ падения за 24ч:</b>\n{losers_txt}\n\n"
-        f"<i>Сканер работает 24/7. Ожидаем новые импульсы...</i>"
+        f"💡 <b>Торгуйте на выгодных условиях и не переплачивайте биржам!</b>\n"
+        f"Регистрируйтесь по нашим партнерским ссылкам ниже, чтобы забрать:\n"
+        f"• <b>Пожизненную скидку на комиссии до 20%</b> и <b>0% на мейкер-ордера</b> — на дистанции это сохраняет до четверти вашего депозита.\n"
+        f"• <b>Приветственные бонусы до $500</b> для новых аккаунтов на стартовый депозит.\n"
+        f"• <b>Мгновенный доступ ко всем монетам из сигналов</b> — от ликвидных топов до редких альткоинов и токенизированных акций.\n\n"
+        f"👇 <i>Выберите удобную площадку и подготовьте аккаунт до выхода следующего импульса:</i>"
     )
 
     reply_markup = {
-        "inline_keyboard": [[{
-            "text": "⚡ Торговать на Binance (-10% комиссия)",
-            "url": REFERRAL_LINK,
-        }]]
+        "inline_keyboard": [
+            [{"text": "⚡ Регистрация на Binance (-10% комиссия)", "url": BINANCE_REF_LINK}],
+            [{"text": "🟡 Регистрация на Bybit (бонус до $500)", "url": BYBIT_REF_LINK}],
+            [{"text": "🔵 Регистрация на MEXC (0% мейкер)", "url": MEXC_REF_LINK}],
+            [{"text": "🔥 Регистрация на OKX (-20% комиссия)", "url": OKX_REF_LINK}],
+        ]
     }
 
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
@@ -167,8 +219,7 @@ def send_morning_digest(tickers):
     })
 
 
-def check_past_signals_tp(df, symbol):
-    # Проверяем сигналы за последние 12 часов (от 48 до 2 свечей назад)
+def check_past_signals_tp(df, symbol, binance_coins, bybit_coins, mexc_coins):
     last_closed = df.iloc[-2]
     start_idx = max(21, len(df) - 50)
 
@@ -197,21 +248,20 @@ def check_past_signals_tp(df, symbol):
         else:
             continue
 
-        # Проверяем историю после сигнала до текущей закрытой свечи
         sub = df.iloc[i + 1 : len(df) - 2]
         if direction == "LONG":
             if not sub.empty and (sub["low"].min() <= sl):
-                continue  # Уже выбило по стопу ранее
+                continue
             hit_tp1_before = not sub.empty and (sub["high"].max() >= tp1)
             hit_tp2_before = not sub.empty and (sub["high"].max() >= tp2)
 
             if last_closed["low"] <= sl:
-                continue  # Выбило на текущей свече
+                continue
             if last_closed["high"] >= tp2 and not hit_tp2_before:
-                send_tp_report(symbol, direction, entry, tp2, 2)
+                send_tp_report(symbol, direction, entry, tp2, 2, binance_coins, bybit_coins, mexc_coins)
                 print(f"Отчет TP2 отправлен: {symbol}")
             elif last_closed["high"] >= tp1 and not hit_tp1_before:
-                send_tp_report(symbol, direction, entry, tp1, 1)
+                send_tp_report(symbol, direction, entry, tp1, 1, binance_coins, bybit_coins, mexc_coins)
                 print(f"Отчет TP1 отправлен: {symbol}")
         else:
             if not sub.empty and (sub["high"].max() >= sl):
@@ -222,19 +272,26 @@ def check_past_signals_tp(df, symbol):
             if last_closed["high"] >= sl:
                 continue
             if last_closed["low"] <= tp2 and not hit_tp2_before:
-                send_tp_report(symbol, direction, entry, tp2, 2)
+                send_tp_report(symbol, direction, entry, tp2, 2, binance_coins, bybit_coins, mexc_coins)
                 print(f"Отчет TP2 отправлен: {symbol}")
             elif last_closed["low"] <= tp1 and not hit_tp1_before:
-                send_tp_report(symbol, direction, entry, tp1, 1)
+                send_tp_report(symbol, direction, entry, tp1, 1, binance_coins, bybit_coins, mexc_coins)
                 print(f"Отчет TP1 отправлен: {symbol}")
 
 
 def analyze_market():
     tickers = exchange.fetch_tickers()
+    binance_coins = get_exchange_coins(ccxt.binanceusdm())
+    bybit_coins = get_exchange_coins(ccxt.bybit({"options": {"defaultType": "linear"}}))
+    mexc_coins = get_exchange_coins(ccxt.mexc({"options": {"defaultType": "swap"}}))
+
     send_morning_digest(tickers)
 
     symbols = get_top_symbols(tickers)
-    print(f"Сканирование {len(symbols)} монет...")
+    print(
+        f"Сканирование {len(symbols)} монет "
+        f"(Binance: {len(binance_coins)}, Bybit: {len(bybit_coins)}, MEXC: {len(mexc_coins)})..."
+    )
 
     for symbol in symbols:
         try:
@@ -245,10 +302,8 @@ def analyze_market():
             df["rsi"] = ta.rsi(df["close"], length=14)
             df["atr"] = ta.atr(df["high"], df["low"], df["close"], length=14)
 
-            # 1. Проверяем отработку целей TP1/TP2 по предыдущим сигналам
-            check_past_signals_tp(df, symbol)
+            check_past_signals_tp(df, symbol, binance_coins, bybit_coins, mexc_coins)
 
-            # 2. Ищем новые сигналы на последней закрытой свече
             last = df.iloc[-2]
             vol_ratio = last["volume"] / last["vol_ma20"]
 
@@ -273,7 +328,8 @@ def analyze_market():
 
             generate_chart(df, symbol, entry, tp1, sl)
             send_telegram_signal(
-                symbol, direction, entry, tp1, tp2, sl, vol_ratio, last["rsi"]
+                symbol, direction, entry, tp1, tp2, sl, vol_ratio, last["rsi"],
+                binance_coins, bybit_coins, mexc_coins
             )
             print(f"Отправлен сигнал: {symbol}")
         except Exception:
