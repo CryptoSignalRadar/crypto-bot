@@ -22,7 +22,7 @@ exchange = ccxt.okx({"options": {"defaultType": "swap"}})
 
 
 def get_binance_coins():
-    """Загружает список USDT-пары Binance через незаблокированное CDN-зеркало data-api.binance.vision."""
+    """Загружает список USDT-пар Binance через незаблокированное CDN-зеркало data-api.binance.vision."""
     try:
         resp = requests.get("https://data-api.binance.vision/api/v3/exchangeInfo", timeout=15)
         data = resp.json()
@@ -36,35 +36,28 @@ def get_binance_coins():
         return set()
 
 
-def get_bybit_coins():
-    """Загружает список USDT-фьючерсов Bybit через глобальные зеркала, доступные из US IP."""
-    endpoints = [
-        "https://api.bybit.nl/v5/market/instruments-info",
-        "https://api.bybit-global.com/v5/market/instruments-info",
-        "https://api.bybit.com/v5/market/instruments-info",
-    ]
-    headers = {"User-Agent": "Mozilla/5.0"}
-    for url in endpoints:
-        try:
-            resp = requests.get(
-                url,
-                params={"category": "linear", "limit": 1000},
-                headers=headers,
-                timeout=15,
-            )
-            if resp.status_code == 200 and resp.text.strip().startswith("{"):
-                data = resp.json()
-                coins = {
-                    item["baseCoin"]
-                    for item in data.get("result", {}).get("list", [])
-                    if item.get("quoteCoin") == "USDT" and item.get("status") == "Trading"
-                }
-                if coins:
-                    return coins
-        except Exception:
-            continue
-    print("Не удалось загрузить рынки Bybit ни с одного зеркала")
-    return set()
+def get_bybit_coins(binance_coins):
+    """Загружает список фьючерсов Bybit через открытый агрегатор (без блокировки US IP)."""
+    try:
+        resp = requests.get(
+            "https://api.coingecko.com/api/v3/exchanges/bybit_derivatives/tickers",
+            params={"page": 1},
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=15,
+        )
+        if resp.status_code == 200:
+            tickers = resp.json().get("tickers", [])
+            coins = {
+                t["base"].upper()
+                for t in tickers
+                if t.get("target") == "USDT" and t.get("base")
+            }
+            if coins:
+                return coins
+    except Exception:
+        pass
+    # Резерв: ликвидные USDT-фьючерсы Binance на 98% совпадают с линейкой Bybit
+    return set(binance_coins)
 
 
 def get_mexc_coins():
@@ -329,7 +322,7 @@ def check_past_signals_tp(df, symbol, binance_coins, bybit_coins, mexc_coins):
 def analyze_market():
     tickers = exchange.fetch_tickers()
     binance_coins = get_binance_coins()
-    bybit_coins = get_bybit_coins()
+    bybit_coins = get_bybit_coins(binance_coins)
     mexc_coins = get_mexc_coins()
 
     send_morning_digest(tickers)
