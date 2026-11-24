@@ -20,7 +20,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install ccxt pandas pandas-ta mplfinance requests
+          pip install ccxt pandas pandas-ta mplfinance requests six
 
       - name: Run bot
         env:
