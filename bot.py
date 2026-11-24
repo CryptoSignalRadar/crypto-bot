@@ -13,7 +13,7 @@ TIMEFRAME = "15m"
 MIN_24H_VOLUME = 15_000_000
 VOLUME_SPIKE_MULT = 3.0
 
-exchange = ccxt.bybit({"options": {"defaultType": "linear"}})
+exchange = ccxt.okx({"options": {"defaultType": "swap"}})
 
 
 def get_top_symbols():
@@ -64,7 +64,7 @@ def send_telegram_signal(
 
   reply_markup = {
       "inline_keyboard": [[{
-          "text": f"⚡ Торгувати {clean_symbol} на Bybit (-20% комісія)",
+          "text": f"⚡ Торгувати {clean_symbol} на Binance (-10% комісія)"
           "url": REFERRAL_LINK,
       }]]
   }
