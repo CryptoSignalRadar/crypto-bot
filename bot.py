@@ -64,7 +64,7 @@ def send_telegram_signal(
 
   reply_markup = {
       "inline_keyboard": [[{
-          "text": f"⚡ Торгувати {clean_symbol} на Binance (-10% комісія)"
+          "text": f"⚡ Торгувати {clean_symbol} на Binance (-10% комісія)",
           "url": REFERRAL_LINK,
       }]]
   }
