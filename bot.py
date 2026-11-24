@@ -21,7 +21,7 @@ def get_top_symbols():
   return [
       s
       for s, d in tickers.items()
-      if s.endswith("/USDT:USDT") and d.get("quoteVolume", 0) >= MIN_24H_VOLUME
+      if s.endswith("/USDT:USDT") and (d.get("quoteVolume") or 0) >= MIN_24H_VOLUME:
   ]
 
 
