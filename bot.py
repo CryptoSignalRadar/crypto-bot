@@ -21,17 +21,52 @@ VOLUME_SPIKE_MULT = 3.0
 exchange = ccxt.okx({"options": {"defaultType": "swap"}})
 
 
-def get_exchange_coins(exchange_instance):
-    """Загружает множество базовых тикеров активных USDT-фьючерсов на бирже."""
+def get_binance_coins():
+    """Загружает список USDT-пары Binance через незаблокированное CDN-зеркало data-api.binance.vision."""
     try:
-        markets = exchange_instance.load_markets()
+        resp = requests.get("https://data-api.binance.vision/api/v3/exchangeInfo", timeout=15)
+        data = resp.json()
+        return {
+            s["baseAsset"]
+            for s in data.get("symbols", [])
+            if s.get("quoteAsset") == "USDT" and s.get("status") == "TRADING"
+        }
+    except Exception as e:
+        print(f"Ошибка загрузки рынков Binance: {e}")
+        return set()
+
+
+def get_bybit_coins():
+    """Загружает список USDT-фьючерсов Bybit через домен api.bytick.com (без блокировки US IP)."""
+    try:
+        resp = requests.get(
+            "https://api.bytick.com/v5/market/instruments-info",
+            params={"category": "linear", "limit": 1000},
+            timeout=15,
+        )
+        data = resp.json()
+        return {
+            item["baseCoin"]
+            for item in data.get("result", {}).get("list", [])
+            if item.get("quoteCoin") == "USDT" and item.get("status") == "Trading"
+        }
+    except Exception as e:
+        print(f"Ошибка загрузки рынков Bybit: {e}")
+        return set()
+
+
+def get_mexc_coins():
+    """Загружает множество базовых тикеров активных USDT-фьючерсов на MEXC."""
+    try:
+        mexc = ccxt.mexc({"options": {"defaultType": "swap"}})
+        markets = mexc.load_markets()
         return {
             m["base"]
             for m in markets.values()
             if m.get("quote") == "USDT" and m.get("active")
         }
     except Exception as e:
-        print(f"Ошибка загрузки рынков {exchange_instance.id}: {e}")
+        print(f"Ошибка загрузки рынков MEXC: {e}")
         return set()
 
 
@@ -281,9 +316,9 @@ def check_past_signals_tp(df, symbol, binance_coins, bybit_coins, mexc_coins):
 
 def analyze_market():
     tickers = exchange.fetch_tickers()
-    binance_coins = get_exchange_coins(ccxt.binanceusdm())
-    bybit_coins = get_exchange_coins(ccxt.bybit({"options": {"defaultType": "linear"}}))
-    mexc_coins = get_exchange_coins(ccxt.mexc({"options": {"defaultType": "swap"}}))
+    binance_coins = get_binance_coins()
+    bybit_coins = get_bybit_coins()
+    mexc_coins = get_mexc_coins()
 
     send_morning_digest(tickers)
 
