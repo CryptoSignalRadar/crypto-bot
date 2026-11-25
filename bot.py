@@ -360,7 +360,8 @@ def send_telegram_signal(
     return True
 
 
-def send_tp_report(symbol, direction, entry, target_price, tp_num, binance_coins, bybit_coins, mexc_coins):
+def send_tp_report(symbol, direction, entry, target_price, tp_num):
+    """Информационный отчет о достижении цели TP без торговых кнопок."""
     clean_symbol = symbol.split("/")[0]
     if direction == "LONG":
         profit_pct = ((target_price - entry) / entry) * 100
@@ -383,17 +384,11 @@ def send_tp_report(symbol, direction, entry, target_price, tp_num, binance_coins
         f"<i>{advice}</i>"
     )
 
-    reply_markup = build_trade_buttons(
-        clean_symbol, binance_coins, bybit_coins, mexc_coins, action_word="Открыть"
-    )
-
     body = {
         "chat_id": CHANNEL_ID,
         "text": text,
         "parse_mode": "HTML",
     }
-    if reply_markup:
-        body["reply_markup"] = reply_markup
 
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     r = requests.post(url, json=body, timeout=20)
@@ -403,7 +398,8 @@ def send_tp_report(symbol, direction, entry, target_price, tp_num, binance_coins
     return True
 
 
-def send_sl_report(symbol, direction, entry, sl_price, binance_coins, bybit_coins, mexc_coins):
+def send_sl_report(symbol, direction, entry, sl_price):
+    """Информационный отчет о срабатывании стопа SL без торговых кнопок."""
     clean_symbol = symbol.split("/")[0]
     loss_pct = abs((sl_price - entry) / entry) * 100
 
@@ -416,17 +412,11 @@ def send_sl_report(symbol, direction, entry, sl_price, binance_coins, bybit_coin
         f"<i>Именно для таких сценариев нужен жесткий стоп и риск 1–2% на сделку — сохраняем депозит для следующих импульсов.</i>"
     )
 
-    reply_markup = build_trade_buttons(
-        clean_symbol, binance_coins, bybit_coins, mexc_coins, action_word="Открыть"
-    )
-
     body = {
         "chat_id": CHANNEL_ID,
         "text": text,
         "parse_mode": "HTML",
     }
-    if reply_markup:
-        body["reply_markup"] = reply_markup
 
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     r = requests.post(url, json=body, timeout=20)
@@ -716,7 +706,7 @@ def send_scheduled_digests(tickers, symbols):
     print(f"Статус сводки ({header}): {r.status_code} {r.text if not r.ok else 'OK'}")
 
 
-def check_past_signals_tp(df, symbol, binance_coins, bybit_coins, mexc_coins):
+def check_past_signals_tp(df, symbol):
     reports_sent = 0
     last_closed = df.iloc[-2]
     prev_closed = df.iloc[-3] if len(df) >= 3 else None
@@ -743,19 +733,17 @@ def check_past_signals_tp(df, symbol, binance_coins, bybit_coins, mexc_coins):
 
             if last_closed["low"] <= sl and not hit_tp1_before:
                 prev_hit_sl = prev_closed is not None and prev_closed["low"] <= sl
-                if not prev_hit_sl and send_sl_report(
-                    symbol, direction, entry, sl, binance_coins, bybit_coins, mexc_coins
-                ):
+                if not prev_hit_sl and send_sl_report(symbol, direction, entry, sl):
                     reports_sent += 1
                     print(f"Отчет SL отправлен: {symbol}")
                 continue
 
             if last_closed["high"] >= tp2 and not hit_tp2_before:
-                if send_tp_report(symbol, direction, entry, tp2, 2, binance_coins, bybit_coins, mexc_coins):
+                if send_tp_report(symbol, direction, entry, tp2, 2):
                     reports_sent += 1
                     print(f"Отчет TP2 отправлен: {symbol}")
             elif last_closed["high"] >= tp1 and not hit_tp1_before:
-                if send_tp_report(symbol, direction, entry, tp1, 1, binance_coins, bybit_coins, mexc_coins):
+                if send_tp_report(symbol, direction, entry, tp1, 1):
                     reports_sent += 1
                     print(f"Отчет TP1 отправлен: {symbol}")
         else:
@@ -768,19 +756,17 @@ def check_past_signals_tp(df, symbol, binance_coins, bybit_coins, mexc_coins):
 
             if last_closed["high"] >= sl and not hit_tp1_before:
                 prev_hit_sl = prev_closed is not None and prev_closed["high"] >= sl
-                if not prev_hit_sl and send_sl_report(
-                    symbol, direction, entry, sl, binance_coins, bybit_coins, mexc_coins
-                ):
+                if not prev_hit_sl and send_sl_report(symbol, direction, entry, sl):
                     reports_sent += 1
                     print(f"Отчет SL отправлен: {symbol}")
                 continue
 
             if last_closed["low"] <= tp2 and not hit_tp2_before:
-                if send_tp_report(symbol, direction, entry, tp2, 2, binance_coins, bybit_coins, mexc_coins):
+                if send_tp_report(symbol, direction, entry, tp2, 2):
                     reports_sent += 1
                     print(f"Отчет TP2 отправлен: {symbol}")
             elif last_closed["low"] <= tp1 and not hit_tp1_before:
-                if send_tp_report(symbol, direction, entry, tp1, 1, binance_coins, bybit_coins, mexc_coins):
+                if send_tp_report(symbol, direction, entry, tp1, 1):
                     reports_sent += 1
                     print(f"Отчет TP1 отправлен: {symbol}")
 
@@ -889,7 +875,7 @@ def analyze_market():
             df["rsi"] = ta.rsi(df["close"], length=14)
             df["atr"] = ta.atr(df["high"], df["low"], df["close"], length=14)
 
-            reports_sent += check_past_signals_tp(df, symbol, binance_coins, bybit_coins, mexc_coins)
+            reports_sent += check_past_signals_tp(df, symbol)
 
             last = df.iloc[-2]
             vol_ma = last["vol_ma20"]
