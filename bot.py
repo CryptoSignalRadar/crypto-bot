@@ -229,7 +229,7 @@ def build_trade_buttons(clean_symbol, binance_coins, bybit_coins, mexc_coins, ac
     u_mexc = clean_url(MEXC_REF_LINK)
     if clean_symbol in mexc_coins and u_mexc:
         buttons.append([{
-            "text": f"🔵 {action_word} {clean_symbol} на MEXC (0% мейкер)",
+            "text": f"🔵 {action_word} {clean_symbol} на MEXC",
             "url": u_mexc,
         }])
 
@@ -611,7 +611,7 @@ def build_referral_keyboard():
     for text_btn, raw_link in [
         ("⚡ Регистрация на Binance (-10% комиссия)", BINANCE_REF_LINK),
         ("🟡 Регистрация на Bybit (бонус до $500)", BYBIT_REF_LINK),
-        ("🔵 Регистрация на MEXC (0% мейкер)", MEXC_REF_LINK),
+        ("🔵 Регистрация на MEXC", MEXC_REF_LINK),
         ("🔥 Регистрация на OKX (-20% комиссия)", OKX_REF_LINK),
     ]:
         valid_link = clean_url(raw_link)
@@ -686,7 +686,7 @@ def send_scheduled_digests(tickers, symbols):
         f"{tp_stats_txt}\n\n"
         f"💡 <b>Торгуйте на выгодных условиях и не переплачивайте биржам!</b>\n"
         f"Регистрируйтесь по нашим партнерским ссылкам ниже, чтобы забрать:\n"
-        f"• <b>Пожизненную скидку на комиссии до 20%</b> и <b>0% на мейкер-ордера</b> — на дистанции это сохраняет до четверти вашего депозита.\n"
+        f"• <b>Пожизненную скидку на комиссии до 20%</b> — на дистанции это сохраняет часть вашего депозита.\n"
         f"• <b>Приветственные бонусы до $500</b> для новых аккаунтов на стартовый депозит.\n"
         f"• <b>Мгновенный доступ ко всем монетам из сигналов</b> — от ликвидных топов до редких альткоинов и токенизированных акций.\n\n"
         f"👇 <i>Выберите удобную площадку и подготовьте аккаунт до выхода следующего импульса:</i>"
