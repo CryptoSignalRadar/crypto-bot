@@ -21,6 +21,7 @@ MIN_24H_VOLUME = 15_000_000
 VOLUME_SPIKE_MULT = 3.2
 MIN_BODY_RATIO = 0.40
 REQUIRE_HTF_TREND = True
+MAX_SIGNALS_PER_RUN = 3
 RADAR_SPIKE_MULT = 2.2
 RADAR_MIN_COINS = 5
 LOOKBACK_24H_BARS = 96  # 24 часа на 15m таймфрейме
@@ -330,14 +331,16 @@ def send_tp_report(symbol, direction, entry, target_price, tp_num, binance_coins
     else:
         profit_pct = ((entry - target_price) / entry) * 100
 
-    advice = (
-        "Рекомендуется зафиксировать часть позиции и перенести стоп в безубыток (Entry)."
-        if tp_num == 1
-        else "Отличное сопровождение импульса — можно зафиксировать основную часть прибыли или тянуть остаток."
-    )
+    if tp_num == 1:
+        status_line = "<b>Статус сделки:</b> TP1 взят — рекомендуется зафиксировать часть и перевести SL в БУ (Entry)."
+        advice = "Риск по сделке снят при сохранении потенциала к TP2 и TP3."
+    else:
+        status_line = f"<b>Статус сделки:</b> Цель TP{tp_num} достигнута — импульс отработал уверенно."
+        advice = "Можно зафиксировать основную часть прибыли или сопровождать остаток до TP3."
 
     text = (
         f"✅ <b>ОТЧЕТ ПО СИГНАЛУ: #{clean_symbol} ({direction})</b>\n\n"
+        f"📌 {status_line}\n"
         f"🎯 <b>Достигнута Цель {tp_num} (TP{tp_num}):</b> <code>{target_price}</code>\n"
         f"💰 <b>Цена входа была:</b> <code>{entry}</code>\n"
         f"📈 <b>Чистое движение:</b> <b>+{profit_pct:.2f}%</b> (без учета плеча)\n\n"
@@ -370,6 +373,7 @@ def send_sl_report(symbol, direction, entry, sl_price, binance_coins, bybit_coin
 
     text = (
         f"🛑 <b>ОТЧЕТ ПО РИСКУ: #{clean_symbol} ({direction})</b>\n\n"
+        f"📌 <b>Статус сделки:</b> Закрыто по Стопу (SL) до достижения TP1.\n"
         f"❌ <b>Цена достигла Стопа (SL):</b> <code>{sl_price}</code>\n"
         f"💰 <b>Цена входа была:</b> <code>{entry}</code>\n"
         f"📉 <b>Движение против входа:</b> <b>-{loss_pct:.2f}%</b> (без учета плеча)\n\n"
@@ -559,14 +563,21 @@ def send_scheduled_digests(tickers, symbols):
             if vol == 0:
                 vol = float(d.get("baseVolume") or 0) * float(d.get("last") or 0)
             if vol >= MIN_24H_VOLUME and d.get("percentage") is not None:
-                movers.append((s.split("/")[0], float(d["percentage"])))
+                movers.append((s.split("/")[0], float(d["percentage"]), vol))
 
     movers.sort(key=lambda x: x[1], reverse=True)
     top_gainers = movers[:3]
     top_losers = movers[-3:][::-1]
 
-    gainers_txt = "\n".join([f"🟢 <b>#{sym}</b>: +{chg:.1f}%" for sym, chg in top_gainers])
-    losers_txt = "\n".join([f"🔴 <b>#{sym}</b>: {chg:.1f}%" for sym, chg in top_losers])
+    strongest = max(movers, key=lambda x: abs(x[1])) if movers else None
+    highlight_txt = (
+        f"⚡️ <b>Главный импульс за 24ч:</b> <b>#{strongest[0]}</b> ({strongest[1]:+.1f}%)\n\n"
+        if strongest
+        else ""
+    )
+
+    gainers_txt = "\n".join([f"🟢 <b>#{sym}</b>: +{chg:.1f}%" for sym, chg, _ in top_gainers])
+    losers_txt = "\n".join([f"🔴 <b>#{sym}</b>: {chg:.1f}%" for sym, chg, _ in top_losers])
 
     stats = collect_24h_tp_stats(symbols)
     total = stats["total"]
@@ -588,6 +599,7 @@ def send_scheduled_digests(tickers, symbols):
         f"{header}\n\n"
         f"₿ <b>BTC:</b> <code>${btc_price:,.1f}</code> ({btc_chg:+.2f}%)\n"
         f"Ξ <b>ETH:</b> <code>${eth_price:,.1f}</code> ({eth_chg:+.2f}%)\n\n"
+        f"{highlight_txt}"
         f"🚀 <b>Топ роста за 24ч:</b>\n{gainers_txt}\n\n"
         f"📉 <b>Топ падения за 24ч:</b>\n{losers_txt}\n\n"
         f"{tp_stats_txt}\n\n"
@@ -769,7 +781,8 @@ def analyze_market():
     signals_sent = 0
     reports_sent = 0
     radar_hits = []
-    sent_in_run = set()
+    candidate_signals = []
+    seen_symbols = set()
 
     print(
         f"Сканирование {len(symbols)} монет "
@@ -799,7 +812,7 @@ def analyze_market():
                         "chg_15m": chg_15m,
                     })
 
-            if symbol in sent_in_run:
+            if symbol in seen_symbols:
                 continue
 
             direction = detect_signal_direction(last)
@@ -815,32 +828,54 @@ def analyze_market():
             entry = float(last["close"])
             sl, tp1, tp2, tp3 = calc_levels(entry, atr, direction)
 
-            generate_chart(df, symbol, entry, tp1, tp2, tp3, sl)
+            seen_symbols.add(symbol)
+            candidate_signals.append({
+                "symbol": symbol,
+                "df": df,
+                "direction": direction,
+                "entry": entry,
+                "tp1": tp1,
+                "tp2": tp2,
+                "tp3": tp3,
+                "sl": sl,
+                "vol_ratio": vol_ratio,
+                "rsi": float(last["rsi"]),
+                "htf_text": htf_text,
+            })
+        except Exception as e:
+            print(f"Ошибка при обработке {symbol}: {e}")
+            continue
+
+    candidate_signals.sort(key=lambda item: item["vol_ratio"], reverse=True)
+    for sig in candidate_signals[:MAX_SIGNALS_PER_RUN]:
+        try:
+            generate_chart(
+                sig["df"], sig["symbol"], sig["entry"], sig["tp1"], sig["tp2"], sig["tp3"], sig["sl"]
+            )
             if send_telegram_signal(
-                symbol,
-                direction,
-                entry,
-                tp1,
-                tp2,
-                tp3,
-                sl,
-                vol_ratio,
-                last["rsi"],
-                htf_text,
+                sig["symbol"],
+                sig["direction"],
+                sig["entry"],
+                sig["tp1"],
+                sig["tp2"],
+                sig["tp3"],
+                sig["sl"],
+                sig["vol_ratio"],
+                sig["rsi"],
+                sig["htf_text"],
                 binance_coins,
                 bybit_coins,
                 mexc_coins,
             ):
                 signals_sent += 1
-                sent_in_run.add(symbol)
-                print(f"Отправлен сигнал: {symbol}")
+                print(f"Отправлен сигнал: {sig['symbol']}")
         except Exception as e:
-            print(f"Ошибка при обработке {symbol}: {e}")
-            continue
+            print(f"Ошибка при отправке сигнала {sig['symbol']}: {e}")
 
     radar_sent = 1 if send_market_radar(radar_hits) else 0
     print(
-        f"Итог прогона: новых сигналов — {signals_sent}, "
+        f"Итог прогона: новых сигналов — {signals_sent} "
+        f"(кандидатов: {len(candidate_signals)}, лимит: {MAX_SIGNALS_PER_RUN}), "
         f"отчетов TP/SL — {reports_sent}, радаров — {radar_sent}."
     )
 
