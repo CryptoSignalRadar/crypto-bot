@@ -26,6 +26,42 @@ RADAR_SPIKE_MULT = 2.2
 RADAR_MIN_COINS = 5
 LOOKBACK_24H_BARS = 96  # 24 часа на 15m таймфрейме
 
+ENABLE_QUIET_CONTENT = True
+QUIET_CARD_INTERVAL_HOURS = 4
+
+EDUCATIONAL_CARDS = [
+    (
+        "📏 <b>Зачем бот считает TP и SL через ATR, а не в фиксированных %</b>",
+        "Волатильность у разных монет отличается в разы: то, что для спокойной пары является пробоем, для активного альта — обычный рыночный шум.\n\n"
+        "• <b>ATR (14)</b> измеряет средний ход цены за последние свечи.\n"
+        "• Стоп и цели подстраиваются под текущую динамику инструмента, а не ставятся «на глаз».",
+    ),
+    (
+        "🧭 <b>Почему важен контекст старшего таймфрейма 1H</b>",
+        "Импульс на <code>15m</code> часто отрабатывает заметно увереннее, когда совпадает с направлением старшего тренда.\n\n"
+        "• Совпадение с трендом <code>1H</code> снижает риск зайти в коррекцию против основного движения.\n"
+        "• Если старший график тянет в другую сторону, импульсы чаще сталкиваются с фиксацией прибыли.",
+    ),
+    (
+        "🎯 <b>Логика целей TP1 → TP2 → TP3 и перевода в безубыток</b>",
+        "Вход в рынок — лишь половина дела; результат серии сделок определяет сопровождение.\n\n"
+        "• На <b>TP1</b> логично зафиксировать часть объёма и перенести <b>SL</b> в безубыток (<code>Entry</code>).\n"
+        "• Это защищает депозит и позволяет спокойно сопровождать остаток к <b>TP2</b> и <b>TP3</b>.",
+    ),
+    (
+        "🕯️ <b>Зачем нужен фильтр тела свечи и коридора RSI</b>",
+        "Резкий всплеск объёма не всегда означает здоровое продолжение движения.\n\n"
+        "• Длинные тени и слабое тело свечи часто говорят о сборе ликвидности и быстром откате.\n"
+        "• Рабочий коридор <b>RSI (14)</b> помогает не запрыгивать в уже перегретый или истощённый импульс.",
+    ),
+    (
+        "🛡️ <b>Риск на сделку 1–2% и дисциплина в «тихие» часы</b>",
+        "Отсутствие сигналов в течение нескольких часов — нормальная часть работы фильтра, а не сбой.\n\n"
+        "• Алгоритм пропускает слабые и шумные сетапы, чтобы не тратить риск на сомнительные входы.\n"
+        "• Жёсткий <b>SL</b> и лимит риска <b>1–2%</b> позволяют пережить серию стопов без критической просадки.",
+    ),
+]
+
 exchange = ccxt.okx({"options": {"defaultType": "swap"}})
 
 
@@ -438,6 +474,61 @@ def send_market_radar(radar_hits):
         print(f"Ошибка отправки радара активности: {r.status_code} {r.text}")
         return False
     print(f"Отправлен радар активности по {len(radar_hits)} парам.")
+    return True
+
+
+def send_quiet_educational_card(tickers):
+    """Публикует обучающую заметку в редкие окна, когда за прогон нет сигналов, отчетов и радара."""
+    if not ENABLE_QUIET_CONTENT or not EDUCATIONAL_CARDS:
+        return False
+
+    now_utc = datetime.now(timezone.utc)
+    if now_utc.hour % QUIET_CARD_INTERVAL_HOURS != 0 or now_utc.minute >= 45:
+        return False
+
+    day_of_year = now_utc.timetuple().tm_yday
+    slot_idx = (day_of_year * (24 // QUIET_CARD_INTERVAL_HOURS)) + (now_utc.hour // QUIET_CARD_INTERVAL_HOURS)
+    title, body_txt = EDUCATIONAL_CARDS[slot_idx % len(EDUCATIONAL_CARDS)]
+
+    green_cnt = 0
+    red_cnt = 0
+    for s, d in tickers.items():
+        if s.endswith("/USDT:USDT") and d.get("percentage") is not None:
+            vol = float(d.get("quoteVolume") or 0)
+            if vol == 0:
+                vol = float(d.get("baseVolume") or 0) * float(d.get("last") or 0)
+            if vol >= MIN_24H_VOLUME:
+                chg = float(d["percentage"])
+                if chg > 0:
+                    green_cnt += 1
+                elif chg < 0:
+                    red_cnt += 1
+
+    breadth_line = ""
+    if (green_cnt + red_cnt) > 0:
+        breadth_line = (
+            f"\n\n📊 <b>Фон ликвидных пар (24ч):</b> в плюсе <b>{green_cnt}</b>, в минусе <b>{red_cnt}</b>."
+        )
+
+    text = (
+        f"🎓 <b>РАЗБОР В ПАУЗЕ МЕЖДУ СИГНАЛАМИ</b>\n\n"
+        f"{title}\n\n"
+        f"{body_txt}"
+        f"{breadth_line}\n\n"
+        f"<i>Сигналов в этот прогон нет — алгоритм ждёт чистого импульса с объёмом и подтверждением.</i>"
+    )
+
+    body = {
+        "chat_id": CHANNEL_ID,
+        "text": text,
+        "parse_mode": "HTML",
+    }
+    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
+    r = requests.post(url, json=body, timeout=20)
+    if not r.ok:
+        print(f"Ошибка отправки обучающей карточки: {r.status_code} {r.text}")
+        return False
+    print("Отправлена обучающая карточка в паузе.")
     return True
 
 
@@ -873,10 +964,15 @@ def analyze_market():
             print(f"Ошибка при отправке сигнала {sig['symbol']}: {e}")
 
     radar_sent = 1 if send_market_radar(radar_hits) else 0
+    quiet_sent = 0
+    if signals_sent == 0 and reports_sent == 0 and radar_sent == 0:
+        if send_quiet_educational_card(tickers):
+            quiet_sent = 1
+
     print(
         f"Итог прогона: новых сигналов — {signals_sent} "
         f"(кандидатов: {len(candidate_signals)}, лимит: {MAX_SIGNALS_PER_RUN}), "
-        f"отчетов TP/SL — {reports_sent}, радаров — {radar_sent}."
+        f"отчетов TP/SL — {reports_sent}, радаров — {radar_sent}, карточек паузы — {quiet_sent}."
     )
 
 
