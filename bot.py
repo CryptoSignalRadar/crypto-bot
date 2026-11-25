@@ -18,9 +18,11 @@ OKX_REF_LINK = os.environ.get("OKX_REF_LINK", "https://www.okx.com")
 TIMEFRAME = "15m"
 HTF_TIMEFRAME = "1h"
 MIN_24H_VOLUME = 15_000_000
-VOLUME_SPIKE_MULT = 3.2
-MIN_BODY_RATIO = 0.40
+VOLUME_SPIKE_MULT = 2.8
+MIN_BODY_RATIO = 0.35
 REQUIRE_HTF_TREND = True
+REQUIRE_ADX_FILTER = True
+MIN_ADX = 20.0
 MAX_SIGNALS_PER_RUN = 3
 RADAR_SPIKE_MULT = 2.2
 RADAR_MIN_COINS = 5
@@ -49,10 +51,10 @@ EDUCATIONAL_CARDS = [
         "• Это защищает депозит и позволяет спокойно сопровождать остаток к <b>TP2</b> и <b>TP3</b>.",
     ),
     (
-        "🕯️ <b>Зачем нужен фильтр тела свечи и коридора RSI</b>",
+        "🕯️ <b>Зачем нужен фильтр тела свечи, RSI и ADX</b>",
         "Резкий всплеск объёма не всегда означает здоровое продолжение движения.\n\n"
-        "• Длинные тени и слабое тело свечи часто говорят о сборе ликвидности и быстром откате.\n"
-        "• Рабочий коридор <b>RSI (14)</b> помогает не запрыгивать в уже перегретый или истощённый импульс.",
+        "• Тело свечи и рабочий коридор <b>RSI (14)</b> отсекают «хвосты» и перегретые входы.\n"
+        "• <b>ADX (14)</b> помогает отбирать направленное движение вместо «пилы» в узком боковике.",
     ),
     (
         "🛡️ <b>Риск на сделку 1–2% и дисциплина в «тихие» часы</b>",
@@ -83,7 +85,7 @@ def clean_url(raw_url):
 
 
 def calc_levels(entry, atr, direction):
-    """Рассчитывает SL и цели TP1, TP2, TP3 по ATR (умеренный режим для лучшей доходимости)."""
+    """Рассчитывает SL и цели TP1, TP2, TP3 по ATR."""
     if direction == "LONG":
         sl = round(entry - (atr * 1.6), 6)
         tp1 = round(entry + (atr * 1.8), 6)
@@ -111,11 +113,30 @@ def calc_rr(entry, sl, target):
     return reward / risk
 
 
+def enrich_indicators(df):
+    """Добавляет скользящую объема, RSI (14), ATR (14) и ADX (14)."""
+    out = df.copy()
+    out["vol_ma20"] = out["volume"].rolling(20).mean()
+    out["rsi"] = ta.rsi(out["close"], length=14)
+    out["atr"] = ta.atr(out["high"], out["low"], out["close"], length=14)
+    adx_df = ta.adx(out["high"], out["low"], out["close"], length=14)
+    if adx_df is not None and not adx_df.empty:
+        adx_col = next((c for c in adx_df.columns if c.startswith("ADX_")), None)
+        out["adx"] = adx_df[adx_col] if adx_col else pd.NA
+    else:
+        out["adx"] = pd.NA
+    return out
+
+
 def detect_signal_direction(row):
-    """Определяет направление сигнала (LONG/SHORT) по свече, объему, телу и RSI."""
+    """Определяет направление сигнала (LONG/SHORT) по объему, телу свечи, RSI и ADX."""
     vol_ma = row["vol_ma20"]
     atr = row["atr"]
     if pd.isna(vol_ma) or pd.isna(atr) or pd.isna(row["rsi"]) or vol_ma == 0:
+        return None
+
+    adx_val = row.get("adx", pd.NA)
+    if REQUIRE_ADX_FILTER and pd.notna(adx_val) and float(adx_val) < MIN_ADX:
         return None
 
     vol_ratio = float(row["volume"]) / float(vol_ma)
@@ -310,6 +331,7 @@ def send_telegram_signal(
     sl,
     vol_ratio,
     rsi_val,
+    adx_val,
     htf_text,
     binance_coins,
     bybit_coins,
@@ -327,11 +349,13 @@ def send_telegram_signal(
     rr2 = calc_rr(entry, sl, tp2)
     rr3 = calc_rr(entry, sl, tp3)
 
+    adx_txt = f"{float(adx_val):.1f}" if pd.notna(adx_val) else "н/д"
+
     caption = (
         f"{emoji} <b>СИГНАЛ: #{clean_symbol} ({direction})</b>\n"
-        f"🧭 <i>{htf_text} (умеренный фильтр)</i>\n\n"
+        f"🧭 <i>{htf_text} (фильтр 1H + ADX)</i>\n\n"
         f"📊 <b>Аномалия объема:</b> x{vol_ratio:.1f} от среднего\n"
-        f"📈 <b>RSI (14):</b> {rsi_val:.1f}\n\n"
+        f"📈 <b>RSI (14):</b> {rsi_val:.1f} | <b>ADX (14):</b> {adx_txt}\n\n"
         f"💰 <b>Вход (Entry):</b> <code>{entry}</code>\n"
         f"🎯 <b>Цель 1 (TP1):</b> <code>{tp1}</code> (<code>{pct_tp1:+.2f}%</code> | R:R 1:{rr1:.1f})\n"
         f"🎯 <b>Цель 2 (TP2):</b> <code>{tp2}</code> (<code>{pct_tp2:+.2f}%</code> | R:R 1:{rr2:.1f})\n"
@@ -531,13 +555,12 @@ def collect_24h_tp_stats(symbols):
 
     for symbol in symbols:
         try:
-            ohlcv = exchange.fetch_ohlcv(symbol, timeframe=TIMEFRAME, limit=130)
-            if len(ohlcv) < 30:
+            ohlcv = exchange.fetch_ohlcv(symbol, timeframe=TIMEFRAME, limit=140)
+            if len(ohlcv) < 35:
                 continue
-            df = pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"])
-            df["vol_ma20"] = df["volume"].rolling(20).mean()
-            df["rsi"] = ta.rsi(df["close"], length=14)
-            df["atr"] = ta.atr(df["high"], df["low"], df["close"], length=14)
+            df = enrich_indicators(
+                pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"])
+            )
 
             last_closed_idx = len(df) - 2
             start_idx = max(21, last_closed_idx - LOOKBACK_24H_BARS)
@@ -825,11 +848,10 @@ def run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols):
     sample_sym = "BTC/USDT:USDT" if "BTC/USDT:USDT" in symbols else (symbols[0] if symbols else None)
     if sample_sym:
         try:
-            sample_ohlcv = exchange.fetch_ohlcv(sample_sym, timeframe=TIMEFRAME, limit=50)
-            df_test = pd.DataFrame(sample_ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"])
-            df_test["vol_ma20"] = df_test["volume"].rolling(20).mean()
-            df_test["rsi"] = ta.rsi(df_test["close"], length=14)
-            df_test["atr"] = ta.atr(df_test["high"], df_test["low"], df_test["close"], length=14)
+            sample_ohlcv = exchange.fetch_ohlcv(sample_sym, timeframe=TIMEFRAME, limit=60)
+            df_test = enrich_indicators(
+                pd.DataFrame(sample_ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"])
+            )
             last_p = float(df_test["close"].iloc[-2])
             last_atr = float(df_test["atr"].iloc[-2]) if pd.notna(df_test["atr"].iloc[-2]) else last_p * 0.01
             sl_t, tp1_t, tp2_t, tp3_t = calc_levels(last_p, last_atr, "LONG")
@@ -868,12 +890,10 @@ def analyze_market():
 
     for symbol in symbols:
         try:
-            ohlcv = exchange.fetch_ohlcv(symbol, timeframe=TIMEFRAME, limit=100)
-            df = pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"])
-
-            df["vol_ma20"] = df["volume"].rolling(20).mean()
-            df["rsi"] = ta.rsi(df["close"], length=14)
-            df["atr"] = ta.atr(df["high"], df["low"], df["close"], length=14)
+            ohlcv = exchange.fetch_ohlcv(symbol, timeframe=TIMEFRAME, limit=110)
+            df = enrich_indicators(
+                pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"])
+            )
 
             reports_sent += check_past_signals_tp(df, symbol)
 
@@ -917,6 +937,7 @@ def analyze_market():
                 "sl": sl,
                 "vol_ratio": vol_ratio,
                 "rsi": float(last["rsi"]),
+                "adx": last["adx"],
                 "htf_text": htf_text,
             })
         except Exception as e:
@@ -939,6 +960,7 @@ def analyze_market():
                 sig["sl"],
                 sig["vol_ratio"],
                 sig["rsi"],
+                sig["adx"],
                 sig["htf_text"],
                 binance_coins,
                 bybit_coins,
