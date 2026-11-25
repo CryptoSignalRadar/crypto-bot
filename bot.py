@@ -19,6 +19,8 @@ TIMEFRAME = "15m"
 HTF_TIMEFRAME = "1h"
 MIN_24H_VOLUME = 15_000_000
 VOLUME_SPIKE_MULT = 3.0
+RADAR_SPIKE_MULT = 2.2
+RADAR_MIN_COINS = 5
 LOOKBACK_24H_BARS = 96  # 24 часа на 15m таймфрейме
 
 exchange = ccxt.okx({"options": {"defaultType": "swap"}})
@@ -390,6 +392,47 @@ def send_sl_report(symbol, direction, entry, sl_price, binance_coins, bybit_coin
     return True
 
 
+def send_market_radar(radar_hits):
+    """Публикует радар рыночной активности при всплеске объема сразу на нескольких парах."""
+    if len(radar_hits) < RADAR_MIN_COINS:
+        return False
+
+    radar_hits.sort(key=lambda x: x["vol_ratio"], reverse=True)
+    top_items = radar_hits[:6]
+
+    lines = []
+    for item in top_items:
+        arrow = "🟢" if item["chg_15m"] >= 0 else "🔴"
+        lines.append(
+            f"{arrow} <b>#{item['sym']}</b> — объем <b>x{item['vol_ratio']:.1f}</b> "
+            f"({item['chg_15m']:+.2f}% за 15m)"
+        )
+
+    text = (
+        f"📡 <b>РАДАР АКТИВНОСТИ РЫНКА ({TIMEFRAME})</b>\n\n"
+        f"Зафиксирован всплеск объема (от x{RADAR_SPIKE_MULT:.1f}) сразу на <b>{len(radar_hits)}</b> парах:\n\n"
+        + "\n".join(lines)
+        + "\n\n<i>Рынок оживает — следите за закреплением импульсов и появлением четких сетапов.</i>"
+    )
+
+    reply_markup = build_referral_keyboard()
+    body = {
+        "chat_id": CHANNEL_ID,
+        "text": text,
+        "parse_mode": "HTML",
+    }
+    if reply_markup:
+        body["reply_markup"] = reply_markup
+
+    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
+    r = requests.post(url, json=body, timeout=20)
+    if not r.ok:
+        print(f"Ошибка отправки радара активности: {r.status_code} {r.text}")
+        return False
+    print(f"Отправлен радар активности по {len(radar_hits)} парам.")
+    return True
+
+
 def collect_24h_tp_stats(symbols):
     """Считает срабатывание сигналов по TP1, TP2 и TP3 за последние 24 часа (96 свечей 15m)."""
     total_signals = 0
@@ -637,6 +680,78 @@ def check_past_signals_tp(df, symbol, binance_coins, bybit_coins, mexc_coins):
     return reports_sent
 
 
+def run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols):
+    """Полная диагностика при ручном запуске (workflow_dispatch)."""
+    print("=== ДИАГНОСТИКА ПРИ РУЧНОМ ЗАПУСКЕ ===")
+
+    # 1. Проверка Telegram API и прав доступа к каналу
+    try:
+        me_resp = requests.get(f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getMe", timeout=15)
+        me_data = me_resp.json()
+        if me_resp.ok and me_data.get("ok"):
+            bot_user = me_data["result"].get("username", "unknown")
+            print(f"[OK] Telegram Bot API доступен (@{bot_user})")
+        else:
+            print(f"[FAIL] Telegram getMe вернул ошибку: {me_resp.status_code} {me_resp.text}")
+    except Exception as e:
+        print(f"[FAIL] Ошибка подключения к Telegram API: {e}")
+
+    try:
+        chat_resp = requests.post(
+            f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getChat",
+            json={"chat_id": CHANNEL_ID},
+            timeout=15,
+        )
+        chat_data = chat_resp.json()
+        if chat_resp.ok and chat_data.get("ok"):
+            chat_title = chat_data["result"].get("title") or CHANNEL_ID
+            print(f"[OK] Доступ к каналу/чату подтвержден ({chat_title})")
+        else:
+            print(f"[FAIL] Нет доступа к CHANNEL_ID ({CHANNEL_ID}): {chat_resp.status_code} {chat_resp.text}")
+    except Exception as e:
+        print(f"[FAIL] Ошибка проверки CHANNEL_ID: {e}")
+
+    # 2. Проверка реферальных ссылок
+    for name, raw in [
+        ("REFERRAL_LINK (Binance)", BINANCE_REF_LINK),
+        ("BYBIT_REF_LINK", BYBIT_REF_LINK),
+        ("MEXC_REF_LINK", MEXC_REF_LINK),
+        ("OKX_REF_LINK", OKX_REF_LINK),
+    ]:
+        cleaned = clean_url(raw)
+        if cleaned:
+            print(f"[OK] {name}: валидный URL ({cleaned})")
+        else:
+            print(f"[WARN] {name}: некорректный URL, кнопка будет пропущена")
+
+    # 3. Проверка рынков и свечей
+    print(
+        f"[OK] Тикеров OKX: {len(tickers)}, ликвидных пар >= ${MIN_24H_VOLUME:,}: {len(symbols)}"
+    )
+    print(
+        f"[OK] Списки монет — Binance: {len(binance_coins)}, Bybit: {len(bybit_coins)}, MEXC: {len(mexc_coins)}"
+    )
+
+    sample_sym = "BTC/USDT:USDT" if "BTC/USDT:USDT" in symbols else (symbols[0] if symbols else None)
+    if sample_sym:
+        try:
+            sample_ohlcv = exchange.fetch_ohlcv(sample_sym, timeframe=TIMEFRAME, limit=50)
+            df_test = pd.DataFrame(sample_ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"])
+            df_test["vol_ma20"] = df_test["volume"].rolling(20).mean()
+            df_test["rsi"] = ta.rsi(df_test["close"], length=14)
+            df_test["atr"] = ta.atr(df_test["high"], df_test["low"], df_test["close"], length=14)
+            last_p = float(df_test["close"].iloc[-2])
+            last_atr = float(df_test["atr"].iloc[-2]) if pd.notna(df_test["atr"].iloc[-2]) else last_p * 0.01
+            sl_t, tp1_t, tp2_t, tp3_t = calc_levels(last_p, last_atr, "LONG")
+            generate_chart(df_test, sample_sym, last_p, tp1_t, tp2_t, tp3_t, sl_t, filename="health_chart.png")
+            chart_ok = os.path.exists("health_chart.png") and os.path.getsize("health_chart.png") > 0
+            print(f"[OK] Свечи/индикаторы ({sample_sym}) и рендер графика: {'OK' if chart_ok else 'FAIL'}")
+        except Exception as e:
+            print(f"[FAIL] Ошибка проверки графика/индикаторов: {e}")
+
+    print("=== КОНЕЦ ДИАГНОСТИКИ ===")
+
+
 def analyze_market():
     tickers = exchange.fetch_tickers()
     binance_coins = get_binance_coins()
@@ -644,10 +759,15 @@ def analyze_market():
     mexc_coins = get_mexc_coins()
 
     symbols = get_top_symbols(tickers)
+
+    if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
+        run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols)
+
     send_scheduled_digests(tickers, symbols)
 
     signals_sent = 0
     reports_sent = 0
+    radar_hits = []
     sent_in_run = set()
 
     print(
@@ -666,15 +786,26 @@ def analyze_market():
 
             reports_sent += check_past_signals_tp(df, symbol, binance_coins, bybit_coins, mexc_coins)
 
+            last = df.iloc[-2]
+            vol_ma = last["vol_ma20"]
+            if pd.notna(vol_ma) and vol_ma > 0:
+                vol_ratio = float(last["volume"]) / float(vol_ma)
+                if vol_ratio >= RADAR_SPIKE_MULT and float(last["open"]) > 0:
+                    chg_15m = ((float(last["close"]) - float(last["open"])) / float(last["open"])) * 100
+                    radar_hits.append({
+                        "sym": symbol.split("/")[0],
+                        "vol_ratio": vol_ratio,
+                        "chg_15m": chg_15m,
+                    })
+
             if symbol in sent_in_run:
                 continue
 
-            last = df.iloc[-2]
             direction = detect_signal_direction(last)
             if not direction:
                 continue
 
-            vol_ratio = last["volume"] / last["vol_ma20"]
+            vol_ratio = float(last["volume"]) / float(last["vol_ma20"])
             atr = float(last["atr"])
             entry = float(last["close"])
             sl, tp1, tp2, tp3 = calc_levels(entry, atr, direction)
@@ -703,7 +834,11 @@ def analyze_market():
             print(f"Ошибка при обработке {symbol}: {e}")
             continue
 
-    print(f"Итог прогона: новых сигналов — {signals_sent}, отчетов TP/SL — {reports_sent}.")
+    radar_sent = 1 if send_market_radar(radar_hits) else 0
+    print(
+        f"Итог прогона: новых сигналов — {signals_sent}, "
+        f"отчетов TP/SL — {reports_sent}, радаров — {radar_sent}."
+    )
 
 
 if __name__ == "__main__":
