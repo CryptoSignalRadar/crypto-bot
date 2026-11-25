@@ -390,6 +390,7 @@ def send_morning_digest(tickers, symbols):
 
 
 def check_past_signals_tp(df, symbol, binance_coins, bybit_coins, mexc_coins):
+    reports_sent = 0
     last_closed = df.iloc[-2]
     start_idx = max(21, len(df) - 50)
 
@@ -414,9 +415,11 @@ def check_past_signals_tp(df, symbol, binance_coins, bybit_coins, mexc_coins):
                 continue
             if last_closed["high"] >= tp2 and not hit_tp2_before:
                 send_tp_report(symbol, direction, entry, tp2, 2, binance_coins, bybit_coins, mexc_coins)
+                reports_sent += 1
                 print(f"Отчет TP2 отправлен: {symbol}")
             elif last_closed["high"] >= tp1 and not hit_tp1_before:
                 send_tp_report(symbol, direction, entry, tp1, 1, binance_coins, bybit_coins, mexc_coins)
+                reports_sent += 1
                 print(f"Отчет TP1 отправлен: {symbol}")
         else:
             if not sub.empty and (sub["high"].max() >= sl):
@@ -428,10 +431,14 @@ def check_past_signals_tp(df, symbol, binance_coins, bybit_coins, mexc_coins):
                 continue
             if last_closed["low"] <= tp2 and not hit_tp2_before:
                 send_tp_report(symbol, direction, entry, tp2, 2, binance_coins, bybit_coins, mexc_coins)
+                reports_sent += 1
                 print(f"Отчет TP2 отправлен: {symbol}")
             elif last_closed["low"] <= tp1 and not hit_tp1_before:
                 send_tp_report(symbol, direction, entry, tp1, 1, binance_coins, bybit_coins, mexc_coins)
+                reports_sent += 1
                 print(f"Отчет TP1 отправлен: {symbol}")
+
+    return reports_sent
 
 
 def analyze_market():
@@ -442,6 +449,9 @@ def analyze_market():
 
     symbols = get_top_symbols(tickers)
     send_morning_digest(tickers, symbols)
+
+    signals_sent = 0
+    reports_sent = 0
 
     print(
         f"Сканирование {len(symbols)} монет "
@@ -457,7 +467,7 @@ def analyze_market():
             df["rsi"] = ta.rsi(df["close"], length=14)
             df["atr"] = ta.atr(df["high"], df["low"], df["close"], length=14)
 
-            check_past_signals_tp(df, symbol, binance_coins, bybit_coins, mexc_coins)
+            reports_sent += check_past_signals_tp(df, symbol, binance_coins, bybit_coins, mexc_coins)
 
             last = df.iloc[-2]
             direction = detect_signal_direction(last)
@@ -474,10 +484,13 @@ def analyze_market():
                 symbol, direction, entry, tp1, tp2, tp3, sl, vol_ratio, last["rsi"],
                 binance_coins, bybit_coins, mexc_coins
             )
+            signals_sent += 1
             print(f"Отправлен сигнал: {symbol}")
         except Exception as e:
             print(f"Ошибка при обработке {symbol}: {e}")
             continue
+
+    print(f"Итог прогона: новых сигналов — {signals_sent}, отчетов TP — {reports_sent}.")
 
 
 if __name__ == "__main__":
