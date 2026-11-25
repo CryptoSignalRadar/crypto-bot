@@ -18,14 +18,20 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install dependencies
+      - name: Install system dependencies (ffmpeg)
         run: |
-          pip install ccxt pandas pandas-ta mplfinance requests six
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Install Python dependencies
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
 
       - name: Run bot
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
+          TIKTOK_DRAFT_CHAT_ID: ${{ secrets.TIKTOK_DRAFT_CHAT_ID }}
           REFERRAL_LINK: ${{ secrets.REFERRAL_LINK }}
           BYBIT_REF_LINK: ${{ secrets.BYBIT_REF_LINK }}
           MEXC_REF_LINK: ${{ secrets.MEXC_REF_LINK }}
