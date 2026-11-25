@@ -1,5 +1,6 @@
 import json
 import os
+import subprocess
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 import ccxt
@@ -7,9 +8,11 @@ import mplfinance as mpf
 import pandas as pd
 import pandas_ta as ta
 import requests
+from PIL import Image, ImageDraw, ImageFont
 
 TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
 CHANNEL_ID = os.environ["CHANNEL_ID"]
+TIKTOK_DRAFT_CHAT_ID = os.environ.get("TIKTOK_DRAFT_CHAT_ID", "").strip()
 BINANCE_REF_LINK = os.environ.get("REFERRAL_LINK", "https://www.binance.com")
 BYBIT_REF_LINK = os.environ.get("BYBIT_REF_LINK", "https://www.bybit.com")
 MEXC_REF_LINK = os.environ.get("MEXC_REF_LINK", "https://www.mexc.com")
@@ -30,6 +33,11 @@ LOOKBACK_24H_BARS = 96  # 24 часа на 15m таймфрейме
 
 ENABLE_QUIET_CONTENT = True
 QUIET_CARD_INTERVAL_HOURS = 4
+
+# Настройки генерации вертикальных роликов (Этап 1)
+ENABLE_TIKTOK_REELS = True
+REEL_MIN_PROFIT_PCT = 3.5
+MAX_REELS_PER_RUN = 1
 
 EDUCATIONAL_CARDS = [
     (
@@ -319,6 +327,193 @@ def generate_chart(df, symbol, entry, tp1, tp2, tp3, sl, filename="chart.png"):
         )
 
     fig.savefig(filename, dpi=150, bbox_inches="tight")
+
+
+def load_font(size, bold=False):
+    candidates = (
+        [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        ]
+        if bold
+        else [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        ]
+    )
+    for path in candidates:
+        if os.path.exists(path):
+            return ImageFont.truetype(path, size=size)
+    return ImageFont.load_default()
+
+
+def generate_tiktok_reel(deal_info, video_path="tiktok_reel.mp4", caption_path="tiktok_caption.txt"):
+    """Собирает 12-секундный вертикальный ролик 1080x1920 с пояснением отработки сделки."""
+    clean_symbol = deal_info["symbol"].split("/")[0]
+    direction = deal_info["direction"]
+    entry = deal_info["entry"]
+    tp1 = deal_info["tp1"]
+    tp2 = deal_info["tp2"]
+    tp3 = deal_info["tp3"]
+    sl = deal_info["sl"]
+    tp_num = deal_info["tp_num"]
+    profit_pct = deal_info["profit_pct"]
+    vol_ratio = deal_info["vol_ratio"]
+    rsi_val = deal_info["rsi"]
+    adx_val = deal_info["adx"]
+    rr_val = calc_rr(entry, sl, deal_info["target_price"])
+
+    generate_chart(deal_info["df"], deal_info["symbol"], entry, tp1, tp2, tp3, sl, filename="reel_chart.png")
+
+    W, H = 1080, 1920
+    bg_color = (14, 18, 28)
+    card_color = (24, 31, 46)
+    accent = (0, 214, 125) if direction == "LONG" else (255, 82, 102)
+    text_main = (245, 247, 252)
+    text_muted = (165, 176, 198)
+
+    f_tag = load_font(34, bold=True)
+    f_huge = load_font(86, bold=True)
+    f_title = load_font(54, bold=True)
+    f_body = load_font(38, bold=False)
+    f_body_b = load_font(40, bold=True)
+    f_small = load_font(30, bold=False)
+
+    # Слайд 1 (0-3 сек): Хук
+    s1 = Image.new("RGB", (W, H), bg_color)
+    d1 = ImageDraw.Draw(s1)
+    d1.rounded_rectangle([70, 180, W - 70, H - 220], radius=40, fill=card_color)
+    d1.text((120, 250), f"РАЗБОР ИМПУЛЬСА • {TIMEFRAME}", fill=accent, font=f_tag)
+    d1.text((120, 340), f"#{clean_symbol} ({direction})", fill=text_main, font=f_huge)
+    d1.text((120, 470), f"+{profit_pct:.2f}%", fill=accent, font=f_huge)
+    d1.text((120, 595), f"Достигнута цель TP{tp_num} (R:R 1:{rr_val:.1f})", fill=text_main, font=f_title)
+    d1.text(
+        (120, 730),
+        "Разбираем по шагам:\n"
+        "• Как отфильтровали шум\n"
+        "• Где была точка входа и стоп\n"
+        "• Как сопровождали движение",
+        fill=text_muted,
+        font=f_body,
+        spacing=22,
+    )
+    d1.text((120, H - 310), "Не финансовый совет • Только аналитика", fill=text_muted, font=f_small)
+    s1.save("reel_slide1.png")
+
+    # Слайд 2 (3-9 сек): График и индикаторы
+    s2 = Image.new("RGB", (W, H), bg_color)
+    d2 = ImageDraw.Draw(s2)
+    d2.text((70, 110), f"КАК ОТРАБОТАЛ #{clean_symbol} ({direction})", fill=text_main, font=f_title)
+    chart_img = Image.open("reel_chart.png").convert("RGB")
+    chart_w = W - 120
+    chart_h = int(chart_img.height * (chart_w / chart_img.width))
+    chart_img = chart_img.resize((chart_w, chart_h))
+    s2.paste(chart_img, (60, 210))
+
+    box_y = 240 + chart_h
+    d2.rounded_rectangle([60, box_y, W - 60, H - 150], radius=32, fill=card_color)
+    adx_str = f"{float(adx_val):.1f}" if pd.notna(adx_val) else "н/д"
+    d2.text((100, box_y + 40), "Условия отбора сигнала:", fill=accent, font=f_body_b)
+    d2.text(
+        (100, box_y + 115),
+        f"• Всплеск объема: x{vol_ratio:.1f} от среднего\n"
+        f"• RSI (14): {rsi_val:.1f} | ADX (14): {adx_str}\n"
+        f"• Вход (Entry): {entry}\n"
+        f"• Цель TP{tp_num}: {deal_info['target_price']} (+{profit_pct:.2f}%)\n"
+        f"• Защитный стоп (SL): {sl}",
+        fill=text_main,
+        font=f_body,
+        spacing=20,
+    )
+    s2.save("reel_slide2.png")
+
+    # Слайд 3 (9-12 сек): Логика управления риском
+    s3 = Image.new("RGB", (W, H), bg_color)
+    d3 = ImageDraw.Draw(s3)
+    d3.rounded_rectangle([70, 220, W - 70, H - 240], radius=40, fill=card_color)
+    d3.text((120, 290), "ПРАВИЛА СОПРОВОЖДЕНИЯ", fill=accent, font=f_tag)
+    d3.text((120, 380), "Как удерживать\nсильные движения", fill=text_main, font=f_title, spacing=16)
+    d3.text(
+        (120, 560),
+        "1. Фиксация части позиции на TP1\n"
+        "2. Перевод стопа в безубыток (Entry)\n"
+        "3. Сопровождение остатка к TP2 и TP3\n"
+        "4. Риск на сделку не выше 1–2%",
+        fill=text_main,
+        font=f_body,
+        spacing=26,
+    )
+    d3.text(
+        (120, H - 360),
+        "Материал носит информационный характер\nи не является финансовой рекомендацией.",
+        fill=text_muted,
+        font=f_small,
+        spacing=12,
+    )
+    s3.save("reel_slide3.png")
+
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-loop", "1", "-t", "3", "-i", "reel_slide1.png",
+        "-loop", "1", "-t", "6", "-i", "reel_slide2.png",
+        "-loop", "1", "-t", "3", "-i", "reel_slide3.png",
+        "-filter_complex", "[0:v][1:v][2:v]concat=n=3:v=1:a=0,format=yuv420p[v]",
+        "-map", "[v]",
+        "-r", "30",
+        video_path,
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0:
+        print(f"Ошибка сборки видео ffmpeg: {res.stderr}")
+        return False
+
+    caption_text = (
+        f"Разбор сделки #{clean_symbol} ({direction}) на {TIMEFRAME}: "
+        f"движение +{profit_pct:.2f}% и отработка цели TP{tp_num} (R:R 1:{rr_val:.1f}).\n"
+        f"Вход по всплеску объема x{vol_ratio:.1f}, подтверждению тренда 1H и фильтру ADX.\n"
+        f"Не финансовый совет. Соблюдайте риск-менеджмент.\n"
+        f"#крипта #трейдинг #теханализ #{clean_symbol.lower()} #криптовалюта"
+    )
+    with open(caption_path, "w", encoding="utf-8") as f:
+        f.write(caption_text)
+
+    return os.path.exists(video_path) and os.path.getsize(video_path) > 0
+
+
+def dispatch_tiktok_draft(deal_info, video_path="tiktok_reel.mp4", caption_path="tiktok_caption.txt"):
+    """Отправляет готовый .mp4 и подпись в чат черновиков Telegram (если задан TIKTOK_DRAFT_CHAT_ID)."""
+    if not TIKTOK_DRAFT_CHAT_ID:
+        print("TIKTOK_DRAFT_CHAT_ID не задан — ролик сохранен локально в tiktok_reel.mp4.")
+        return True
+
+    with open(caption_path, "r", encoding="utf-8") as f:
+        tt_caption = f.read()
+
+    msg_text = (
+        f"🎬 <b>ЧЕРНОВИК ДЛЯ TIKTOK ГОТОВ</b>\n\n"
+        f"<b>Монета:</b> #{deal_info['symbol'].split('/')[0]} ({deal_info['direction']})\n"
+        f"<b>Результат:</b> +{deal_info['profit_pct']:.2f}% (TP{deal_info['tp_num']})\n\n"
+        f"<b>Готовый текст для описания:</b>\n<code>{tt_caption}</code>"
+    )
+
+    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendVideo"
+    with open(video_path, "rb") as vid:
+        r = requests.post(
+            url,
+            data={
+                "chat_id": TIKTOK_DRAFT_CHAT_ID,
+                "caption": msg_text,
+                "parse_mode": "HTML",
+            },
+            files={"video": vid},
+            timeout=45,
+        )
+        if not r.ok:
+            print(f"Ошибка отправки черновика TikTok: {r.status_code} {r.text}")
+            return False
+    print("Черновик ролика для TikTok отправлен в TIKTOK_DRAFT_CHAT_ID.")
+    return True
 
 
 def send_telegram_signal(
@@ -729,7 +924,7 @@ def send_scheduled_digests(tickers, symbols):
     print(f"Статус сводки ({header}): {r.status_code} {r.text if not r.ok else 'OK'}")
 
 
-def check_past_signals_tp(df, symbol):
+def check_past_signals_tp(df, symbol, super_deals):
     reports_sent = 0
     last_closed = df.iloc[-2]
     prev_closed = df.iloc[-3] if len(df) >= 3 else None
@@ -743,13 +938,15 @@ def check_past_signals_tp(df, symbol):
 
         entry = float(row["close"])
         atr = float(row["atr"])
-        sl, tp1, tp2, _ = calc_levels(entry, atr, direction)
+        sl, tp1, tp2, tp3 = calc_levels(entry, atr, direction)
+        vol_ratio = float(row["volume"]) / float(row["vol_ma20"])
 
         sub = df.iloc[i + 1 : len(df) - 2]
         if direction == "LONG":
             sl_before = not sub.empty and (sub["low"].min() <= sl)
             hit_tp1_before = not sub.empty and (sub["high"].max() >= tp1)
             hit_tp2_before = not sub.empty and (sub["high"].max() >= tp2)
+            hit_tp3_before = not sub.empty and (sub["high"].max() >= tp3)
 
             if sl_before:
                 continue
@@ -761,9 +958,48 @@ def check_past_signals_tp(df, symbol):
                     print(f"Отчет SL отправлен: {symbol}")
                 continue
 
-            if last_closed["high"] >= tp2 and not hit_tp2_before:
+            if last_closed["high"] >= tp3 and not hit_tp3_before:
+                if send_tp_report(symbol, direction, entry, tp3, 3):
+                    reports_sent += 1
+                    profit_pct = ((tp3 - entry) / entry) * 100
+                    super_deals.append({
+                        "symbol": symbol,
+                        "df": df,
+                        "direction": direction,
+                        "entry": entry,
+                        "tp1": tp1,
+                        "tp2": tp2,
+                        "tp3": tp3,
+                        "sl": sl,
+                        "tp_num": 3,
+                        "target_price": tp3,
+                        "profit_pct": profit_pct,
+                        "vol_ratio": vol_ratio,
+                        "rsi": float(row["rsi"]),
+                        "adx": row.get("adx", pd.NA),
+                    })
+                    print(f"Отчет TP3 отправлен: {symbol}")
+            elif last_closed["high"] >= tp2 and not hit_tp2_before:
                 if send_tp_report(symbol, direction, entry, tp2, 2):
                     reports_sent += 1
+                    profit_pct = ((tp2 - entry) / entry) * 100
+                    if profit_pct >= REEL_MIN_PROFIT_PCT:
+                        super_deals.append({
+                            "symbol": symbol,
+                            "df": df,
+                            "direction": direction,
+                            "entry": entry,
+                            "tp1": tp1,
+                            "tp2": tp2,
+                            "tp3": tp3,
+                            "sl": sl,
+                            "tp_num": 2,
+                            "target_price": tp2,
+                            "profit_pct": profit_pct,
+                            "vol_ratio": vol_ratio,
+                            "rsi": float(row["rsi"]),
+                            "adx": row.get("adx", pd.NA),
+                        })
                     print(f"Отчет TP2 отправлен: {symbol}")
             elif last_closed["high"] >= tp1 and not hit_tp1_before:
                 if send_tp_report(symbol, direction, entry, tp1, 1):
@@ -773,6 +1009,7 @@ def check_past_signals_tp(df, symbol):
             sl_before = not sub.empty and (sub["high"].max() >= sl)
             hit_tp1_before = not sub.empty and (sub["low"].min() <= tp1)
             hit_tp2_before = not sub.empty and (sub["low"].min() <= tp2)
+            hit_tp3_before = not sub.empty and (sub["low"].min() <= tp3)
 
             if sl_before:
                 continue
@@ -784,9 +1021,48 @@ def check_past_signals_tp(df, symbol):
                     print(f"Отчет SL отправлен: {symbol}")
                 continue
 
-            if last_closed["low"] <= tp2 and not hit_tp2_before:
+            if last_closed["low"] <= tp3 and not hit_tp3_before:
+                if send_tp_report(symbol, direction, entry, tp3, 3):
+                    reports_sent += 1
+                    profit_pct = ((entry - tp3) / entry) * 100
+                    super_deals.append({
+                        "symbol": symbol,
+                        "df": df,
+                        "direction": direction,
+                        "entry": entry,
+                        "tp1": tp1,
+                        "tp2": tp2,
+                        "tp3": tp3,
+                        "sl": sl,
+                        "tp_num": 3,
+                        "target_price": tp3,
+                        "profit_pct": profit_pct,
+                        "vol_ratio": vol_ratio,
+                        "rsi": float(row["rsi"]),
+                        "adx": row.get("adx", pd.NA),
+                    })
+                    print(f"Отчет TP3 отправлен: {symbol}")
+            elif last_closed["low"] <= tp2 and not hit_tp2_before:
                 if send_tp_report(symbol, direction, entry, tp2, 2):
                     reports_sent += 1
+                    profit_pct = ((entry - tp2) / entry) * 100
+                    if profit_pct >= REEL_MIN_PROFIT_PCT:
+                        super_deals.append({
+                            "symbol": symbol,
+                            "df": df,
+                            "direction": direction,
+                            "entry": entry,
+                            "tp1": tp1,
+                            "tp2": tp2,
+                            "tp3": tp3,
+                            "sl": sl,
+                            "tp_num": 2,
+                            "target_price": tp2,
+                            "profit_pct": profit_pct,
+                            "vol_ratio": vol_ratio,
+                            "rsi": float(row["rsi"]),
+                            "adx": row.get("adx", pd.NA),
+                        })
                     print(f"Отчет TP2 отправлен: {symbol}")
             elif last_closed["low"] <= tp1 and not hit_tp1_before:
                 if send_tp_report(symbol, direction, entry, tp1, 1):
@@ -838,6 +1114,17 @@ def run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols):
         else:
             print(f"[WARN] {name}: некорректный URL, кнопка будет пропущена")
 
+    ff_check = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True)
+    if ff_check.returncode == 0:
+        print("[OK] ffmpeg доступен для сборки вертикальных роликов")
+    else:
+        print("[WARN] ffmpeg не найден — установите его в workflow для сборки .mp4")
+
+    if TIKTOK_DRAFT_CHAT_ID:
+        print(f"[OK] TIKTOK_DRAFT_CHAT_ID задан ({TIKTOK_DRAFT_CHAT_ID})")
+    else:
+        print("[INFO] TIKTOK_DRAFT_CHAT_ID не задан — ролики будут сохраняться в tiktok_reel.mp4")
+
     print(
         f"[OK] Тикеров OKX: {len(tickers)}, ликвидных пар >= ${MIN_24H_VOLUME:,}: {len(symbols)}"
     )
@@ -881,6 +1168,7 @@ def analyze_market():
     reports_sent = 0
     radar_hits = []
     candidate_signals = []
+    super_deals = []
     seen_symbols = set()
 
     print(
@@ -895,7 +1183,7 @@ def analyze_market():
                 pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"])
             )
 
-            reports_sent += check_past_signals_tp(df, symbol)
+            reports_sent += check_past_signals_tp(df, symbol, super_deals)
 
             last = df.iloc[-2]
             vol_ma = last["vol_ma20"]
@@ -971,6 +1259,14 @@ def analyze_market():
         except Exception as e:
             print(f"Ошибка при отправке сигнала {sig['symbol']}: {e}")
 
+    reels_created = 0
+    if ENABLE_TIKTOK_REELS and super_deals:
+        super_deals.sort(key=lambda d: (d["tp_num"], d["profit_pct"]), reverse=True)
+        for deal in super_deals[:MAX_REELS_PER_RUN]:
+            if generate_tiktok_reel(deal):
+                reels_created += 1
+                dispatch_tiktok_draft(deal)
+
     radar_sent = 1 if send_market_radar(radar_hits) else 0
     quiet_sent = 0
     if signals_sent == 0 and reports_sent == 0 and radar_sent == 0:
@@ -980,7 +1276,8 @@ def analyze_market():
     print(
         f"Итог прогона: новых сигналов — {signals_sent} "
         f"(кандидатов: {len(candidate_signals)}, лимит: {MAX_SIGNALS_PER_RUN}), "
-        f"отчетов TP/SL — {reports_sent}, радаров — {radar_sent}, карточек паузы — {quiet_sent}."
+        f"отчетов TP/SL — {reports_sent}, радаров — {radar_sent}, "
+        f"карточек паузы — {quiet_sent}, роликов TikTok — {reels_created}."
     )
 
 
