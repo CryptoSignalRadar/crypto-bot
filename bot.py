@@ -18,7 +18,9 @@ OKX_REF_LINK = os.environ.get("OKX_REF_LINK", "https://www.okx.com")
 TIMEFRAME = "15m"
 HTF_TIMEFRAME = "1h"
 MIN_24H_VOLUME = 15_000_000
-VOLUME_SPIKE_MULT = 3.0
+VOLUME_SPIKE_MULT = 3.2
+MIN_BODY_RATIO = 0.40
+REQUIRE_HTF_TREND = True
 RADAR_SPIKE_MULT = 2.2
 RADAR_MIN_COINS = 5
 LOOKBACK_24H_BARS = 96  # 24 часа на 15m таймфрейме
@@ -44,17 +46,17 @@ def clean_url(raw_url):
 
 
 def calc_levels(entry, atr, direction):
-    """Рассчитывает SL и цели TP1, TP2, TP3 по ATR."""
+    """Рассчитывает SL и цели TP1, TP2, TP3 по ATR (умеренный режим для лучшей доходимости)."""
     if direction == "LONG":
-        sl = round(entry - (atr * 1.5), 6)
-        tp1 = round(entry + (atr * 2.0), 6)
-        tp2 = round(entry + (atr * 3.5), 6)
-        tp3 = round(entry + (atr * 5.0), 6)
+        sl = round(entry - (atr * 1.6), 6)
+        tp1 = round(entry + (atr * 1.8), 6)
+        tp2 = round(entry + (atr * 3.0), 6)
+        tp3 = round(entry + (atr * 4.2), 6)
     else:
-        sl = round(entry + (atr * 1.5), 6)
-        tp1 = round(entry - (atr * 2.0), 6)
-        tp2 = round(entry - (atr * 3.5), 6)
-        tp3 = round(entry - (atr * 5.0), 6)
+        sl = round(entry + (atr * 1.6), 6)
+        tp1 = round(entry - (atr * 1.8), 6)
+        tp2 = round(entry - (atr * 3.0), 6)
+        tp3 = round(entry - (atr * 4.2), 6)
     return sl, tp1, tp2, tp3
 
 
@@ -73,45 +75,47 @@ def calc_rr(entry, sl, target):
 
 
 def detect_signal_direction(row):
-    """Определяет направление сигнала (LONG/SHORT) по свече, объему и RSI."""
+    """Определяет направление сигнала (LONG/SHORT) по свече, объему, телу и RSI."""
     vol_ma = row["vol_ma20"]
     atr = row["atr"]
     if pd.isna(vol_ma) or pd.isna(atr) or pd.isna(row["rsi"]) or vol_ma == 0:
         return None
-    vol_ratio = row["volume"] / vol_ma
+
+    vol_ratio = float(row["volume"]) / float(vol_ma)
     if vol_ratio < VOLUME_SPIKE_MULT:
         return None
-    if row["close"] > row["open"] and 45 < row["rsi"] < 72:
+
+    candle_range = float(row["high"]) - float(row["low"])
+    if candle_range <= 0:
+        return None
+    body_ratio = abs(float(row["close"]) - float(row["open"])) / candle_range
+    if body_ratio < MIN_BODY_RATIO:
+        return None
+
+    if row["close"] > row["open"] and 46 < row["rsi"] < 68:
         return "LONG"
-    if row["close"] < row["open"] and 28 < row["rsi"] < 55:
+    if row["close"] < row["open"] and 32 < row["rsi"] < 54:
         return "SHORT"
     return None
 
 
-def get_htf_context(symbol, direction):
-    """Определяет контекст старшего таймфрейма 1H по EMA20/EMA50."""
+def get_htf_trend_state(symbol):
+    """Возвращает ('LONG' | 'SHORT' | 'FLAT' | None) и текстовое описание по 1H EMA20/EMA50."""
     try:
         ohlcv_1h = exchange.fetch_ohlcv(symbol, timeframe=HTF_TIMEFRAME, limit=60)
         if len(ohlcv_1h) < 52:
-            return "Контекст 1H: нейтрально"
+            return None, "Контекст 1H: мало данных"
         df_1h = pd.DataFrame(ohlcv_1h, columns=["timestamp", "open", "high", "low", "close", "volume"])
         ema20 = df_1h["close"].ewm(span=20, adjust=False).mean().iloc[-2]
         ema50 = df_1h["close"].ewm(span=50, adjust=False).mean().iloc[-2]
 
         if ema20 > ema50 * 1.001:
-            htf_trend = "LONG"
-        elif ema20 < ema50 * 0.999:
-            htf_trend = "SHORT"
-        else:
-            htf_trend = "FLAT"
-
-        if htf_trend == "FLAT":
-            return "Контекст 1H: боковик / флэт"
-        if htf_trend == direction:
-            return f"Контекст 1H: по тренду ({htf_trend})"
-        return f"Контекст 1H: против тренда ({htf_trend})"
+            return "LONG", "Контекст 1H: восходящий тренд (LONG)"
+        if ema20 < ema50 * 0.999:
+            return "SHORT", "Контекст 1H: нисходящий тренд (SHORT)"
+        return "FLAT", "Контекст 1H: боковик / флэт"
     except Exception:
-        return "Контекст 1H: нет данных"
+        return None, "Контекст 1H: нет данных"
 
 
 def get_binance_coins():
@@ -288,7 +292,7 @@ def send_telegram_signal(
 
     caption = (
         f"{emoji} <b>СИГНАЛ: #{clean_symbol} ({direction})</b>\n"
-        f"🧭 <i>{htf_text}</i>\n\n"
+        f"🧭 <i>{htf_text} (умеренный фильтр)</i>\n\n"
         f"📊 <b>Аномалия объема:</b> x{vol_ratio:.1f} от среднего\n"
         f"📈 <b>RSI (14):</b> {rsi_val:.1f}\n\n"
         f"💰 <b>Вход (Entry):</b> <code>{entry}</code>\n"
@@ -684,7 +688,6 @@ def run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols):
     """Полная диагностика при ручном запуске (workflow_dispatch)."""
     print("=== ДИАГНОСТИКА ПРИ РУЧНОМ ЗАПУСКЕ ===")
 
-    # 1. Проверка Telegram API и прав доступа к каналу
     try:
         me_resp = requests.get(f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getMe", timeout=15)
         me_data = me_resp.json()
@@ -711,7 +714,6 @@ def run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols):
     except Exception as e:
         print(f"[FAIL] Ошибка проверки CHANNEL_ID: {e}")
 
-    # 2. Проверка реферальных ссылок
     for name, raw in [
         ("REFERRAL_LINK (Binance)", BINANCE_REF_LINK),
         ("BYBIT_REF_LINK", BYBIT_REF_LINK),
@@ -724,7 +726,6 @@ def run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols):
         else:
             print(f"[WARN] {name}: некорректный URL, кнопка будет пропущена")
 
-    # 3. Проверка рынков и свечей
     print(
         f"[OK] Тикеров OKX: {len(tickers)}, ликвидных пар >= ${MIN_24H_VOLUME:,}: {len(symbols)}"
     )
@@ -805,11 +806,14 @@ def analyze_market():
             if not direction:
                 continue
 
+            htf_dir, htf_text = get_htf_trend_state(symbol)
+            if REQUIRE_HTF_TREND and htf_dir in ("LONG", "SHORT") and htf_dir != direction:
+                continue
+
             vol_ratio = float(last["volume"]) / float(last["vol_ma20"])
             atr = float(last["atr"])
             entry = float(last["close"])
             sl, tp1, tp2, tp3 = calc_levels(entry, atr, direction)
-            htf_text = get_htf_context(symbol, direction)
 
             generate_chart(df, symbol, entry, tp1, tp2, tp3, sl)
             if send_telegram_signal(
