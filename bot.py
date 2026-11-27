@@ -42,6 +42,11 @@ ENABLE_TIKTOK_AUTO_POST = True
 REEL_MIN_PROFIT_PCT = 5.0
 MAX_REELS_PER_RUN = 1
 
+# Обучающий ролик раз в сутки, если не было ролика по сделке
+ENABLE_TIKTOK_DAILY_EDU_REEL = True
+TIKTOK_EDU_REEL_HOUR_UTC = 12
+EDU_REEL_STATE_FILE = ".last_edu_reel_date.txt"
+
 EDUCATIONAL_CARDS = [
     (
         "📏 <b>Зачем бот считает TP и SL через ATR, а не в фиксированных %</b>",
@@ -363,123 +368,44 @@ def draw_progress_bar(draw, width, step_idx, total_steps, accent):
         draw.rounded_rectangle([x1, y1, x2, y2], radius=5, fill=fill)
 
 
-def generate_tiktok_reel(deal_info, video_path="tiktok_reel.mp4", caption_path="tiktok_caption.txt"):
-    """Собирает 12-секундный динамичный вертикальный ролик 1080x1920 с плавным зумом и переходами xfade."""
-    clean_symbol = deal_info["symbol"].split("/")[0]
-    direction = deal_info["direction"]
-    entry = deal_info["entry"]
-    tp1 = deal_info["tp1"]
-    tp2 = deal_info["tp2"]
-    tp3 = deal_info["tp3"]
-    sl = deal_info["sl"]
-    tp_num = deal_info["tp_num"]
-    profit_pct = deal_info["profit_pct"]
-    vol_ratio = deal_info["vol_ratio"]
-    rsi_val = deal_info["rsi"]
-    adx_val = deal_info["adx"]
-    rr_val = calc_rr(entry, sl, deal_info["target_price"])
-
-    generate_chart(deal_info["df"], deal_info["symbol"], entry, tp1, tp2, tp3, sl, filename="reel_chart.png")
-
-    W, H = 1080, 1920
-    bg_color = (12, 16, 26)
-    card_color = (22, 29, 44)
-    badge_bg = (18, 48, 42) if direction == "LONG" else (54, 24, 34)
-    accent = (0, 224, 132) if direction == "LONG" else (255, 84, 108)
-    border_soft = (46, 58, 84)
-    text_main = (245, 247, 252)
-    text_muted = (165, 176, 198)
-
-    f_tag = load_font(28, bold=True)
-    f_huge = load_font(70, bold=True)
-    f_title = load_font(37, bold=True)
-    f_h2 = load_font(35, bold=True)
-    f_body = load_font(30, bold=False)
-    f_body_b = load_font(32, bold=True)
-    f_small = load_font(25, bold=False)
-
-    # Слайд 1 (0-3.4 сек): Хук с акцентным бейджем прибыли
-    s1 = Image.new("RGB", (W, H), bg_color)
-    d1 = ImageDraw.Draw(s1)
-    draw_progress_bar(d1, W, 0, 3, accent)
-    d1.rounded_rectangle([60, 170, W - 60, H - 210], radius=40, fill=card_color, outline=border_soft, width=2)
-    d1.rounded_rectangle([110, 230, 560, 292], radius=16, fill=badge_bg)
-    d1.text((132, 245), f"РАЗБОР ИМПУЛЬСА • {TIMEFRAME}", fill=accent, font=f_tag)
-    d1.text((110, 325), f"#{clean_symbol} ({direction})", fill=text_main, font=f_huge)
-
-    d1.rounded_rectangle([110, 430, 560, 535], radius=24, fill=badge_bg, outline=accent, width=2)
-    d1.text((135, 445), f"+{profit_pct:.2f}%", fill=accent, font=f_huge)
-
-    d1.text((110, 575), f"Достигнута цель TP{tp_num} (R:R 1:{rr_val:.1f})", fill=text_main, font=f_title)
-    d1.text(
-        (110, 690),
-        "Разбираем по шагам:\n"
-        "• Как отфильтровали шум\n"
-        "• Где была точка входа и стоп\n"
-        "• Как сопровождали движение",
-        fill=text_muted,
-        font=f_body,
-        spacing=20,
+def strip_html_tags(raw_html):
+    return (
+        str(raw_html)
+        .replace("<b>", "")
+        .replace("</b>", "")
+        .replace("<i>", "")
+        .replace("</i>", "")
+        .replace("<code>", "")
+        .replace("</code>", "")
     )
-    d1.text((110, H - 295), "Не финансовый совет • Только аналитика", fill=text_muted, font=f_small)
+
+
+def wrap_text_lines(draw, text, font, max_width):
+    """Разбивает текст на строки, гарантированно помещающиеся в max_width."""
+    lines = []
+    for paragraph in str(text).split("\n"):
+        if not paragraph.strip():
+            lines.append("")
+            continue
+        words = paragraph.split(" ")
+        current = ""
+        for w in words:
+            trial = f"{current} {w}".strip() if current else w
+            bbox = draw.textbbox((0, 0), trial, font=font)
+            if (bbox[2] - bbox[0]) <= max_width or not current:
+                current = trial
+            else:
+                lines.append(current)
+                current = w
+        if current:
+            lines.append(current)
+    return "\n".join(lines)
+
+
+def render_animated_slides_to_mp4(s1, s2, s3, video_path):
+    """Рендерит 3 слайда 1080x1920 с плавным зумом и переходами xfade в .mp4."""
     s1.save("reel_slide1.png")
-
-    # Слайд 2 (3-9.4 сек): График и индикаторы
-    s2 = Image.new("RGB", (W, H), bg_color)
-    d2 = ImageDraw.Draw(s2)
-    draw_progress_bar(d2, W, 1, 3, accent)
-    d2.text((60, 100), f"КАК ОТРАБОТАЛ #{clean_symbol} ({direction})", fill=text_main, font=f_h2)
-
-    chart_img = Image.open("reel_chart.png").convert("RGB")
-    chart_w = W - 120
-    chart_h = int(chart_img.height * (chart_w / chart_img.width))
-    chart_y = 170
-    chart_img = chart_img.resize((chart_w, chart_h))
-    d2.rounded_rectangle([54, chart_y - 6, W - 54, chart_y + chart_h + 6], radius=22, outline=border_soft, width=2)
-    s2.paste(chart_img, (60, chart_y))
-
-    box_y = chart_y + chart_h + 28
-    d2.rounded_rectangle([60, box_y, W - 60, H - 140], radius=32, fill=card_color, outline=border_soft, width=2)
-    adx_str = f"{float(adx_val):.1f}" if pd.notna(adx_val) else "н/д"
-    d2.text((95, box_y + 32), "Условия отбора сигнала:", fill=accent, font=f_body_b)
-    d2.text(
-        (95, box_y + 92),
-        f"• Всплеск объема: x{vol_ratio:.1f} от среднего\n"
-        f"• RSI (14): {rsi_val:.1f} | ADX (14): {adx_str}\n"
-        f"• Вход (Entry): {entry}\n"
-        f"• Цель TP{tp_num}: {deal_info['target_price']} (+{profit_pct:.2f}%)\n"
-        f"• Защитный стоп (SL): {sl}",
-        fill=text_main,
-        font=f_body,
-        spacing=16,
-    )
     s2.save("reel_slide2.png")
-
-    # Слайд 3 (9-12 сек): Логика управления риском
-    s3 = Image.new("RGB", (W, H), bg_color)
-    d3 = ImageDraw.Draw(s3)
-    draw_progress_bar(d3, W, 2, 3, accent)
-    d3.rounded_rectangle([60, 210, W - 60, H - 230], radius=40, fill=card_color, outline=border_soft, width=2)
-    d3.rounded_rectangle([110, 270, 565, 330], radius=16, fill=badge_bg)
-    d3.text((132, 284), "ПРАВИЛА СОПРОВОЖДЕНИЯ", fill=accent, font=f_tag)
-    d3.text((110, 365), "Как удерживать\nсильные движения", fill=text_main, font=f_title, spacing=14)
-    d3.text(
-        (110, 520),
-        "1. Фиксация части позиции на TP1\n"
-        "2. Перевод стопа в безубыток (Entry)\n"
-        "3. Сопровождение остатка к TP2 и TP3\n"
-        "4. Риск на сделку не выше 1–2%",
-        fill=text_main,
-        font=f_body,
-        spacing=22,
-    )
-    d3.text(
-        (110, H - 345),
-        "Материал носит информационный характер\nи не является финансовой рекомендацией.",
-        fill=text_muted,
-        font=f_small,
-        spacing=10,
-    )
     s3.save("reel_slide3.png")
 
     filter_complex = (
@@ -514,6 +440,124 @@ def generate_tiktok_reel(deal_info, video_path="tiktok_reel.mp4", caption_path="
     if res.returncode != 0:
         print(f"Ошибка сборки видео ffmpeg: {res.stderr}")
         return False
+    return os.path.exists(video_path) and os.path.getsize(video_path) > 0
+
+
+def generate_tiktok_reel(deal_info, video_path="tiktok_reel.mp4", caption_path="tiktok_caption.txt"):
+    """Собирает 12-секундный динамичный вертикальный ролик 1080x1920 по сделке."""
+    clean_symbol = deal_info["symbol"].split("/")[0]
+    direction = deal_info["direction"]
+    entry = deal_info["entry"]
+    tp1 = deal_info["tp1"]
+    tp2 = deal_info["tp2"]
+    tp3 = deal_info["tp3"]
+    sl = deal_info["sl"]
+    tp_num = deal_info["tp_num"]
+    profit_pct = deal_info["profit_pct"]
+    vol_ratio = deal_info["vol_ratio"]
+    rsi_val = deal_info["rsi"]
+    adx_val = deal_info["adx"]
+    rr_val = calc_rr(entry, sl, deal_info["target_price"])
+
+    generate_chart(deal_info["df"], deal_info["symbol"], entry, tp1, tp2, tp3, sl, filename="reel_chart.png")
+
+    W, H = 1080, 1920
+    bg_color = (12, 16, 26)
+    card_color = (22, 29, 44)
+    badge_bg = (18, 48, 42) if direction == "LONG" else (54, 24, 34)
+    accent = (0, 224, 132) if direction == "LONG" else (255, 84, 108)
+    border_soft = (46, 58, 84)
+    text_main = (245, 247, 252)
+    text_muted = (165, 176, 198)
+
+    f_tag = load_font(28, bold=True)
+    f_huge = load_font(70, bold=True)
+    f_title = load_font(37, bold=True)
+    f_h2 = load_font(35, bold=True)
+    f_body = load_font(30, bold=False)
+    f_body_b = load_font(32, bold=True)
+    f_small = load_font(25, bold=False)
+
+    s1 = Image.new("RGB", (W, H), bg_color)
+    d1 = ImageDraw.Draw(s1)
+    draw_progress_bar(d1, W, 0, 3, accent)
+    d1.rounded_rectangle([60, 170, W - 60, H - 210], radius=40, fill=card_color, outline=border_soft, width=2)
+    d1.rounded_rectangle([110, 230, 560, 292], radius=16, fill=badge_bg)
+    d1.text((132, 245), f"РАЗБОР ИМПУЛЬСА • {TIMEFRAME}", fill=accent, font=f_tag)
+    d1.text((110, 325), f"#{clean_symbol} ({direction})", fill=text_main, font=f_huge)
+
+    d1.rounded_rectangle([110, 430, 560, 535], radius=24, fill=badge_bg, outline=accent, width=2)
+    d1.text((135, 445), f"+{profit_pct:.2f}%", fill=accent, font=f_huge)
+
+    d1.text((110, 575), f"Достигнута цель TP{tp_num} (R:R 1:{rr_val:.1f})", fill=text_main, font=f_title)
+    d1.text(
+        (110, 690),
+        "Разбираем по шагам:\n"
+        "• Как отфильтровали шум\n"
+        "• Где была точка входа и стоп\n"
+        "• Как сопровождали движение",
+        fill=text_muted,
+        font=f_body,
+        spacing=20,
+    )
+    d1.text((110, H - 295), "Не финансовый совет • Только аналитика", fill=text_muted, font=f_small)
+
+    s2 = Image.new("RGB", (W, H), bg_color)
+    d2 = ImageDraw.Draw(s2)
+    draw_progress_bar(d2, W, 1, 3, accent)
+    d2.text((60, 100), f"КАК ОТРАБОТАЛ #{clean_symbol} ({direction})", fill=text_main, font=f_h2)
+
+    chart_img = Image.open("reel_chart.png").convert("RGB")
+    chart_w = W - 120
+    chart_h = int(chart_img.height * (chart_w / chart_img.width))
+    chart_y = 170
+    chart_img = chart_img.resize((chart_w, chart_h))
+    d2.rounded_rectangle([54, chart_y - 6, W - 54, chart_y + chart_h + 6], radius=22, outline=border_soft, width=2)
+    s2.paste(chart_img, (60, chart_y))
+
+    box_y = chart_y + chart_h + 28
+    d2.rounded_rectangle([60, box_y, W - 60, H - 140], radius=32, fill=card_color, outline=border_soft, width=2)
+    adx_str = f"{float(adx_val):.1f}" if pd.notna(adx_val) else "н/д"
+    d2.text((95, box_y + 32), "Условия отбора сигнала:", fill=accent, font=f_body_b)
+    d2.text(
+        (95, box_y + 92),
+        f"• Всплеск объема: x{vol_ratio:.1f} от среднего\n"
+        f"• RSI (14): {rsi_val:.1f} | ADX (14): {adx_str}\n"
+        f"• Вход (Entry): {entry}\n"
+        f"• Цель TP{tp_num}: {deal_info['target_price']} (+{profit_pct:.2f}%)\n"
+        f"• Защитный стоп (SL): {sl}",
+        fill=text_main,
+        font=f_body,
+        spacing=16,
+    )
+
+    s3 = Image.new("RGB", (W, H), bg_color)
+    d3 = ImageDraw.Draw(s3)
+    draw_progress_bar(d3, W, 2, 3, accent)
+    d3.rounded_rectangle([60, 210, W - 60, H - 230], radius=40, fill=card_color, outline=border_soft, width=2)
+    d3.rounded_rectangle([110, 270, 565, 330], radius=16, fill=badge_bg)
+    d3.text((132, 284), "ПРАВИЛА СОПРОВОЖДЕНИЯ", fill=accent, font=f_tag)
+    d3.text((110, 365), "Как удерживать\nсильные движения", fill=text_main, font=f_title, spacing=14)
+    d3.text(
+        (110, 520),
+        "1. Фиксация части позиции на TP1\n"
+        "2. Перевод стопа в безубыток (Entry)\n"
+        "3. Сопровождение остатка к TP2 и TP3\n"
+        "4. Риск на сделку не выше 1–2%",
+        fill=text_main,
+        font=f_body,
+        spacing=22,
+    )
+    d3.text(
+        (110, H - 345),
+        "Материал носит информационный характер\nи не является финансовой рекомендацией.",
+        fill=text_muted,
+        font=f_small,
+        spacing=10,
+    )
+
+    if not render_animated_slides_to_mp4(s1, s2, s3, video_path):
+        return False
 
     caption_text = (
         f"Разбор сделки #{clean_symbol} ({direction}) на {TIMEFRAME}: "
@@ -525,7 +569,125 @@ def generate_tiktok_reel(deal_info, video_path="tiktok_reel.mp4", caption_path="
     with open(caption_path, "w", encoding="utf-8") as f:
         f.write(caption_text)
 
-    return os.path.exists(video_path) and os.path.getsize(video_path) > 0
+    return True
+
+
+def generate_educational_reel(card_title, card_body, video_path="tiktok_reel.mp4", caption_path="tiktok_caption.txt"):
+    """Собирает 12-секундный обучающий ролик 1080x1920, когда за день нет ролика по сделке."""
+    clean_title = strip_html_tags(card_title).strip()
+    clean_body = strip_html_tags(card_body).strip()
+
+    W, H = 1080, 1920
+    bg_color = (12, 16, 26)
+    card_color = (22, 29, 44)
+    badge_bg = (22, 42, 68)
+    accent = (56, 189, 248)
+    border_soft = (46, 58, 84)
+    text_main = (245, 247, 252)
+    text_muted = (165, 176, 198)
+
+    f_tag = load_font(28, bold=True)
+    f_title = load_font(42, bold=True)
+    f_body = load_font(32, bold=False)
+    f_small = load_font(25, bold=False)
+
+    # Слайд 1: Тема урока
+    s1 = Image.new("RGB", (W, H), bg_color)
+    d1 = ImageDraw.Draw(s1)
+    draw_progress_bar(d1, W, 0, 3, accent)
+    d1.rounded_rectangle([60, 180, W - 60, H - 220], radius=40, fill=card_color, outline=border_soft, width=2)
+    d1.rounded_rectangle([110, 240, 560, 300], radius=16, fill=badge_bg)
+    d1.text((132, 255), "БАЗА ТРЕЙДИНГА • РАЗБОР", fill=accent, font=f_tag)
+    wrapped_s1_title = wrap_text_lines(d1, clean_title, f_title, W - 220)
+    d1.text((110, 360), wrapped_s1_title, fill=text_main, font=f_title, spacing=18)
+    d1.text(
+        (110, 650),
+        "Короткий разбор логики алгоритма\nи управления рисками без лишней воды.",
+        fill=text_muted,
+        font=f_body,
+        spacing=18,
+    )
+    d1.text((110, H - 305), "Не финансовый совет • Обучающий материал", fill=text_muted, font=f_small)
+
+    # Слайд 2: Суть правила
+    s2 = Image.new("RGB", (W, H), bg_color)
+    d2 = ImageDraw.Draw(s2)
+    draw_progress_bar(d2, W, 1, 3, accent)
+    d2.rounded_rectangle([60, 170, W - 60, H - 210], radius=40, fill=card_color, outline=border_soft, width=2)
+    d2.rounded_rectangle([110, 230, 560, 290], radius=16, fill=badge_bg)
+    d2.text((132, 244), "КЛЮЧЕВАЯ ЛОГИКА", fill=accent, font=f_tag)
+    wrapped_s2_body = wrap_text_lines(d2, clean_body, f_body, W - 220)
+    d2.text((110, 345), wrapped_s2_body, fill=text_main, font=f_body, spacing=20)
+
+    # Слайд 3: Практический вывод
+    s3 = Image.new("RGB", (W, H), bg_color)
+    d3 = ImageDraw.Draw(s3)
+    draw_progress_bar(d3, W, 2, 3, accent)
+    d3.rounded_rectangle([60, 210, W - 60, H - 230], radius=40, fill=card_color, outline=border_soft, width=2)
+    d3.rounded_rectangle([110, 270, 565, 330], radius=16, fill=badge_bg)
+    d3.text((132, 284), "ПРАКТИЧЕСКИЙ ВЫВОД", fill=accent, font=f_tag)
+    d3.text((110, 365), "Дисциплина важнее\nслучайных входов", fill=text_main, font=f_title, spacing=14)
+    d3.text(
+        (110, 520),
+        "• Ждём подтверждение объёмом и трендом\n"
+        "• Ставим стоп до входа в позицию\n"
+        "• Ограничиваем риск 1–2% на сделку\n"
+        "• Оцениваем результат на дистанции",
+        fill=text_main,
+        font=f_body,
+        spacing=22,
+    )
+    d3.text(
+        (110, H - 345),
+        "Материал носит информационный характер\nи не является финансовой рекомендацией.",
+        fill=text_muted,
+        font=f_small,
+        spacing=10,
+    )
+
+    if not render_animated_slides_to_mp4(s1, s2, s3, video_path):
+        return False
+
+    caption_text = (
+        f"{clean_title}.\n"
+        f"Разбираем логику фильтрации импульсов и контроля риска на дистанции.\n"
+        f"Не финансовый совет.\n"
+        f"#крипта #трейдинг #обучениетрейдингу #рискменеджмент #криптовалюта"
+    )
+    with open(caption_path, "w", encoding="utf-8") as f:
+        f.write(caption_text)
+
+    return True
+
+
+def maybe_generate_daily_edu_reel():
+    """Генерирует обучающий ролик раз в сутки, если не было ролика по сделке."""
+    if not (ENABLE_TIKTOK_REELS and ENABLE_TIKTOK_DAILY_EDU_REEL and EDUCATIONAL_CARDS):
+        return False
+
+    now_utc = datetime.now(timezone.utc)
+    if now_utc.hour != TIKTOK_EDU_REEL_HOUR_UTC or now_utc.minute >= 45:
+        return False
+
+    today_str = now_utc.strftime("%Y-%m-%d")
+    if os.path.exists(EDU_REEL_STATE_FILE):
+        try:
+            with open(EDU_REEL_STATE_FILE, "r", encoding="utf-8") as f:
+                if f.read().strip() == today_str:
+                    return False
+        except Exception:
+            pass
+
+    day_idx = now_utc.timetuple().tm_yday % len(EDUCATIONAL_CARDS)
+    title, body_txt = EDUCATIONAL_CARDS[day_idx]
+    if generate_educational_reel(title, body_txt):
+        try:
+            with open(EDU_REEL_STATE_FILE, "w", encoding="utf-8") as f:
+                f.write(today_str)
+        except Exception as e:
+            print(f"Не удалось записать маркер обучающего ролика: {e}")
+        return True
+    return False
 
 
 def publish_to_tiktok(video_path="tiktok_reel.mp4", caption_path="tiktok_caption.txt"):
@@ -608,7 +770,7 @@ def publish_to_tiktok(video_path="tiktok_reel.mp4", caption_path="tiktok_caption
         return False
 
 
-def dispatch_tiktok_draft(deal_info, video_path="tiktok_reel.mp4", caption_path="tiktok_caption.txt"):
+def dispatch_tiktok_draft(deal_info=None, video_path="tiktok_reel.mp4", caption_path="tiktok_caption.txt"):
     """Отправляет готовый .mp4 и подпись в чат черновиков Telegram (если задан TIKTOK_DRAFT_CHAT_ID)."""
     if not TIKTOK_DRAFT_CHAT_ID:
         print("TIKTOK_DRAFT_CHAT_ID не задан — ролик сохранен локально в tiktok_reel.mp4.")
@@ -617,10 +779,17 @@ def dispatch_tiktok_draft(deal_info, video_path="tiktok_reel.mp4", caption_path=
     with open(caption_path, "r", encoding="utf-8") as f:
         tt_caption = f.read()
 
+    if deal_info:
+        meta_block = (
+            f"<b>Монета:</b> #{deal_info['symbol'].split('/')[0]} ({deal_info['direction']})\n"
+            f"<b>Результат:</b> +{deal_info['profit_pct']:.2f}% (TP{deal_info['tp_num']})\n\n"
+        )
+    else:
+        meta_block = "<b>Формат:</b> Ежедневный обучающий разбор\n\n"
+
     msg_text = (
         f"🎬 <b>ЧЕРНОВИК ДЛЯ TIKTOK ГОТОВ</b>\n\n"
-        f"<b>Монета:</b> #{deal_info['symbol'].split('/')[0]} ({deal_info['direction']})\n"
-        f"<b>Результат:</b> +{deal_info['profit_pct']:.2f}% (TP{deal_info['tp_num']})\n\n"
+        f"{meta_block}"
         f"<b>Готовый текст для описания:</b>\n<code>{tt_caption}</code>"
     )
 
@@ -1403,6 +1572,12 @@ def analyze_market():
                 tiktok_ok = publish_to_tiktok()
                 if not tiktok_ok:
                     dispatch_tiktok_draft(deal)
+
+    if reels_created == 0 and maybe_generate_daily_edu_reel():
+        reels_created += 1
+        tiktok_ok = publish_to_tiktok()
+        if not tiktok_ok:
+            dispatch_tiktok_draft(None)
 
     radar_sent = 1 if send_market_radar(radar_hits) else 0
     quiet_sent = 0
