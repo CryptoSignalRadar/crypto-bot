@@ -13,6 +13,8 @@ from PIL import Image, ImageDraw, ImageFont
 TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
 CHANNEL_ID = os.environ["CHANNEL_ID"]
 TIKTOK_DRAFT_CHAT_ID = os.environ.get("TIKTOK_DRAFT_CHAT_ID", "").strip()
+TIKTOK_ACCESS_TOKEN = os.environ.get("TIKTOK_ACCESS_TOKEN", "").strip()
+TIKTOK_PUBLISH_MODE = os.environ.get("TIKTOK_PUBLISH_MODE", "DRAFT").strip().upper()
 BINANCE_REF_LINK = os.environ.get("REFERRAL_LINK", "https://www.binance.com")
 BYBIT_REF_LINK = os.environ.get("BYBIT_REF_LINK", "https://www.bybit.com")
 MEXC_REF_LINK = os.environ.get("MEXC_REF_LINK", "https://www.mexc.com")
@@ -34,8 +36,9 @@ LOOKBACK_24H_BARS = 96  # 24 часа на 15m таймфрейме
 ENABLE_QUIET_CONTENT = True
 QUIET_CARD_INTERVAL_HOURS = 4
 
-# Настройки генерации вертикальных роликов (Этап 1)
+# Настройки генерации и публикации роликов TikTok
 ENABLE_TIKTOK_REELS = True
+ENABLE_TIKTOK_AUTO_POST = True
 REEL_MIN_PROFIT_PCT = 3.5
 MAX_REELS_PER_RUN = 1
 
@@ -348,7 +351,7 @@ def load_font(size, bold=False):
 
 
 def generate_tiktok_reel(deal_info, video_path="tiktok_reel.mp4", caption_path="tiktok_caption.txt"):
-    """Собирает 12-секундный вертикальный ролик 1080x1920 с пояснением отработки сделки."""
+    """Собирает 12-секундный вертикальный ролик 1080x1920 с уменьшенным шрифтом без обрезки строк."""
     clean_symbol = deal_info["symbol"].split("/")[0]
     direction = deal_info["direction"]
     entry = deal_info["entry"]
@@ -372,50 +375,52 @@ def generate_tiktok_reel(deal_info, video_path="tiktok_reel.mp4", caption_path="
     text_main = (245, 247, 252)
     text_muted = (165, 176, 198)
 
-    f_tag = load_font(34, bold=True)
-    f_huge = load_font(86, bold=True)
-    f_title = load_font(54, bold=True)
-    f_body = load_font(38, bold=False)
-    f_body_b = load_font(40, bold=True)
-    f_small = load_font(30, bold=False)
+    f_tag = load_font(28, bold=True)
+    f_huge = load_font(72, bold=True)
+    f_title = load_font(38, bold=True)
+    f_h2 = load_font(36, bold=True)
+    f_body = load_font(30, bold=False)
+    f_body_b = load_font(32, bold=True)
+    f_small = load_font(26, bold=False)
 
     # Слайд 1 (0-3 сек): Хук
     s1 = Image.new("RGB", (W, H), bg_color)
     d1 = ImageDraw.Draw(s1)
-    d1.rounded_rectangle([70, 180, W - 70, H - 220], radius=40, fill=card_color)
-    d1.text((120, 250), f"РАЗБОР ИМПУЛЬСА • {TIMEFRAME}", fill=accent, font=f_tag)
-    d1.text((120, 340), f"#{clean_symbol} ({direction})", fill=text_main, font=f_huge)
-    d1.text((120, 470), f"+{profit_pct:.2f}%", fill=accent, font=f_huge)
-    d1.text((120, 595), f"Достигнута цель TP{tp_num} (R:R 1:{rr_val:.1f})", fill=text_main, font=f_title)
+    d1.rounded_rectangle([60, 180, W - 60, H - 220], radius=40, fill=card_color)
+    d1.text((110, 245), f"РАЗБОР ИМПУЛЬСА • {TIMEFRAME}", fill=accent, font=f_tag)
+    d1.text((110, 320), f"#{clean_symbol} ({direction})", fill=text_main, font=f_huge)
+    d1.text((110, 430), f"+{profit_pct:.2f}%", fill=accent, font=f_huge)
+    d1.text((110, 550), f"Достигнута цель TP{tp_num} (R:R 1:{rr_val:.1f})", fill=text_main, font=f_title)
     d1.text(
-        (120, 730),
+        (110, 675),
         "Разбираем по шагам:\n"
         "• Как отфильтровали шум\n"
         "• Где была точка входа и стоп\n"
         "• Как сопровождали движение",
         fill=text_muted,
         font=f_body,
-        spacing=22,
+        spacing=20,
     )
-    d1.text((120, H - 310), "Не финансовый совет • Только аналитика", fill=text_muted, font=f_small)
+    d1.text((110, H - 305), "Не финансовый совет • Только аналитика", fill=text_muted, font=f_small)
     s1.save("reel_slide1.png")
 
     # Слайд 2 (3-9 сек): График и индикаторы
     s2 = Image.new("RGB", (W, H), bg_color)
     d2 = ImageDraw.Draw(s2)
-    d2.text((70, 110), f"КАК ОТРАБОТАЛ #{clean_symbol} ({direction})", fill=text_main, font=f_title)
+    d2.text((60, 105), f"КАК ОТРАБОТАЛ #{clean_symbol} ({direction})", fill=text_main, font=f_h2)
     chart_img = Image.open("reel_chart.png").convert("RGB")
     chart_w = W - 120
     chart_h = int(chart_img.height * (chart_w / chart_img.width))
+    chart_y = 175
     chart_img = chart_img.resize((chart_w, chart_h))
-    s2.paste(chart_img, (60, 210))
+    s2.paste(chart_img, (60, chart_y))
 
-    box_y = 240 + chart_h
+    box_y = chart_y + chart_h + 25
     d2.rounded_rectangle([60, box_y, W - 60, H - 150], radius=32, fill=card_color)
     adx_str = f"{float(adx_val):.1f}" if pd.notna(adx_val) else "н/д"
-    d2.text((100, box_y + 40), "Условия отбора сигнала:", fill=accent, font=f_body_b)
+    d2.text((95, box_y + 32), "Условия отбора сигнала:", fill=accent, font=f_body_b)
     d2.text(
-        (100, box_y + 115),
+        (95, box_y + 92),
         f"• Всплеск объема: x{vol_ratio:.1f} от среднего\n"
         f"• RSI (14): {rsi_val:.1f} | ADX (14): {adx_str}\n"
         f"• Вход (Entry): {entry}\n"
@@ -423,32 +428,32 @@ def generate_tiktok_reel(deal_info, video_path="tiktok_reel.mp4", caption_path="
         f"• Защитный стоп (SL): {sl}",
         fill=text_main,
         font=f_body,
-        spacing=20,
+        spacing=16,
     )
     s2.save("reel_slide2.png")
 
     # Слайд 3 (9-12 сек): Логика управления риском
     s3 = Image.new("RGB", (W, H), bg_color)
     d3 = ImageDraw.Draw(s3)
-    d3.rounded_rectangle([70, 220, W - 70, H - 240], radius=40, fill=card_color)
-    d3.text((120, 290), "ПРАВИЛА СОПРОВОЖДЕНИЯ", fill=accent, font=f_tag)
-    d3.text((120, 380), "Как удерживать\nсильные движения", fill=text_main, font=f_title, spacing=16)
+    d3.rounded_rectangle([60, 220, W - 60, H - 240], radius=40, fill=card_color)
+    d3.text((110, 285), "ПРАВИЛА СОПРОВОЖДЕНИЯ", fill=accent, font=f_tag)
+    d3.text((110, 365), "Как удерживать\nсильные движения", fill=text_main, font=f_title, spacing=14)
     d3.text(
-        (120, 560),
+        (110, 520),
         "1. Фиксация части позиции на TP1\n"
         "2. Перевод стопа в безубыток (Entry)\n"
         "3. Сопровождение остатка к TP2 и TP3\n"
         "4. Риск на сделку не выше 1–2%",
         fill=text_main,
         font=f_body,
-        spacing=26,
+        spacing=22,
     )
     d3.text(
-        (120, H - 360),
+        (110, H - 355),
         "Материал носит информационный характер\nи не является финансовой рекомендацией.",
         fill=text_muted,
         font=f_small,
-        spacing=12,
+        spacing=10,
     )
     s3.save("reel_slide3.png")
 
@@ -479,6 +484,86 @@ def generate_tiktok_reel(deal_info, video_path="tiktok_reel.mp4", caption_path="
         f.write(caption_text)
 
     return os.path.exists(video_path) and os.path.getsize(video_path) > 0
+
+
+def publish_to_tiktok(video_path="tiktok_reel.mp4", caption_path="tiktok_caption.txt"):
+    """Загружает .mp4 в TikTok через Content Posting API (режим черновика или прямой публикации)."""
+    if not ENABLE_TIKTOK_AUTO_POST or not TIKTOK_ACCESS_TOKEN:
+        return False
+
+    with open(caption_path, "r", encoding="utf-8") as f:
+        title_text = f.read().strip()[:150]
+
+    file_size = os.path.getsize(video_path)
+    if file_size <= 0:
+        return False
+
+    headers_init = {
+        "Authorization": f"Bearer {TIKTOK_ACCESS_TOKEN}",
+        "Content-Type": "application/json; charset=UTF-8",
+    }
+
+    if TIKTOK_PUBLISH_MODE == "DIRECT":
+        endpoint = "https://open.tiktokapis.com/v2/post/publish/video/init/"
+        payload = {
+            "post_info": {
+                "title": title_text,
+                "privacy_level": "SELF_ONLY",
+                "disable_duet": False,
+                "disable_comment": False,
+                "disable_stitch": False,
+            },
+            "source_info": {
+                "source": "FILE_UPLOAD",
+                "video_size": file_size,
+                "chunk_size": file_size,
+                "total_chunk_count": 1,
+            },
+        }
+    else:
+        endpoint = "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/"
+        payload = {
+            "source_info": {
+                "source": "FILE_UPLOAD",
+                "video_size": file_size,
+                "chunk_size": file_size,
+                "total_chunk_count": 1,
+            }
+        }
+
+    try:
+        init_resp = requests.post(endpoint, headers=headers_init, json=payload, timeout=30)
+        init_data = init_resp.json()
+        if not init_resp.ok or init_data.get("error", {}).get("code") not in (None, "ok"):
+            print(f"Ошибка инициализации TikTok API: {init_resp.status_code} {init_resp.text}")
+            return False
+
+        upload_url = init_data.get("data", {}).get("upload_url")
+        publish_id = init_data.get("data", {}).get("publish_id")
+        if not upload_url:
+            print(f"TikTok API не вернул upload_url: {init_data}")
+            return False
+
+        with open(video_path, "rb") as f_vid:
+            up_resp = requests.put(
+                upload_url,
+                headers={
+                    "Content-Type": "video/mp4",
+                    "Content-Range": f"bytes 0-{file_size - 1}/{file_size}",
+                },
+                data=f_vid,
+                timeout=90,
+            )
+
+        if not up_resp.ok:
+            print(f"Ошибка загрузки видео в TikTok: {up_resp.status_code} {up_resp.text}")
+            return False
+
+        print(f"Видео отправлено в TikTok (режим: {TIKTOK_PUBLISH_MODE}, publish_id: {publish_id}).")
+        return True
+    except Exception as e:
+        print(f"Исключение при публикации в TikTok: {e}")
+        return False
 
 
 def dispatch_tiktok_draft(deal_info, video_path="tiktok_reel.mp4", caption_path="tiktok_caption.txt"):
@@ -1125,6 +1210,11 @@ def run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols):
     else:
         print("[INFO] TIKTOK_DRAFT_CHAT_ID не задан — ролики будут сохраняться в tiktok_reel.mp4")
 
+    if TIKTOK_ACCESS_TOKEN:
+        print(f"[OK] TIKTOK_ACCESS_TOKEN задан (режим: {TIKTOK_PUBLISH_MODE})")
+    else:
+        print("[INFO] TIKTOK_ACCESS_TOKEN не задан — используется отправка черновиков в Telegram")
+
     print(
         f"[OK] Тикеров OKX: {len(tickers)}, ликвидных пар >= ${MIN_24H_VOLUME:,}: {len(symbols)}"
     )
@@ -1265,7 +1355,9 @@ def analyze_market():
         for deal in super_deals[:MAX_REELS_PER_RUN]:
             if generate_tiktok_reel(deal):
                 reels_created += 1
-                dispatch_tiktok_draft(deal)
+                tiktok_ok = publish_to_tiktok()
+                if not tiktok_ok:
+                    dispatch_tiktok_draft(deal)
 
     radar_sent = 1 if send_market_radar(radar_hits) else 0
     quiet_sent = 0
