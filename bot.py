@@ -35,6 +35,7 @@ LOOKBACK_24H_BARS = 96  # 24 часа на 15m таймфрейме
 
 ENABLE_QUIET_CONTENT = True
 QUIET_CARD_INTERVAL_HOURS = 4
+DIGEST_STATE_FILE = ".last_digest_slot.txt"
 
 # Настройки генерации и публикации роликов TikTok
 ENABLE_TIKTOK_REELS = True
@@ -666,7 +667,7 @@ def maybe_generate_daily_edu_reel():
         return False
 
     now_utc = datetime.now(timezone.utc)
-    if now_utc.hour != TIKTOK_EDU_REEL_HOUR_UTC or now_utc.minute >= 45:
+    if now_utc.hour != TIKTOK_EDU_REEL_HOUR_UTC or now_utc.minute >= 60:
         return False
 
     today_str = now_utc.strftime("%Y-%m-%d")
@@ -988,7 +989,7 @@ def send_quiet_educational_card(tickers):
         return False
 
     now_utc = datetime.now(timezone.utc)
-    if now_utc.hour % QUIET_CARD_INTERVAL_HOURS != 0 or now_utc.minute >= 45:
+    if now_utc.hour % QUIET_CARD_INTERVAL_HOURS != 0 or now_utc.minute >= 60:
         return False
 
     day_of_year = now_utc.timetuple().tm_yday
@@ -1135,14 +1136,30 @@ def build_referral_keyboard():
 
 
 def send_scheduled_digests(tickers, symbols):
-    """Отправляет утренний (07:00-07:45 UTC), вечерний (19:00-19:45 UTC) и недельный (вс 08:00-08:45 UTC) дайджесты."""
+    """Отправляет утренний (07:xx UTC), вечерний (19:xx UTC) и недельный (вс 08:xx UTC) дайджесты строго 1 раз за слот."""
     now_utc = datetime.now(timezone.utc)
-    is_morning = now_utc.hour == 7 and now_utc.minute < 45
-    is_evening = now_utc.hour == 19 and now_utc.minute < 45
-    is_weekly = now_utc.weekday() == 6 and now_utc.hour == 8 and now_utc.minute < 45
+    is_morning = now_utc.hour == 7 and now_utc.minute < 60
+    is_evening = now_utc.hour == 19 and now_utc.minute < 60
+    is_weekly = now_utc.weekday() == 6 and now_utc.hour == 8 and now_utc.minute < 60
 
     if not (is_morning or is_evening or is_weekly):
         return
+
+    date_str = now_utc.strftime("%Y-%m-%d")
+    if is_weekly:
+        slot_key = f"{date_str}-weekly"
+    elif is_evening:
+        slot_key = f"{date_str}-evening"
+    else:
+        slot_key = f"{date_str}-morning"
+
+    if os.path.exists(DIGEST_STATE_FILE):
+        try:
+            with open(DIGEST_STATE_FILE, "r", encoding="utf-8") as f:
+                if f.read().strip() == slot_key:
+                    return
+        except Exception:
+            pass
 
     btc = tickers.get("BTC/USDT:USDT", {})
     eth = tickers.get("ETH/USDT:USDT", {})
@@ -1218,6 +1235,12 @@ def send_scheduled_digests(tickers, symbols):
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     r = requests.post(url, json=body, timeout=20)
     print(f"Статус сводки ({header}): {r.status_code} {r.text if not r.ok else 'OK'}")
+    if r.ok:
+        try:
+            with open(DIGEST_STATE_FILE, "w", encoding="utf-8") as f:
+                f.write(slot_key)
+        except Exception as e:
+            print(f"Не удалось записать маркер отчёта: {e}")
 
 
 def check_past_signals_tp(df, symbol, super_deals):
