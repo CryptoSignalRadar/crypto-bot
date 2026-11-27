@@ -39,7 +39,7 @@ QUIET_CARD_INTERVAL_HOURS = 4
 # Настройки генерации и публикации роликов TikTok
 ENABLE_TIKTOK_REELS = True
 ENABLE_TIKTOK_AUTO_POST = True
-REEL_MIN_PROFIT_PCT = 3.5
+REEL_MIN_PROFIT_PCT = 5.0
 MAX_REELS_PER_RUN = 1
 
 EDUCATIONAL_CARDS = [
@@ -350,8 +350,21 @@ def load_font(size, bold=False):
     return ImageFont.load_default()
 
 
+def draw_progress_bar(draw, width, step_idx, total_steps, accent):
+    """Рисует аккуратную верхнюю шкалу прогресса из 3 сегментов."""
+    margin_x = 60
+    gap = 16
+    bar_w = (width - margin_x * 2 - gap * (total_steps - 1)) // total_steps
+    y1, y2 = 44, 54
+    for idx in range(total_steps):
+        x1 = margin_x + idx * (bar_w + gap)
+        x2 = x1 + bar_w
+        fill = accent if idx <= step_idx else (45, 56, 80)
+        draw.rounded_rectangle([x1, y1, x2, y2], radius=5, fill=fill)
+
+
 def generate_tiktok_reel(deal_info, video_path="tiktok_reel.mp4", caption_path="tiktok_caption.txt"):
-    """Собирает 12-секундный вертикальный ролик 1080x1920 с уменьшенным шрифтом без обрезки строк."""
+    """Собирает 12-секундный динамичный вертикальный ролик 1080x1920 с плавным зумом и переходами xfade."""
     clean_symbol = deal_info["symbol"].split("/")[0]
     direction = deal_info["direction"]
     entry = deal_info["entry"]
@@ -369,30 +382,37 @@ def generate_tiktok_reel(deal_info, video_path="tiktok_reel.mp4", caption_path="
     generate_chart(deal_info["df"], deal_info["symbol"], entry, tp1, tp2, tp3, sl, filename="reel_chart.png")
 
     W, H = 1080, 1920
-    bg_color = (14, 18, 28)
-    card_color = (24, 31, 46)
-    accent = (0, 214, 125) if direction == "LONG" else (255, 82, 102)
+    bg_color = (12, 16, 26)
+    card_color = (22, 29, 44)
+    badge_bg = (18, 48, 42) if direction == "LONG" else (54, 24, 34)
+    accent = (0, 224, 132) if direction == "LONG" else (255, 84, 108)
+    border_soft = (46, 58, 84)
     text_main = (245, 247, 252)
     text_muted = (165, 176, 198)
 
     f_tag = load_font(28, bold=True)
-    f_huge = load_font(72, bold=True)
-    f_title = load_font(38, bold=True)
-    f_h2 = load_font(36, bold=True)
+    f_huge = load_font(70, bold=True)
+    f_title = load_font(37, bold=True)
+    f_h2 = load_font(35, bold=True)
     f_body = load_font(30, bold=False)
     f_body_b = load_font(32, bold=True)
-    f_small = load_font(26, bold=False)
+    f_small = load_font(25, bold=False)
 
-    # Слайд 1 (0-3 сек): Хук
+    # Слайд 1 (0-3.4 сек): Хук с акцентным бейджем прибыли
     s1 = Image.new("RGB", (W, H), bg_color)
     d1 = ImageDraw.Draw(s1)
-    d1.rounded_rectangle([60, 180, W - 60, H - 220], radius=40, fill=card_color)
-    d1.text((110, 245), f"РАЗБОР ИМПУЛЬСА • {TIMEFRAME}", fill=accent, font=f_tag)
-    d1.text((110, 320), f"#{clean_symbol} ({direction})", fill=text_main, font=f_huge)
-    d1.text((110, 430), f"+{profit_pct:.2f}%", fill=accent, font=f_huge)
-    d1.text((110, 550), f"Достигнута цель TP{tp_num} (R:R 1:{rr_val:.1f})", fill=text_main, font=f_title)
+    draw_progress_bar(d1, W, 0, 3, accent)
+    d1.rounded_rectangle([60, 170, W - 60, H - 210], radius=40, fill=card_color, outline=border_soft, width=2)
+    d1.rounded_rectangle([110, 230, 560, 292], radius=16, fill=badge_bg)
+    d1.text((132, 245), f"РАЗБОР ИМПУЛЬСА • {TIMEFRAME}", fill=accent, font=f_tag)
+    d1.text((110, 325), f"#{clean_symbol} ({direction})", fill=text_main, font=f_huge)
+
+    d1.rounded_rectangle([110, 430, 560, 535], radius=24, fill=badge_bg, outline=accent, width=2)
+    d1.text((135, 445), f"+{profit_pct:.2f}%", fill=accent, font=f_huge)
+
+    d1.text((110, 575), f"Достигнута цель TP{tp_num} (R:R 1:{rr_val:.1f})", fill=text_main, font=f_title)
     d1.text(
-        (110, 675),
+        (110, 690),
         "Разбираем по шагам:\n"
         "• Как отфильтровали шум\n"
         "• Где была точка входа и стоп\n"
@@ -401,22 +421,25 @@ def generate_tiktok_reel(deal_info, video_path="tiktok_reel.mp4", caption_path="
         font=f_body,
         spacing=20,
     )
-    d1.text((110, H - 305), "Не финансовый совет • Только аналитика", fill=text_muted, font=f_small)
+    d1.text((110, H - 295), "Не финансовый совет • Только аналитика", fill=text_muted, font=f_small)
     s1.save("reel_slide1.png")
 
-    # Слайд 2 (3-9 сек): График и индикаторы
+    # Слайд 2 (3-9.4 сек): График и индикаторы
     s2 = Image.new("RGB", (W, H), bg_color)
     d2 = ImageDraw.Draw(s2)
-    d2.text((60, 105), f"КАК ОТРАБОТАЛ #{clean_symbol} ({direction})", fill=text_main, font=f_h2)
+    draw_progress_bar(d2, W, 1, 3, accent)
+    d2.text((60, 100), f"КАК ОТРАБОТАЛ #{clean_symbol} ({direction})", fill=text_main, font=f_h2)
+
     chart_img = Image.open("reel_chart.png").convert("RGB")
     chart_w = W - 120
     chart_h = int(chart_img.height * (chart_w / chart_img.width))
-    chart_y = 175
+    chart_y = 170
     chart_img = chart_img.resize((chart_w, chart_h))
+    d2.rounded_rectangle([54, chart_y - 6, W - 54, chart_y + chart_h + 6], radius=22, outline=border_soft, width=2)
     s2.paste(chart_img, (60, chart_y))
 
-    box_y = chart_y + chart_h + 25
-    d2.rounded_rectangle([60, box_y, W - 60, H - 150], radius=32, fill=card_color)
+    box_y = chart_y + chart_h + 28
+    d2.rounded_rectangle([60, box_y, W - 60, H - 140], radius=32, fill=card_color, outline=border_soft, width=2)
     adx_str = f"{float(adx_val):.1f}" if pd.notna(adx_val) else "н/д"
     d2.text((95, box_y + 32), "Условия отбора сигнала:", fill=accent, font=f_body_b)
     d2.text(
@@ -435,8 +458,10 @@ def generate_tiktok_reel(deal_info, video_path="tiktok_reel.mp4", caption_path="
     # Слайд 3 (9-12 сек): Логика управления риском
     s3 = Image.new("RGB", (W, H), bg_color)
     d3 = ImageDraw.Draw(s3)
-    d3.rounded_rectangle([60, 220, W - 60, H - 240], radius=40, fill=card_color)
-    d3.text((110, 285), "ПРАВИЛА СОПРОВОЖДЕНИЯ", fill=accent, font=f_tag)
+    draw_progress_bar(d3, W, 2, 3, accent)
+    d3.rounded_rectangle([60, 210, W - 60, H - 230], radius=40, fill=card_color, outline=border_soft, width=2)
+    d3.rounded_rectangle([110, 270, 565, 330], radius=16, fill=badge_bg)
+    d3.text((132, 284), "ПРАВИЛА СОПРОВОЖДЕНИЯ", fill=accent, font=f_tag)
     d3.text((110, 365), "Как удерживать\nсильные движения", fill=text_main, font=f_title, spacing=14)
     d3.text(
         (110, 520),
@@ -449,7 +474,7 @@ def generate_tiktok_reel(deal_info, video_path="tiktok_reel.mp4", caption_path="
         spacing=22,
     )
     d3.text(
-        (110, H - 355),
+        (110, H - 345),
         "Материал носит информационный характер\nи не является финансовой рекомендацией.",
         fill=text_muted,
         font=f_small,
@@ -457,15 +482,32 @@ def generate_tiktok_reel(deal_info, video_path="tiktok_reel.mp4", caption_path="
     )
     s3.save("reel_slide3.png")
 
+    filter_complex = (
+        "[0:v]scale=2160:3840,"
+        "zoompan=z='min(zoom+0.0005,1.05)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=102:s=1080x1920:fps=30,"
+        "setsar=1[v0];"
+        "[1:v]scale=2160:3840,"
+        "zoompan=z='min(zoom+0.0003,1.055)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=192:s=1080x1920:fps=30,"
+        "setsar=1[v1];"
+        "[2:v]scale=2160:3840,"
+        "zoompan=z='min(zoom+0.0005,1.05)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=90:s=1080x1920:fps=30,"
+        "setsar=1[v2];"
+        "[v0][v1]xfade=transition=fade:duration=0.4:offset=3.0[v01];"
+        "[v01][v2]xfade=transition=fade:duration=0.4:offset=9.0,format=yuv420p[v]"
+    )
+
     cmd = [
         "ffmpeg",
         "-y",
-        "-loop", "1", "-t", "3", "-i", "reel_slide1.png",
-        "-loop", "1", "-t", "6", "-i", "reel_slide2.png",
-        "-loop", "1", "-t", "3", "-i", "reel_slide3.png",
-        "-filter_complex", "[0:v][1:v][2:v]concat=n=3:v=1:a=0,format=yuv420p[v]",
+        "-i", "reel_slide1.png",
+        "-i", "reel_slide2.png",
+        "-i", "reel_slide3.png",
+        "-filter_complex", filter_complex,
         "-map", "[v]",
-        "-r", "30",
+        "-c:v", "libx264",
+        "-preset", "veryfast",
+        "-crf", "22",
+        "-pix_fmt", "yuv420p",
         video_path,
     ]
     res = subprocess.run(cmd, capture_output=True, text=True)
@@ -1047,22 +1089,23 @@ def check_past_signals_tp(df, symbol, super_deals):
                 if send_tp_report(symbol, direction, entry, tp3, 3):
                     reports_sent += 1
                     profit_pct = ((tp3 - entry) / entry) * 100
-                    super_deals.append({
-                        "symbol": symbol,
-                        "df": df,
-                        "direction": direction,
-                        "entry": entry,
-                        "tp1": tp1,
-                        "tp2": tp2,
-                        "tp3": tp3,
-                        "sl": sl,
-                        "tp_num": 3,
-                        "target_price": tp3,
-                        "profit_pct": profit_pct,
-                        "vol_ratio": vol_ratio,
-                        "rsi": float(row["rsi"]),
-                        "adx": row.get("adx", pd.NA),
-                    })
+                    if profit_pct >= REEL_MIN_PROFIT_PCT:
+                        super_deals.append({
+                            "symbol": symbol,
+                            "df": df,
+                            "direction": direction,
+                            "entry": entry,
+                            "tp1": tp1,
+                            "tp2": tp2,
+                            "tp3": tp3,
+                            "sl": sl,
+                            "tp_num": 3,
+                            "target_price": tp3,
+                            "profit_pct": profit_pct,
+                            "vol_ratio": vol_ratio,
+                            "rsi": float(row["rsi"]),
+                            "adx": row.get("adx", pd.NA),
+                        })
                     print(f"Отчет TP3 отправлен: {symbol}")
             elif last_closed["high"] >= tp2 and not hit_tp2_before:
                 if send_tp_report(symbol, direction, entry, tp2, 2):
@@ -1110,22 +1153,23 @@ def check_past_signals_tp(df, symbol, super_deals):
                 if send_tp_report(symbol, direction, entry, tp3, 3):
                     reports_sent += 1
                     profit_pct = ((entry - tp3) / entry) * 100
-                    super_deals.append({
-                        "symbol": symbol,
-                        "df": df,
-                        "direction": direction,
-                        "entry": entry,
-                        "tp1": tp1,
-                        "tp2": tp2,
-                        "tp3": tp3,
-                        "sl": sl,
-                        "tp_num": 3,
-                        "target_price": tp3,
-                        "profit_pct": profit_pct,
-                        "vol_ratio": vol_ratio,
-                        "rsi": float(row["rsi"]),
-                        "adx": row.get("adx", pd.NA),
-                    })
+                    if profit_pct >= REEL_MIN_PROFIT_PCT:
+                        super_deals.append({
+                            "symbol": symbol,
+                            "df": df,
+                            "direction": direction,
+                            "entry": entry,
+                            "tp1": tp1,
+                            "tp2": tp2,
+                            "tp3": tp3,
+                            "sl": sl,
+                            "tp_num": 3,
+                            "target_price": tp3,
+                            "profit_pct": profit_pct,
+                            "vol_ratio": vol_ratio,
+                            "rsi": float(row["rsi"]),
+                            "adx": row.get("adx", pd.NA),
+                        })
                     print(f"Отчет TP3 отправлен: {symbol}")
             elif last_closed["low"] <= tp2 and not hit_tp2_before:
                 if send_tp_report(symbol, direction, entry, tp2, 2):
@@ -1351,7 +1395,8 @@ def analyze_market():
 
     reels_created = 0
     if ENABLE_TIKTOK_REELS and super_deals:
-        super_deals.sort(key=lambda d: (d["tp_num"], d["profit_pct"]), reverse=True)
+        # Приоритет отдается наибольшему проценту прибыли (profit_pct), затем уровню цели (tp_num)
+        super_deals.sort(key=lambda d: (d["profit_pct"], d["tp_num"]), reverse=True)
         for deal in super_deals[:MAX_REELS_PER_RUN]:
             if generate_tiktok_reel(deal):
                 reels_created += 1
