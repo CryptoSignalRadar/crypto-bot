@@ -29,13 +29,31 @@ REQUIRE_HTF_TREND = True
 REQUIRE_ADX_FILTER = True
 MIN_ADX = 20.0
 MAX_SIGNALS_PER_RUN = 3
-RADAR_SPIKE_MULT = 2.2
-RADAR_MIN_COINS = 5
+
+# Радар активности — редкий и только при сильном всплеске
+RADAR_SPIKE_MULT = 2.5
+RADAR_MIN_COINS = 8
+RADAR_COOLDOWN_HOURS = 4
+RADAR_STATE_FILE = ".last_radar_ts.txt"
+
 LOOKBACK_24H_BARS = 96  # 24 часа на 15m таймфрейме
 
-ENABLE_QUIET_CONTENT = True
+# Отключаем повторяющиеся посты-заглушки в паузе, чтобы не выжигать ленту
+ENABLE_QUIET_CONTENT = False
 QUIET_CARD_INTERVAL_HOURS = 4
+
 DIGEST_STATE_FILE = ".last_digest_slot.txt"
+SIGNALS_STATE_FILE = ".active_signals.json"
+
+# Тикеры акций, индексов, сырья (золото/серебро/нефть) и премаркетов — исключаем из крипто-ленты
+EXCLUDED_BASES = {
+    "TQQQ", "SQQQ", "SPY", "QQQ", "IWM", "DIA",
+    "NVDA", "GOOGL", "GOOG", "INTC", "MRVL", "MSTR", "AAPL", "MSFT", "AMZN", "META",
+    "TSLA", "AMD", "PLTR", "COIN", "HOOD", "NFLX", "BABA", "CRM", "ORCL",
+    "XAU", "XAG", "GOLD", "SILVER", "WTI", "BRENT", "OIL", "NATGAS",
+    "CRCL", "ANTHROPIC", "UNITREE", "LITE", "SPACEX", "OPENAI", "XAI",
+    "EUR", "GBP", "JPY", "CHF", "CAD", "AUD",
+}
 
 # Настройки генерации и публикации роликов TikTok
 ENABLE_TIKTOK_REELS = True
@@ -84,6 +102,44 @@ EDUCATIONAL_CARDS = [
 exchange = ccxt.okx({"options": {"defaultType": "swap"}})
 
 
+def load_json_state(path, default):
+    if not os.path.exists(path):
+        return default
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            return data if isinstance(data, type(default)) else default
+    except Exception:
+        return default
+
+
+def save_json_state(path, data):
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        print(f"Не удалось сохранить состояние {path}: {e}")
+
+
+def fmt_price(val):
+    """Округляет цену аккуратно в зависимости от масштаба инструмента."""
+    v = float(val)
+    abs_v = abs(v)
+    if abs_v >= 1000:
+        formatted = f"{v:.2f}"
+    elif abs_v >= 10:
+        formatted = f"{v:.2f}"
+    elif abs_v >= 1:
+        formatted = f"{v:.3f}"
+    elif abs_v >= 0.01:
+        formatted = f"{v:.4f}"
+    else:
+        formatted = f"{v:.6f}"
+    if "." in formatted:
+        formatted = formatted.rstrip("0").rstrip(".")
+    return formatted
+
+
 def clean_url(raw_url):
     """Очищает URL от пробелов и проверяет корректность схемы, хоста и порта."""
     if not raw_url:
@@ -102,16 +158,16 @@ def clean_url(raw_url):
 
 
 def calc_levels(entry, atr, direction):
-    """Рассчитывает SL и цели TP1, TP2, TP3 по ATR."""
+    """Рассчитывает SL (с запасом от шума 15m) и цели TP1, TP2, TP3 по ATR."""
     if direction == "LONG":
-        sl = round(entry - (atr * 1.6), 6)
-        tp1 = round(entry + (atr * 1.8), 6)
-        tp2 = round(entry + (atr * 3.0), 6)
+        sl = round(entry - (atr * 2.2), 6)
+        tp1 = round(entry + (atr * 1.5), 6)
+        tp2 = round(entry + (atr * 2.8), 6)
         tp3 = round(entry + (atr * 4.2), 6)
     else:
-        sl = round(entry + (atr * 1.6), 6)
-        tp1 = round(entry - (atr * 1.8), 6)
-        tp2 = round(entry - (atr * 3.0), 6)
+        sl = round(entry + (atr * 2.2), 6)
+        tp1 = round(entry - (atr * 1.5), 6)
+        tp2 = round(entry - (atr * 2.8), 6)
         tp3 = round(entry - (atr * 4.2), 6)
     return sl, tp1, tp2, tp3
 
@@ -193,15 +249,35 @@ def get_htf_trend_state(symbol):
         return None, "Контекст 1H: нет данных"
 
 
+def is_valid_crypto_perp(symbol, market=None):
+    """Проверяет, что пара — стандартный крипто-фьючерс USDT без акций, сырья и премаркетов."""
+    if not symbol.endswith("/USDT:USDT"):
+        return False
+    base = symbol.split("/")[0].upper()
+    if base in EXCLUDED_BASES:
+        return False
+    if market is not None:
+        if market.get("active") is False:
+            return False
+        if market.get("linear") is False:
+            return False
+        inst_type = str((market.get("info") or {}).get("instType", "")).upper()
+        if inst_type and inst_type != "SWAP":
+            return False
+    return True
+
+
 def get_binance_coins():
-    """Загружает список USDT-пар Binance через незаблокированное CDN-зеркало data-api.binance.vision."""
+    """Загружает список крипто USDT-пар Binance."""
     try:
         resp = requests.get("https://data-api.binance.vision/api/v3/exchangeInfo", timeout=15)
         data = resp.json()
         return {
-            s["baseAsset"]
+            s["baseAsset"].upper()
             for s in data.get("symbols", [])
-            if s.get("quoteAsset") == "USDT" and s.get("status") == "TRADING"
+            if s.get("quoteAsset") == "USDT"
+            and s.get("status") == "TRADING"
+            and s.get("baseAsset", "").upper() not in EXCLUDED_BASES
         }
     except Exception as e:
         print(f"Ошибка загрузки рынков Binance: {e}")
@@ -209,7 +285,7 @@ def get_binance_coins():
 
 
 def get_bybit_coins(binance_coins):
-    """Загружает список фьючерсов Bybit через открытый агрегатор (без блокировки US IP)."""
+    """Загружает список крипто-фьючерсов Bybit без стоков и сырья."""
     try:
         resp = requests.get(
             "https://api.coingecko.com/api/v3/exchanges/bybit_derivatives/tickers",
@@ -222,7 +298,9 @@ def get_bybit_coins(binance_coins):
             coins = {
                 t["base"].upper()
                 for t in tickers
-                if t.get("target") == "USDT" and t.get("base")
+                if t.get("target") == "USDT"
+                and t.get("base")
+                and t["base"].upper() not in EXCLUDED_BASES
             }
             if coins:
                 return coins
@@ -232,64 +310,57 @@ def get_bybit_coins(binance_coins):
 
 
 def get_mexc_coins():
-    """Загружает множество базовых тикеров активных USDT-фьючерсов на MEXC."""
+    """Загружает множество крипто-тикеров активных USDT-фьючерсов на MEXC."""
     try:
         mexc = ccxt.mexc({"options": {"defaultType": "swap"}})
         markets = mexc.load_markets()
         return {
-            m["base"]
+            m["base"].upper()
             for m in markets.values()
-            if m.get("quote") == "USDT" and m.get("active")
+            if m.get("quote") == "USDT"
+            and m.get("active")
+            and m.get("base", "").upper() not in EXCLUDED_BASES
         }
     except Exception as e:
         print(f"Ошибка загрузки рынков MEXC: {e}")
         return set()
 
 
-def build_trade_buttons(clean_symbol, binance_coins, bybit_coins, mexc_coins, action_word="Торговать"):
-    """Формирует кнопки исключительно для тех бирж, где торгуется данная монета."""
-    buttons = []
-
-    u_binance = clean_url(BINANCE_REF_LINK)
-    if clean_symbol in binance_coins and u_binance:
-        buttons.append([{
-            "text": f"⚡ {action_word} {clean_symbol} на Binance (-10% комиссия)",
-            "url": u_binance,
-        }])
+def build_compact_signal_buttons(clean_symbol, binance_coins, bybit_coins, mexc_coins):
+    """Формирует максимум 2 компактные кнопки в один ряд ТОЛЬКО под торговыми сигналами."""
+    row = []
 
     u_bybit = clean_url(BYBIT_REF_LINK)
-    if clean_symbol in bybit_coins and u_bybit:
-        buttons.append([{
-            "text": f"🟡 {action_word} {clean_symbol} на Bybit (бонус до $500)",
-            "url": u_bybit,
-        }])
-
+    u_binance = clean_url(BINANCE_REF_LINK)
     u_mexc = clean_url(MEXC_REF_LINK)
-    if clean_symbol in mexc_coins and u_mexc:
-        buttons.append([{
-            "text": f"🔵 {action_word} {clean_symbol} на MEXC",
-            "url": u_mexc,
-        }])
-
     u_okx = clean_url(OKX_REF_LINK)
-    if u_okx:
-        buttons.append([{
-            "text": f"🔥 {action_word} {clean_symbol} на OKX (-20% комиссия)",
-            "url": u_okx,
-        }])
 
-    return {"inline_keyboard": buttons} if buttons else None
+    if clean_symbol in bybit_coins and u_bybit:
+        row.append({"text": f"🟡 {clean_symbol} на Bybit", "url": u_bybit})
+    elif clean_symbol in binance_coins and u_binance:
+        row.append({"text": f"⚡ {clean_symbol} на Binance", "url": u_binance})
+    elif clean_symbol in mexc_coins and u_mexc:
+        row.append({"text": f"🔵 {clean_symbol} на MEXC", "url": u_mexc})
+
+    if u_okx and len(row) < 2:
+        row.append({"text": "🔥 OKX -20%", "url": u_okx})
+    elif u_binance and len(row) < 2 and not any("Binance" in b["text"] for b in row):
+        row.append({"text": "⚡ Binance -10%", "url": u_binance})
+
+    return {"inline_keyboard": [row]} if row else None
 
 
-def get_top_symbols(tickers):
+def get_top_symbols(tickers, markets=None):
     symbols = []
+    markets = markets or {}
     for s, d in tickers.items():
-        if s.endswith("/USDT:USDT"):
-            vol = float(d.get("quoteVolume") or 0)
-            if vol == 0:
-                vol = float(d.get("baseVolume") or 0) * float(d.get("last") or 0)
-            if vol >= MIN_24H_VOLUME:
-                symbols.append(s)
+        if not is_valid_crypto_perp(s, markets.get(s)):
+            continue
+        vol = float(d.get("quoteVolume") or 0)
+        if vol == 0:
+            vol = float(d.get("baseVolume") or 0) * float(d.get("last") or 0)
+        if vol >= MIN_24H_VOLUME:
+            symbols.append(s)
     return symbols
 
 
@@ -524,9 +595,9 @@ def generate_tiktok_reel(deal_info, video_path="tiktok_reel.mp4", caption_path="
         (95, box_y + 92),
         f"• Всплеск объема: x{vol_ratio:.1f} от среднего\n"
         f"• RSI (14): {rsi_val:.1f} | ADX (14): {adx_str}\n"
-        f"• Вход (Entry): {entry}\n"
-        f"• Цель TP{tp_num}: {deal_info['target_price']} (+{profit_pct:.2f}%)\n"
-        f"• Защитный стоп (SL): {sl}",
+        f"• Вход (Entry): {fmt_price(entry)}\n"
+        f"• Цель TP{tp_num}: {fmt_price(deal_info['target_price'])} (+{profit_pct:.2f}%)\n"
+        f"• Защитный стоп (SL): {fmt_price(sl)}",
         fill=text_main,
         font=f_body,
         spacing=16,
@@ -592,7 +663,6 @@ def generate_educational_reel(card_title, card_body, video_path="tiktok_reel.mp4
     f_body = load_font(32, bold=False)
     f_small = load_font(25, bold=False)
 
-    # Слайд 1: Тема урока
     s1 = Image.new("RGB", (W, H), bg_color)
     d1 = ImageDraw.Draw(s1)
     draw_progress_bar(d1, W, 0, 3, accent)
@@ -610,7 +680,6 @@ def generate_educational_reel(card_title, card_body, video_path="tiktok_reel.mp4
     )
     d1.text((110, H - 305), "Не финансовый совет • Обучающий материал", fill=text_muted, font=f_small)
 
-    # Слайд 2: Суть правила
     s2 = Image.new("RGB", (W, H), bg_color)
     d2 = ImageDraw.Draw(s2)
     draw_progress_bar(d2, W, 1, 3, accent)
@@ -620,7 +689,6 @@ def generate_educational_reel(card_title, card_body, video_path="tiktok_reel.mp4
     wrapped_s2_body = wrap_text_lines(d2, clean_body, f_body, W - 220)
     d2.text((110, 345), wrapped_s2_body, fill=text_main, font=f_body, spacing=20)
 
-    # Слайд 3: Практический вывод
     s3 = Image.new("RGB", (W, H), bg_color)
     d3 = ImageDraw.Draw(s3)
     draw_progress_bar(d3, W, 2, 3, accent)
@@ -848,17 +916,15 @@ def send_telegram_signal(
         f"🧭 <i>{htf_text} (фильтр 1H + ADX)</i>\n\n"
         f"📊 <b>Аномалия объема:</b> x{vol_ratio:.1f} от среднего\n"
         f"📈 <b>RSI (14):</b> {rsi_val:.1f} | <b>ADX (14):</b> {adx_txt}\n\n"
-        f"💰 <b>Вход (Entry):</b> <code>{entry}</code>\n"
-        f"🎯 <b>Цель 1 (TP1):</b> <code>{tp1}</code> (<code>{pct_tp1:+.2f}%</code> | R:R 1:{rr1:.1f})\n"
-        f"🎯 <b>Цель 2 (TP2):</b> <code>{tp2}</code> (<code>{pct_tp2:+.2f}%</code> | R:R 1:{rr2:.1f})\n"
-        f"🎯 <b>Цель 3 (TP3):</b> <code>{tp3}</code> (<code>{pct_tp3:+.2f}%</code> | R:R 1:{rr3:.1f})\n"
-        f"🛑 <b>Стоп (SL):</b> <code>{sl}</code> (<code>{pct_sl:+.2f}%</code>)\n\n"
+        f"💰 <b>Вход (Entry):</b> <code>{fmt_price(entry)}</code>\n"
+        f"🎯 <b>Цель 1 (TP1):</b> <code>{fmt_price(tp1)}</code> (<code>{pct_tp1:+.2f}%</code> | R:R 1:{rr1:.1f})\n"
+        f"🎯 <b>Цель 2 (TP2):</b> <code>{fmt_price(tp2)}</code> (<code>{pct_tp2:+.2f}%</code> | R:R 1:{rr2:.1f})\n"
+        f"🎯 <b>Цель 3 (TP3):</b> <code>{fmt_price(tp3)}</code> (<code>{pct_tp3:+.2f}%</code> | R:R 1:{rr3:.1f})\n"
+        f"🛑 <b>Стоп (SL):</b> <code>{fmt_price(sl)}</code> (<code>{pct_sl:+.2f}%</code>)\n\n"
         f"<i>⚠️ Не финансовый совет. Соблюдайте риск-менеджмент (1–2% на сделку).</i>"
     )
 
-    reply_markup = build_trade_buttons(
-        clean_symbol, binance_coins, bybit_coins, mexc_coins, action_word="Торговать"
-    )
+    reply_markup = build_compact_signal_buttons(clean_symbol, binance_coins, bybit_coins, mexc_coins)
 
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendPhoto"
     with open("chart.png", "rb") as photo:
@@ -872,12 +938,15 @@ def send_telegram_signal(
         r = requests.post(url, data=payload, files={"photo": photo}, timeout=20)
         if not r.ok:
             print(f"Ошибка отправки сигнала {symbol}: {r.status_code} {r.text}")
-            return False
-    return True
+            return None
+        try:
+            return r.json().get("result", {}).get("message_id")
+        except Exception:
+            return None
 
 
-def send_tp_report(symbol, direction, entry, target_price, tp_num):
-    """Информационный отчет о достижении цели TP без торговых кнопок."""
+def send_tp_report(symbol, direction, entry, target_price, tp_num, reply_to_message_id=None):
+    """Информационный отчет о достижении цели TP с привязкой (reply) к исходному сигналу."""
     clean_symbol = symbol.split("/")[0]
     if direction == "LONG":
         profit_pct = ((target_price - entry) / entry) * 100
@@ -885,18 +954,21 @@ def send_tp_report(symbol, direction, entry, target_price, tp_num):
         profit_pct = ((entry - target_price) / entry) * 100
 
     if tp_num == 1:
-        status_line = "<b>Статус сделки:</b> TP1 взят — рекомендуется зафиксировать часть и перевести SL в БУ (Entry)."
-        advice = "Риск по сделке снят при сохранении потенциала к TP2 и TP3."
+        status_line = "<b>Статус сделки:</b> TP1 взят — зафиксируйте часть и переведите SL в БУ (Entry)."
+        advice = "Риск по сделке снижен при сохранении потенциала к TP2 и TP3."
+    elif tp_num == 2:
+        status_line = "<b>Статус сделки:</b> Цель TP2 достигнута — импульс отработал уверенно."
+        advice = "Можно зафиксировать основную часть прибыли или сопровождать остаток к TP3."
     else:
-        status_line = f"<b>Статус сделки:</b> Цель TP{tp_num} достигнута — импульс отработал уверенно."
-        advice = "Можно зафиксировать основную часть прибыли или сопровождать остаток до TP3."
+        status_line = "<b>Статус сделки:</b> Финальная цель TP3 достигнута — движение полностью отработано."
+        advice = "Все цели сигнала выполнены; сделка закрыта в плюсе."
 
     text = (
         f"✅ <b>ОТЧЕТ ПО СИГНАЛУ: #{clean_symbol} ({direction})</b>\n\n"
         f"📌 {status_line}\n"
-        f"🎯 <b>Достигнута Цель {tp_num} (TP{tp_num}):</b> <code>{target_price}</code>\n"
-        f"💰 <b>Цена входа была:</b> <code>{entry}</code>\n"
-        f"📈 <b>Чистое движение:</b> <b>+{profit_pct:.2f}%</b> (без учета плеча)\n\n"
+        f"🎯 <b>Цель TP{tp_num}:</b> <code>{fmt_price(target_price)}</code>\n"
+        f"💰 <b>Вход (Entry):</b> <code>{fmt_price(entry)}</code>\n"
+        f"📈 <b>Движение:</b> <b>+{profit_pct:.2f}%</b> (без плеча)\n\n"
         f"<i>{advice}</i>"
     )
 
@@ -905,6 +977,11 @@ def send_tp_report(symbol, direction, entry, target_price, tp_num):
         "text": text,
         "parse_mode": "HTML",
     }
+    if reply_to_message_id:
+        body["reply_parameters"] = {
+            "message_id": int(reply_to_message_id),
+            "allow_sending_without_reply": True,
+        }
 
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     r = requests.post(url, json=body, timeout=20)
@@ -914,18 +991,18 @@ def send_tp_report(symbol, direction, entry, target_price, tp_num):
     return True
 
 
-def send_sl_report(symbol, direction, entry, sl_price):
-    """Информационный отчет о срабатывании стопа SL без торговых кнопок."""
+def send_sl_report(symbol, direction, entry, sl_price, reply_to_message_id=None):
+    """Информационный отчет о срабатывании стопа SL с привязкой (reply) к исходному сигналу."""
     clean_symbol = symbol.split("/")[0]
     loss_pct = abs((sl_price - entry) / entry) * 100
 
     text = (
         f"🛑 <b>ОТЧЕТ ПО РИСКУ: #{clean_symbol} ({direction})</b>\n\n"
         f"📌 <b>Статус сделки:</b> Закрыто по Стопу (SL) до достижения TP1.\n"
-        f"❌ <b>Цена достигла Стопа (SL):</b> <code>{sl_price}</code>\n"
-        f"💰 <b>Цена входа была:</b> <code>{entry}</code>\n"
-        f"📉 <b>Движение против входа:</b> <b>-{loss_pct:.2f}%</b> (без учета плеча)\n\n"
-        f"<i>Именно для таких сценариев нужен жесткий стоп и риск 1–2% на сделку — сохраняем депозит для следующих импульсов.</i>"
+        f"❌ <b>Уровень SL:</b> <code>{fmt_price(sl_price)}</code>\n"
+        f"💰 <b>Вход (Entry):</b> <code>{fmt_price(entry)}</code>\n"
+        f"📉 <b>Движение против входа:</b> <b>-{loss_pct:.2f}%</b> (без плеча)\n\n"
+        f"<i>Защитный стоп и лимит риска 1–2% сохраняют депозит для следующих импульсов.</i>"
     )
 
     body = {
@@ -933,6 +1010,11 @@ def send_sl_report(symbol, direction, entry, sl_price):
         "text": text,
         "parse_mode": "HTML",
     }
+    if reply_to_message_id:
+        body["reply_parameters"] = {
+            "message_id": int(reply_to_message_id),
+            "allow_sending_without_reply": True,
+        }
 
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     r = requests.post(url, json=body, timeout=20)
@@ -943,9 +1025,19 @@ def send_sl_report(symbol, direction, entry, sl_price):
 
 
 def send_market_radar(radar_hits):
-    """Публикует радар рыночной активности при всплеске объема сразу на нескольких парах."""
+    """Публикует радар активности не чаще раза в RADAR_COOLDOWN_HOURS при сильном всплеске."""
     if len(radar_hits) < RADAR_MIN_COINS:
         return False
+
+    now_ts = datetime.now(timezone.utc).timestamp()
+    if os.path.exists(RADAR_STATE_FILE):
+        try:
+            with open(RADAR_STATE_FILE, "r", encoding="utf-8") as f:
+                last_ts = float(f.read().strip() or 0)
+                if (now_ts - last_ts) < RADAR_COOLDOWN_HOURS * 3600:
+                    return False
+        except Exception:
+            pass
 
     radar_hits.sort(key=lambda x: x["vol_ratio"], reverse=True)
     top_items = radar_hits[:6]
@@ -960,31 +1052,35 @@ def send_market_radar(radar_hits):
 
     text = (
         f"📡 <b>РАДАР АКТИВНОСТИ РЫНКА ({TIMEFRAME})</b>\n\n"
-        f"Зафиксирован всплеск объема (от x{RADAR_SPIKE_MULT:.1f}) сразу на <b>{len(radar_hits)}</b> парах:\n\n"
+        f"Сильный всплеск объема (от x{RADAR_SPIKE_MULT:.1f}) сразу на <b>{len(radar_hits)}</b> крипто-парах:\n\n"
         + "\n".join(lines)
-        + "\n\n<i>Рынок оживает — следите за закреплением импульсов и появлением четких сетапов.</i>"
+        + "\n\n<i>Следим за закреплением импульсов и появлением чистых сетапов.</i>"
     )
 
-    reply_markup = build_referral_keyboard()
     body = {
         "chat_id": CHANNEL_ID,
         "text": text,
         "parse_mode": "HTML",
     }
-    if reply_markup:
-        body["reply_markup"] = reply_markup
 
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     r = requests.post(url, json=body, timeout=20)
     if not r.ok:
         print(f"Ошибка отправки радара активности: {r.status_code} {r.text}")
         return False
+
+    try:
+        with open(RADAR_STATE_FILE, "w", encoding="utf-8") as f:
+            f.write(str(now_ts))
+    except Exception as e:
+        print(f"Не удалось сохранить время радара: {e}")
+
     print(f"Отправлен радар активности по {len(radar_hits)} парам.")
     return True
 
 
 def send_quiet_educational_card(tickers):
-    """Публикует обучающую заметку в редкие окна, когда за прогон нет сигналов, отчетов и радара."""
+    """Опциональная карточка в паузе (по умолчанию отключена, чтобы не спамить ленту)."""
     if not ENABLE_QUIET_CONTENT or not EDUCATIONAL_CARDS:
         return False
 
@@ -996,46 +1092,11 @@ def send_quiet_educational_card(tickers):
     slot_idx = (day_of_year * (24 // QUIET_CARD_INTERVAL_HOURS)) + (now_utc.hour // QUIET_CARD_INTERVAL_HOURS)
     title, body_txt = EDUCATIONAL_CARDS[slot_idx % len(EDUCATIONAL_CARDS)]
 
-    green_cnt = 0
-    red_cnt = 0
-    for s, d in tickers.items():
-        if s.endswith("/USDT:USDT") and d.get("percentage") is not None:
-            vol = float(d.get("quoteVolume") or 0)
-            if vol == 0:
-                vol = float(d.get("baseVolume") or 0) * float(d.get("last") or 0)
-            if vol >= MIN_24H_VOLUME:
-                chg = float(d["percentage"])
-                if chg > 0:
-                    green_cnt += 1
-                elif chg < 0:
-                    red_cnt += 1
-
-    breadth_line = ""
-    if (green_cnt + red_cnt) > 0:
-        breadth_line = (
-            f"\n\n📊 <b>Фон ликвидных пар (24ч):</b> в плюсе <b>{green_cnt}</b>, в минусе <b>{red_cnt}</b>."
-        )
-
-    text = (
-        f"🎓 <b>РАЗБОР В ПАУЗЕ МЕЖДУ СИГНАЛАМИ</b>\n\n"
-        f"{title}\n\n"
-        f"{body_txt}"
-        f"{breadth_line}\n\n"
-        f"<i>Сигналов в этот прогон нет — алгоритм ждёт чистого импульса с объёмом и подтверждением.</i>"
-    )
-
-    body = {
-        "chat_id": CHANNEL_ID,
-        "text": text,
-        "parse_mode": "HTML",
-    }
+    text = f"🎓 <b>РАЗБОР</b>\n\n{title}\n\n{body_txt}"
+    body = {"chat_id": CHANNEL_ID, "text": text, "parse_mode": "HTML"}
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     r = requests.post(url, json=body, timeout=20)
-    if not r.ok:
-        print(f"Ошибка отправки обучающей карточки: {r.status_code} {r.text}")
-        return False
-    print("Отправлена обучающая карточка в паузе.")
-    return True
+    return r.ok
 
 
 def collect_24h_tp_stats(symbols):
@@ -1121,20 +1182,6 @@ def format_tp_line(label, hits, total):
     return f"• <b>{label}:</b> {pct:.1f}% ({hits}/{total})"
 
 
-def build_referral_keyboard():
-    keyboard_rows = []
-    for text_btn, raw_link in [
-        ("⚡ Регистрация на Binance (-10% комиссия)", BINANCE_REF_LINK),
-        ("🟡 Регистрация на Bybit (бонус до $500)", BYBIT_REF_LINK),
-        ("🔵 Регистрация на MEXC", MEXC_REF_LINK),
-        ("🔥 Регистрация на OKX (-20% комиссия)", OKX_REF_LINK),
-    ]:
-        valid_link = clean_url(raw_link)
-        if valid_link:
-            keyboard_rows.append([{"text": text_btn, "url": valid_link}])
-    return {"inline_keyboard": keyboard_rows} if keyboard_rows else None
-
-
 def send_scheduled_digests(tickers, symbols):
     """Отправляет утренний (07:xx UTC), вечерний (19:xx UTC) и недельный (вс 08:xx UTC) дайджесты строго 1 раз за слот."""
     now_utc = datetime.now(timezone.utc)
@@ -1170,12 +1217,13 @@ def send_scheduled_digests(tickers, symbols):
 
     movers = []
     for s, d in tickers.items():
-        if s.endswith("/USDT:USDT"):
-            vol = float(d.get("quoteVolume") or 0)
-            if vol == 0:
-                vol = float(d.get("baseVolume") or 0) * float(d.get("last") or 0)
-            if vol >= MIN_24H_VOLUME and d.get("percentage") is not None:
-                movers.append((s.split("/")[0], float(d["percentage"]), vol))
+        if not is_valid_crypto_perp(s):
+            continue
+        vol = float(d.get("quoteVolume") or 0)
+        if vol == 0:
+            vol = float(d.get("baseVolume") or 0) * float(d.get("last") or 0)
+        if vol >= MIN_24H_VOLUME and d.get("percentage") is not None:
+            movers.append((s.split("/")[0], float(d["percentage"]), vol))
 
     movers.sort(key=lambda x: x[1], reverse=True)
     top_gainers = movers[:3]
@@ -1209,18 +1257,12 @@ def send_scheduled_digests(tickers, symbols):
 
     text = (
         f"{header}\n\n"
-        f"₿ <b>BTC:</b> <code>${btc_price:,.1f}</code> ({btc_chg:+.2f}%)\n"
-        f"Ξ <b>ETH:</b> <code>${eth_price:,.1f}</code> ({eth_chg:+.2f}%)\n\n"
+        f"₿ <b>BTC:</b> <code>${fmt_price(btc_price)}</code> ({btc_chg:+.2f}%)\n"
+        f"Ξ <b>ETH:</b> <code>${fmt_price(eth_price)}</code> ({eth_chg:+.2f}%)\n\n"
         f"{highlight_txt}"
         f"🚀 <b>Топ роста за 24ч:</b>\n{gainers_txt}\n\n"
         f"📉 <b>Топ падения за 24ч:</b>\n{losers_txt}\n\n"
-        f"{tp_stats_txt}\n\n"
-        f"💡 <b>Торгуйте на выгодных условиях и не переплачивайте биржам!</b>\n"
-        f"Регистрируйтесь по нашим партнерским ссылкам ниже, чтобы забрать:\n"
-        f"• <b>Пожизненную скидку на комиссии до 20%</b> — на дистанции это сохраняет часть вашего депозита.\n"
-        f"• <b>Приветственные бонусы до $500</b> для новых аккаунтов на стартовый депозит.\n"
-        f"• <b>Мгновенный доступ ко всем монетам из сигналов</b> — от ликвидных топов до редких альткоинов и токенизированных акций.\n\n"
-        f"👇 <i>Выберите удобную площадку и подготовьте аккаунт до выхода следующего импульса:</i>"
+        f"{tp_stats_txt}"
     )
 
     body = {
@@ -1228,9 +1270,6 @@ def send_scheduled_digests(tickers, symbols):
         "text": text,
         "parse_mode": "HTML",
     }
-    reply_markup = build_referral_keyboard()
-    if reply_markup:
-        body["reply_markup"] = reply_markup
 
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     r = requests.post(url, json=body, timeout=20)
@@ -1243,7 +1282,7 @@ def send_scheduled_digests(tickers, symbols):
             print(f"Не удалось записать маркер отчёта: {e}")
 
 
-def check_past_signals_tp(df, symbol, super_deals):
+def check_past_signals_tp(df, symbol, super_deals, signals_state):
     reports_sent = 0
     last_closed = df.iloc[-2]
     prev_closed = df.iloc[-3] if len(df) >= 3 else None
@@ -1254,6 +1293,12 @@ def check_past_signals_tp(df, symbol, super_deals):
         direction = detect_signal_direction(row)
         if not direction:
             continue
+
+        candle_ts = int(row["timestamp"])
+        sig_key = f"{symbol}:{direction}:{candle_ts}"
+        sig_rec = signals_state.get(sig_key, {})
+        reply_msg_id = sig_rec.get("message_id")
+        reported_events = set(sig_rec.get("reported", []))
 
         entry = float(row["close"])
         atr = float(row["atr"])
@@ -1270,16 +1315,20 @@ def check_past_signals_tp(df, symbol, super_deals):
             if sl_before:
                 continue
 
-            if last_closed["low"] <= sl and not hit_tp1_before:
+            if last_closed["low"] <= sl and not hit_tp1_before and "sl" not in reported_events:
                 prev_hit_sl = prev_closed is not None and prev_closed["low"] <= sl
-                if not prev_hit_sl and send_sl_report(symbol, direction, entry, sl):
+                if not prev_hit_sl and send_sl_report(symbol, direction, entry, sl, reply_msg_id):
                     reports_sent += 1
+                    reported_events.add("sl")
+                    signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
                     print(f"Отчет SL отправлен: {symbol}")
                 continue
 
-            if last_closed["high"] >= tp3 and not hit_tp3_before:
-                if send_tp_report(symbol, direction, entry, tp3, 3):
+            if last_closed["high"] >= tp3 and not hit_tp3_before and "tp3" not in reported_events:
+                if send_tp_report(symbol, direction, entry, tp3, 3, reply_msg_id):
                     reports_sent += 1
+                    reported_events.update(["tp1", "tp2", "tp3"])
+                    signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
                     profit_pct = ((tp3 - entry) / entry) * 100
                     if profit_pct >= REEL_MIN_PROFIT_PCT:
                         super_deals.append({
@@ -1299,9 +1348,11 @@ def check_past_signals_tp(df, symbol, super_deals):
                             "adx": row.get("adx", pd.NA),
                         })
                     print(f"Отчет TP3 отправлен: {symbol}")
-            elif last_closed["high"] >= tp2 and not hit_tp2_before:
-                if send_tp_report(symbol, direction, entry, tp2, 2):
+            elif last_closed["high"] >= tp2 and not hit_tp2_before and "tp2" not in reported_events:
+                if send_tp_report(symbol, direction, entry, tp2, 2, reply_msg_id):
                     reports_sent += 1
+                    reported_events.update(["tp1", "tp2"])
+                    signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
                     profit_pct = ((tp2 - entry) / entry) * 100
                     if profit_pct >= REEL_MIN_PROFIT_PCT:
                         super_deals.append({
@@ -1321,9 +1372,11 @@ def check_past_signals_tp(df, symbol, super_deals):
                             "adx": row.get("adx", pd.NA),
                         })
                     print(f"Отчет TP2 отправлен: {symbol}")
-            elif last_closed["high"] >= tp1 and not hit_tp1_before:
-                if send_tp_report(symbol, direction, entry, tp1, 1):
+            elif last_closed["high"] >= tp1 and not hit_tp1_before and "tp1" not in reported_events:
+                if send_tp_report(symbol, direction, entry, tp1, 1, reply_msg_id):
                     reports_sent += 1
+                    reported_events.add("tp1")
+                    signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
                     print(f"Отчет TP1 отправлен: {symbol}")
         else:
             sl_before = not sub.empty and (sub["high"].max() >= sl)
@@ -1334,16 +1387,20 @@ def check_past_signals_tp(df, symbol, super_deals):
             if sl_before:
                 continue
 
-            if last_closed["high"] >= sl and not hit_tp1_before:
+            if last_closed["high"] >= sl and not hit_tp1_before and "sl" not in reported_events:
                 prev_hit_sl = prev_closed is not None and prev_closed["high"] >= sl
-                if not prev_hit_sl and send_sl_report(symbol, direction, entry, sl):
+                if not prev_hit_sl and send_sl_report(symbol, direction, entry, sl, reply_msg_id):
                     reports_sent += 1
+                    reported_events.add("sl")
+                    signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
                     print(f"Отчет SL отправлен: {symbol}")
                 continue
 
-            if last_closed["low"] <= tp3 and not hit_tp3_before:
-                if send_tp_report(symbol, direction, entry, tp3, 3):
+            if last_closed["low"] <= tp3 and not hit_tp3_before and "tp3" not in reported_events:
+                if send_tp_report(symbol, direction, entry, tp3, 3, reply_msg_id):
                     reports_sent += 1
+                    reported_events.update(["tp1", "tp2", "tp3"])
+                    signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
                     profit_pct = ((entry - tp3) / entry) * 100
                     if profit_pct >= REEL_MIN_PROFIT_PCT:
                         super_deals.append({
@@ -1363,9 +1420,11 @@ def check_past_signals_tp(df, symbol, super_deals):
                             "adx": row.get("adx", pd.NA),
                         })
                     print(f"Отчет TP3 отправлен: {symbol}")
-            elif last_closed["low"] <= tp2 and not hit_tp2_before:
-                if send_tp_report(symbol, direction, entry, tp2, 2):
+            elif last_closed["low"] <= tp2 and not hit_tp2_before and "tp2" not in reported_events:
+                if send_tp_report(symbol, direction, entry, tp2, 2, reply_msg_id):
                     reports_sent += 1
+                    reported_events.update(["tp1", "tp2"])
+                    signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
                     profit_pct = ((entry - tp2) / entry) * 100
                     if profit_pct >= REEL_MIN_PROFIT_PCT:
                         super_deals.append({
@@ -1385,9 +1444,11 @@ def check_past_signals_tp(df, symbol, super_deals):
                             "adx": row.get("adx", pd.NA),
                         })
                     print(f"Отчет TP2 отправлен: {symbol}")
-            elif last_closed["low"] <= tp1 and not hit_tp1_before:
-                if send_tp_report(symbol, direction, entry, tp1, 1):
+            elif last_closed["low"] <= tp1 and not hit_tp1_before and "tp1" not in reported_events:
+                if send_tp_report(symbol, direction, entry, tp1, 1, reply_msg_id):
                     reports_sent += 1
+                    reported_events.add("tp1")
+                    signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
                     print(f"Отчет TP1 отправлен: {symbol}")
 
     return reports_sent
@@ -1441,49 +1502,27 @@ def run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols):
     else:
         print("[WARN] ffmpeg не найден — установите его в workflow для сборки .mp4")
 
-    if TIKTOK_DRAFT_CHAT_ID:
-        print(f"[OK] TIKTOK_DRAFT_CHAT_ID задан ({TIKTOK_DRAFT_CHAT_ID})")
-    else:
-        print("[INFO] TIKTOK_DRAFT_CHAT_ID не задан — ролики будут сохраняться в tiktok_reel.mp4")
-
-    if TIKTOK_ACCESS_TOKEN:
-        print(f"[OK] TIKTOK_ACCESS_TOKEN задан (режим: {TIKTOK_PUBLISH_MODE})")
-    else:
-        print("[INFO] TIKTOK_ACCESS_TOKEN не задан — используется отправка черновиков в Telegram")
-
+    print(f"[OK] Крипто-пар >= ${MIN_24H_VOLUME:,}: {len(symbols)}")
     print(
-        f"[OK] Тикеров OKX: {len(tickers)}, ликвидных пар >= ${MIN_24H_VOLUME:,}: {len(symbols)}"
+        f"[OK] Списки крипто-монет — Binance: {len(binance_coins)}, Bybit: {len(bybit_coins)}, MEXC: {len(mexc_coins)}"
     )
-    print(
-        f"[OK] Списки монет — Binance: {len(binance_coins)}, Bybit: {len(bybit_coins)}, MEXC: {len(mexc_coins)}"
-    )
-
-    sample_sym = "BTC/USDT:USDT" if "BTC/USDT:USDT" in symbols else (symbols[0] if symbols else None)
-    if sample_sym:
-        try:
-            sample_ohlcv = exchange.fetch_ohlcv(sample_sym, timeframe=TIMEFRAME, limit=60)
-            df_test = enrich_indicators(
-                pd.DataFrame(sample_ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"])
-            )
-            last_p = float(df_test["close"].iloc[-2])
-            last_atr = float(df_test["atr"].iloc[-2]) if pd.notna(df_test["atr"].iloc[-2]) else last_p * 0.01
-            sl_t, tp1_t, tp2_t, tp3_t = calc_levels(last_p, last_atr, "LONG")
-            generate_chart(df_test, sample_sym, last_p, tp1_t, tp2_t, tp3_t, sl_t, filename="health_chart.png")
-            chart_ok = os.path.exists("health_chart.png") and os.path.getsize("health_chart.png") > 0
-            print(f"[OK] Свечи/индикаторы ({sample_sym}) и рендер графика: {'OK' if chart_ok else 'FAIL'}")
-        except Exception as e:
-            print(f"[FAIL] Ошибка проверки графика/индикаторов: {e}")
-
     print("=== КОНЕЦ ДИАГНОСТИКИ ===")
 
 
 def analyze_market():
+    markets = {}
+    try:
+        markets = exchange.load_markets()
+    except Exception as e:
+        print(f"Не удалось загрузить метаданные рынков OKX: {e}")
+
     tickers = exchange.fetch_tickers()
     binance_coins = get_binance_coins()
     bybit_coins = get_bybit_coins(binance_coins)
     mexc_coins = get_mexc_coins()
 
-    symbols = get_top_symbols(tickers)
+    symbols = get_top_symbols(tickers, markets)
+    signals_state = load_json_state(SIGNALS_STATE_FILE, {})
 
     if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
         run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols)
@@ -1498,7 +1537,7 @@ def analyze_market():
     seen_symbols = set()
 
     print(
-        f"Сканирование {len(symbols)} монет "
+        f"Сканирование {len(symbols)} крипто-пар "
         f"(Binance: {len(binance_coins)}, Bybit: {len(bybit_coins)}, MEXC: {len(mexc_coins)})..."
     )
 
@@ -1509,7 +1548,7 @@ def analyze_market():
                 pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"])
             )
 
-            reports_sent += check_past_signals_tp(df, symbol, super_deals)
+            reports_sent += check_past_signals_tp(df, symbol, super_deals, signals_state)
 
             last = df.iloc[-2]
             vol_ma = last["vol_ma20"]
@@ -1553,6 +1592,7 @@ def analyze_market():
                 "rsi": float(last["rsi"]),
                 "adx": last["adx"],
                 "htf_text": htf_text,
+                "candle_ts": int(last["timestamp"]),
             })
         except Exception as e:
             print(f"Ошибка при обработке {symbol}: {e}")
@@ -1564,7 +1604,7 @@ def analyze_market():
             generate_chart(
                 sig["df"], sig["symbol"], sig["entry"], sig["tp1"], sig["tp2"], sig["tp3"], sig["sl"]
             )
-            if send_telegram_signal(
+            msg_id = send_telegram_signal(
                 sig["symbol"],
                 sig["direction"],
                 sig["entry"],
@@ -1579,15 +1619,23 @@ def analyze_market():
                 binance_coins,
                 bybit_coins,
                 mexc_coins,
-            ):
+            )
+            if msg_id is not None:
                 signals_sent += 1
-                print(f"Отправлен сигнал: {sig['symbol']}")
+                sig_key = f"{sig['symbol']}:{sig['direction']}:{sig['candle_ts']}"
+                existing = signals_state.get(sig_key, {})
+                signals_state[sig_key] = {
+                    "message_id": msg_id,
+                    "reported": existing.get("reported", []),
+                }
+                print(f"Отправлен сигнал: {sig['symbol']} (msg_id={msg_id})")
         except Exception as e:
             print(f"Ошибка при отправке сигнала {sig['symbol']}: {e}")
 
+    save_json_state(SIGNALS_STATE_FILE, signals_state)
+
     reels_created = 0
     if ENABLE_TIKTOK_REELS and super_deals:
-        # Приоритет отдается наибольшему проценту прибыли (profit_pct), затем уровню цели (tp_num)
         super_deals.sort(key=lambda d: (d["profit_pct"], d["tp_num"]), reverse=True)
         for deal in super_deals[:MAX_REELS_PER_RUN]:
             if generate_tiktok_reel(deal):
