@@ -23,8 +23,9 @@ OKX_REF_LINK = os.environ.get("OKX_REF_LINK", "https://www.okx.com")
 TIMEFRAME = "15m"
 HTF_TIMEFRAME = "1h"
 MIN_24H_VOLUME = 20_000_000
+MIN_TP1_PCT = 0.7  # Минимальный дистанс до TP1 (%), чтобы цель перекрывала комиссии и спред
 
-# Ужесточённые фильтры для отбора ~5–8 самых сильных сетапов в сутки вместо 23 шумных
+# Ужесточённые фильтры для отбора ~5–8 самых сильных сетапов в сутки
 VOLUME_SPIKE_MULT = 3.6
 MIN_BODY_RATIO = 0.45
 REQUIRE_HTF_TREND = True
@@ -47,7 +48,7 @@ QUIET_CARD_INTERVAL_HOURS = 4
 DIGEST_STATE_FILE = ".last_digest_slot.txt"
 SIGNALS_STATE_FILE = ".active_signals.json"
 
-# Белый список ликвидных крипто-пар для блока «Топ роста / падения» в обзорах
+# Белый список ликвидных крипто-пар для обзоров, сигналов и отчётов
 MAJOR_CRYPTO_BASES = {
     "BTC", "ETH", "SOL", "BNB", "XRP", "ADA", "DOGE", "AVAX", "LINK", "DOT",
     "SUI", "APT", "NEAR", "FIL", "LTC", "BCH", "ETC", "ATOM", "UNI", "AAVE",
@@ -56,7 +57,7 @@ MAJOR_CRYPTO_BASES = {
     "LDO", "MKR", "COMP", "SNX", "DYDX", "GMX", "PENDLE", "ENA", "JUP", "PYTH",
 }
 
-# Тикеры акций, индексов, сырья (золото/серебро/нефть) и премаркетов — исключаем из крипто-ленты
+# Тикеры акций, индексов, сырья и спорных/низколиквидных пар — исключаем из крипто-ленты
 EXCLUDED_BASES = {
     "TQQQ", "SQQQ", "SPY", "QQQ", "IWM", "DIA",
     "NVDA", "GOOGL", "GOOG", "INTC", "MRVL", "MSTR", "AAPL", "MSFT", "AMZN", "META",
@@ -64,7 +65,7 @@ EXCLUDED_BASES = {
     "XAU", "XAG", "GOLD", "SILVER", "WTI", "BRENT", "OIL", "NATGAS",
     "CRCL", "ANTHROPIC", "UNITREE", "LITE", "SPACEX", "OPENAI", "XAI",
     "EUR", "GBP", "JPY", "CHF", "CAD", "AUD",
-    "BTW", "SNXX", "WLFI",
+    "BTW", "SNXX", "WLFI", "BZ",
 }
 
 # Настройки генерации и публикации роликов TikTok
@@ -190,6 +191,13 @@ def calc_pct_change(entry, target):
     return ((target - entry) / entry) * 100
 
 
+def has_valid_tp1_distance(entry, tp1):
+    """Проверяет, что дистанция до TP1 не меньше MIN_TP1_PCT (с учётом комиссий и спреда)."""
+    if not entry or entry <= 0:
+        return False
+    return abs((tp1 - entry) / entry) * 100 >= MIN_TP1_PCT
+
+
 def calc_rr(entry, sl, target):
     risk = abs(entry - sl)
     reward = abs(target - entry)
@@ -261,12 +269,14 @@ def get_htf_trend_state(symbol):
         return None, "Контекст 1H: нет данных"
 
 
-def is_valid_crypto_perp(symbol, market=None):
+def is_valid_crypto_perp(symbol, market=None, require_major=False):
     """Проверяет, что пара — стандартный крипто-фьючерс USDT без акций, сырья и премаркетов."""
     if not symbol.endswith("/USDT:USDT"):
         return False
     base = symbol.split("/")[0].upper()
     if base in EXCLUDED_BASES:
+        return False
+    if require_major and base not in MAJOR_CRYPTO_BASES:
         return False
     if market is not None:
         if market.get("active") is False:
@@ -366,7 +376,7 @@ def get_top_symbols(tickers, markets=None):
     symbols = []
     markets = markets or {}
     for s, d in tickers.items():
-        if not is_valid_crypto_perp(s, markets.get(s)):
+        if not is_valid_crypto_perp(s, markets.get(s), require_major=True):
             continue
         vol = float(d.get("quoteVolume") or 0)
         if vol == 0:
@@ -1106,6 +1116,8 @@ def collect_24h_tp_stats(symbols):
     tp3_hits = 0
 
     for symbol in symbols:
+        if not is_valid_crypto_perp(symbol, require_major=True):
+            continue
         try:
             ohlcv = exchange.fetch_ohlcv(symbol, timeframe=TIMEFRAME, limit=140)
             if len(ohlcv) < 35:
@@ -1126,6 +1138,8 @@ def collect_24h_tp_stats(symbols):
                 entry = float(row["close"])
                 atr = float(row["atr"])
                 sl, tp1, tp2, tp3 = calc_levels(entry, atr, direction)
+                if not has_valid_tp1_distance(entry, tp1):
+                    continue
 
                 after = df.iloc[i + 1 : len(df) - 1]
                 if after.empty:
@@ -1216,11 +1230,9 @@ def send_scheduled_digests(tickers, symbols):
 
     movers = []
     for s, d in tickers.items():
-        if not is_valid_crypto_perp(s):
+        if not is_valid_crypto_perp(s, require_major=True):
             continue
         base = s.split("/")[0].upper()
-        if base not in MAJOR_CRYPTO_BASES:
-            continue
         vol = float(d.get("quoteVolume") or 0)
         if vol == 0:
             vol = float(d.get("baseVolume") or 0) * float(d.get("last") or 0)
@@ -1278,6 +1290,9 @@ def send_scheduled_digests(tickers, symbols):
 
 
 def check_past_signals_tp(df, symbol, super_deals, signals_state):
+    if not is_valid_crypto_perp(symbol, require_major=True):
+        return 0
+
     reports_sent = 0
     last_closed = df.iloc[-2]
     prev_closed = df.iloc[-3] if len(df) >= 3 else None
@@ -1289,15 +1304,17 @@ def check_past_signals_tp(df, symbol, super_deals, signals_state):
         if not direction:
             continue
 
+        entry = float(row["close"])
+        atr = float(row["atr"])
+        sl, tp1, tp2, tp3 = calc_levels(entry, atr, direction)
+        if not has_valid_tp1_distance(entry, tp1):
+            continue
+
         candle_ts = int(row["timestamp"])
         sig_key = f"{symbol}:{direction}:{candle_ts}"
         sig_rec = signals_state.get(sig_key, {})
         reply_msg_id = sig_rec.get("message_id")
         reported_events = set(sig_rec.get("reported", []))
-
-        entry = float(row["close"])
-        atr = float(row["atr"])
-        sl, tp1, tp2, tp3 = calc_levels(entry, atr, direction)
         vol_ratio = float(row["volume"]) / float(row["vol_ma20"])
 
         sub = df.iloc[i + 1 : len(df) - 2]
@@ -1497,7 +1514,7 @@ def run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols):
     else:
         print("[WARN] ffmpeg не найден — установите его в workflow для сборки .mp4")
 
-    print(f"[OK] Крипто-пар >= ${MIN_24H_VOLUME:,}: {len(symbols)}")
+    print(f"[OK] Крипто-пар >= ${MIN_24H_VOLUME:,}: {len(symbols)}, мин. TP1: {MIN_TP1_PCT}%")
     print(
         f"[OK] Списки крипто-монет — Binance: {len(binance_coins)}, Bybit: {len(bybit_coins)}, MEXC: {len(mexc_coins)}"
     )
@@ -1573,6 +1590,8 @@ def analyze_market():
                 atr = float(last["atr"])
                 entry = float(last["close"])
                 sl, tp1, tp2, tp3 = calc_levels(entry, atr, direction)
+                if not has_valid_tp1_distance(entry, tp1):
+                    continue
 
                 seen_symbols.add(symbol)
                 candidate_signals.append({
