@@ -5,3 +5,4 @@ mplfinance
 requests
 Pillow
 six
+tweepy
