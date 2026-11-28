@@ -1,6 +1,7 @@
 import json
 import os
 import subprocess
+import sys
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 import ccxt
@@ -175,6 +176,57 @@ def clean_url(raw_url):
     except ValueError:
         return None
     return None
+
+
+def is_test_buttons_enabled():
+    flag = os.environ.get("SEND_TEST_BUTTONS", "").strip().lower()
+    return flag in ("1", "true", "yes", "on") or "--test-buttons" in sys.argv[1:]
+
+
+def send_test_referral_buttons():
+    """Одноразовая отправка тестового сообщения с кнопками ссылок для проверки и копирования URL."""
+    ref_items = [
+        ("⚡ Binance", BINANCE_REF_LINK),
+        ("🟡 Bybit", BYBIT_REF_LINK),
+        ("🔥 OKX", OKX_REF_LINK),
+        ("🔵 MEXC", MEXC_REF_LINK),
+    ]
+
+    exchange_buttons = []
+    for label, raw_url in ref_items:
+        u = clean_url(raw_url)
+        if u:
+            exchange_buttons.append({"text": label, "url": u})
+
+    rows = [exchange_buttons[i : i + 2] for i in range(0, len(exchange_buttons), 2)]
+    tg_url = clean_url(TG_CHANNEL_URL)
+    if tg_url:
+        rows.append([{"text": "📡 Crypto Signal Radar", "url": tg_url}])
+
+    text = (
+        "🧪 <b>TEST: Referral & Channel Buttons</b>\n\n"
+        "Tap or copy any button link below to verify active referral URLs."
+    )
+    payload = {
+        "chat_id": CHANNEL_ID,
+        "text": text,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+    }
+    if rows:
+        payload["reply_markup"] = json.dumps({"inline_keyboard": rows})
+
+    r = requests.post(
+        f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage",
+        json=payload,
+        timeout=20,
+    )
+    if r.ok:
+        msg_id = r.json().get("result", {}).get("message_id")
+        print(f"[TEST BUTTONS] Sent test message with {len(exchange_buttons)} exchange buttons (message_id={msg_id}).")
+        return True
+    print(f"[TEST BUTTONS] Failed: {r.status_code} {r.text}")
+    return False
 
 
 def calc_levels(entry, atr, direction):
@@ -1544,6 +1596,9 @@ def analyze_market():
     try:
         if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
             run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols)
+
+        if is_test_buttons_enabled():
+            send_test_referral_buttons()
 
         send_scheduled_digests(tickers, symbols)
 
