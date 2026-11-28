@@ -1,7 +1,6 @@
 import json
 import os
 import subprocess
-import sys
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 import ccxt
@@ -178,13 +177,8 @@ def clean_url(raw_url):
     return None
 
 
-def is_test_buttons_enabled():
-    flag = os.environ.get("SEND_TEST_BUTTONS", "").strip().lower()
-    return flag in ("1", "true", "yes", "on") or "--test-buttons" in sys.argv[1:]
-
-
 def send_test_referral_buttons():
-    """Одноразовая отправка тестового сообщения с кнопками ссылок для проверки и копирования URL."""
+    """Отправляет тестовое сообщение с кнопками ссылок на биржи и канал при ручном запуске."""
     ref_items = [
         ("⚡ Binance", BINANCE_REF_LINK),
         ("🟡 Bybit", BYBIT_REF_LINK),
@@ -216,17 +210,21 @@ def send_test_referral_buttons():
     if rows:
         payload["reply_markup"] = json.dumps({"inline_keyboard": rows})
 
-    r = requests.post(
-        f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage",
-        json=payload,
-        timeout=20,
-    )
-    if r.ok:
-        msg_id = r.json().get("result", {}).get("message_id")
-        print(f"[TEST BUTTONS] Sent test message with {len(exchange_buttons)} exchange buttons (message_id={msg_id}).")
-        return True
-    print(f"[TEST BUTTONS] Failed: {r.status_code} {r.text}")
-    return False
+    try:
+        r = requests.post(
+            f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage",
+            json=payload,
+            timeout=20,
+        )
+        if r.ok:
+            msg_id = r.json().get("result", {}).get("message_id")
+            print(f"[TEST BUTTONS] Sent test message with {len(exchange_buttons)} exchange buttons (message_id={msg_id}).")
+            return True
+        print(f"[TEST BUTTONS] Failed: {r.status_code} {r.text}")
+        return False
+    except Exception as e:
+        print(f"[TEST BUTTONS] Exception: {e}")
+        return False
 
 
 def calc_levels(entry, atr, direction):
@@ -1594,10 +1592,9 @@ def analyze_market():
     signals_state = load_json_state(SIGNALS_STATE_FILE, {})
 
     try:
-        if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
+        is_manual_run = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+        if is_manual_run:
             run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols)
-
-        if is_test_buttons_enabled():
             send_test_referral_buttons()
 
         send_scheduled_digests(tickers, symbols)
