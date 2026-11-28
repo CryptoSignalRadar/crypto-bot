@@ -1,0 +1,27 @@
+name: One-Time Test Buttons
+
+on:
+  workflow_dispatch:
+
+jobs:
+  send-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Send test message with buttons
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
+          REFERRAL_LINK: ${{ secrets.REFERRAL_LINK }}
+          BYBIT_REF_LINK: ${{ secrets.BYBIT_REF_LINK }}
+          OKX_REF_LINK: ${{ secrets.OKX_REF_LINK }}
+          MEXC_REF_LINK: ${{ secrets.MEXC_REF_LINK }}
+          TG_CHANNEL_URL: ${{ secrets.TG_CHANNEL_URL }}
+        run: python send_test_buttons.py
