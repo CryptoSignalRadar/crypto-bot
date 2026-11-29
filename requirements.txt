@@ -7,3 +7,4 @@ pillow
 requests
 tweepy
 edge-tts
+six
