@@ -40,7 +40,7 @@ TTS_RATE = "-4%"
 
 TIMEFRAME = "15m"
 HTF_TIMEFRAME = "1h"
-MIN_24H_VOLUME = 20_000_000
+MIN_24H_VOLUME = 10_000_000
 MIN_TP1_PCT = 0.7  # Minimum TP1 distance (%) to cover fees and slippage
 
 # Tuned entry filters (~5-8 high-conviction setups per day)
@@ -780,6 +780,40 @@ def publish_tp_win_to_x(win_info):
         return False
 
 
+def publish_digest_to_x(digest_html_text):
+    """Publishes scheduled market digests / weekly summaries to X."""
+    if not ENABLE_X_AUTO_POST:
+        return False
+    if not (X_API_KEY and X_API_SECRET and X_ACCESS_TOKEN and X_ACCESS_TOKEN_SECRET):
+        print("X API credentials not set — skipping X digest post.")
+        return False
+
+    clean_txt = strip_html_tags(digest_html_text).strip()
+    tg_link = clean_url(TG_CHANNEL_URL) or "https://t.me/CryptoSignalRadar2026"
+    footer = f"\n\nLive alerts & logs: {tg_link}\n#Crypto #Trading #Bitcoin"
+
+    max_body_len = 280 - len(footer)
+    if len(clean_txt) > max_body_len:
+        clean_txt = clean_txt[: max_body_len - 1].rstrip() + "…"
+
+    tweet_text = clean_txt + footer
+
+    try:
+        client = tweepy.Client(
+            consumer_key=X_API_KEY,
+            consumer_secret=X_API_SECRET,
+            access_token=X_ACCESS_TOKEN,
+            access_token_secret=X_ACCESS_TOKEN_SECRET,
+        )
+        resp = client.create_tweet(text=tweet_text)
+        tweet_id = (resp.data or {}).get("id")
+        print(f"Posted digest to X (tweet_id={tweet_id}).")
+        return True
+    except Exception as e:
+        print(f"X digest publish error: {e}")
+        return False
+
+
 def generate_educational_reel(
     card_title,
     card_body,
@@ -1312,7 +1346,7 @@ def send_scheduled_digests(tickers, symbols):
     is_evening = (now_utc.weekday() != 6) and now_utc.hour == 19 and now_utc.minute < 60
 
     if not (is_morning or is_evening or is_weekly):
-        return
+        return False
 
     date_str = now_utc.strftime("%Y-%m-%d")
     if is_weekly:
@@ -1326,7 +1360,7 @@ def send_scheduled_digests(tickers, symbols):
         try:
             with open(DIGEST_STATE_FILE, "r", encoding="utf-8") as f:
                 if f.read().strip() == slot_key:
-                    return
+                    return False
         except Exception:
             pass
 
@@ -1401,11 +1435,14 @@ def send_scheduled_digests(tickers, symbols):
     r = post_channel_message(text)
     print(f"Digest status ({header}): {r.status_code} {r.text if not r.ok else 'OK'}")
     if r.ok:
+        publish_digest_to_x(text)
         try:
             with open(DIGEST_STATE_FILE, "w", encoding="utf-8") as f:
                 f.write(slot_key)
         except Exception as e:
             print(f"Failed to save digest marker: {e}")
+        return True
+    return False
 
 
 def check_past_signals_tp(df, symbol, x_wins, signals_state):
@@ -1616,11 +1653,11 @@ def analyze_market():
         if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
             run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols)
 
-        send_scheduled_digests(tickers, symbols)
+        digest_sent = send_scheduled_digests(tickers, symbols)
 
         signals_sent = 0
         reports_sent = 0
-        x_posts_sent = 0
+        x_posts_sent = 1 if digest_sent else 0
         radar_hits = []
         candidate_signals = []
         x_wins = []
