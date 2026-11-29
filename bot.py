@@ -86,7 +86,7 @@ REEL_MIN_PROFIT_PCT = 5.0
 MAX_REELS_PER_RUN = 1
 
 ENABLE_TIKTOK_DAILY_EDU_REEL = True
-TIKTOK_EDU_REEL_HOUR_UTC = 12
+TIKTOK_EDU_REEL_HOUR_UTC = 14
 EDU_REEL_STATE_FILE = ".last_edu_reel_date.txt"
 
 EDUCATIONAL_CARDS = [
@@ -1228,7 +1228,7 @@ def format_tp_line(label, hits, total):
 
 def send_scheduled_digests(tickers, symbols):
     now_utc = datetime.now(timezone.utc)
-    is_morning = now_utc.hour == 7 and now_utc.minute < 60
+    is_morning = now_utc.hour == 8 and now_utc.minute < 60
     is_weekly = now_utc.weekday() == 6 and now_utc.hour == 18 and now_utc.minute < 60
     is_evening = (now_utc.weekday() != 6) and now_utc.hour == 19 and now_utc.minute < 60
 
