@@ -430,7 +430,7 @@ def generate_chart(df, symbol, entry, tp1, tp2, tp3, sl, filename="chart.png"):
 
 
 def publish_tp_win_to_x(symbol, direction, tp_num, profit_pct, df, entry, tp1, tp2, tp3, sl):
-    """Publishes a TP2/TP3 win tweet with attached chart, $TICKER, profit %, and Telegram link."""
+    """Publishes a TP2/TP3 win tweet with attached chart, $TICKER cashtag, profit %, and Telegram link."""
     if not ENABLE_X_AUTO_POST or tp_num < 2:
         return False
     if not (X_API_KEY and X_API_SECRET and X_ACCESS_TOKEN and X_ACCESS_TOKEN_SECRET):
@@ -442,11 +442,12 @@ def publish_tp_win_to_x(symbol, direction, tp_num, profit_pct, df, entry, tp1, t
     generate_chart(df, symbol, entry, tp1, tp2, tp3, sl, filename=x_chart_path)
 
     tg_link = clean_url(TG_CHANNEL_URL) or "https://t.me/CryptoSignalRadar2026"
+    target_val = tp2 if tp_num == 2 else tp3
     tweet_text = (
-        f"${clean_symbol} ({direction}) TP{tp_num} hit (+{profit_pct:.2f}%) on {TIMEFRAME}\n\n"
-        f"Entry: {fmt_price(entry)} | TP{tp_num}: {fmt_price(tp2 if tp_num == 2 else tp3)}\n"
-        f"Live alerts & updates: {tg_link}\n"
-        f"#Crypto #Trading #${clean_symbol}"
+        f"${clean_symbol} {direction} — TP{tp_num} hit (+{profit_pct:.2f}%) on {TIMEFRAME}\n\n"
+        f"Entry: {fmt_price(entry)} | TP{tp_num}: {fmt_price(target_val)}\n"
+        f"Real-time alerts & full logs: {tg_link}\n"
+        f"#Crypto #Trading #CryptoTrading"
     )[:280]
 
     try:
@@ -690,12 +691,9 @@ def generate_tiktok_reel(deal_info, video_path="tiktok_reel.mp4", caption_path="
         return False
 
     caption_text = (
-        f"Trade breakdown #{clean_symbol} ({direction}) on {TIMEFRAME}: "
-        f"+{profit_pct:.2f}% move to TP{tp_num} (R:R 1:{rr_val:.1f}).\n"
-        f"Filtered by volume spike x{vol_ratio:.1f}, 1H trend alignment, and ADX.\n"
-        f"Not financial advice. Manage risk responsibly.\n"
-        f"#crypto #trading #technicalanalysis #{clean_symbol.lower()} #altcoins"
-    )
+        f"#{clean_symbol} {direction} +{profit_pct:.2f}% to TP{tp_num} (R:R 1:{rr_val:.1f}) on {TIMEFRAME}. "
+        f"Not financial advice. #crypto #trading #{clean_symbol.lower()} #altcoins"
+    )[:150]
     with open(caption_path, "w", encoding="utf-8") as f:
         f.write(caption_text)
 
@@ -774,12 +772,11 @@ def generate_educational_reel(card_title, card_body, video_path="tiktok_reel.mp4
     if not render_animated_slides_to_mp4(s1, s2, s3, video_path):
         return False
 
+    short_topic = clean_title[:75].rstrip(".")
     caption_text = (
-        f"{clean_title}.\n"
-        f"How impulse filtering and risk control work over time.\n"
-        f"Not financial advice.\n"
-        f"#crypto #trading #tradingtips #riskmanagement #cryptocurrency"
-    )
+        f"{short_topic}. Not financial advice. "
+        f"#crypto #trading #tradingtips #riskmanagement"
+    )[:150]
     with open(caption_path, "w", encoding="utf-8") as f:
         f.write(caption_text)
 
@@ -1232,7 +1229,6 @@ def format_tp_line(label, hits, total):
 def send_scheduled_digests(tickers, symbols):
     now_utc = datetime.now(timezone.utc)
     is_morning = now_utc.hour == 7 and now_utc.minute < 60
-    # Sunday evening 18:00 UTC (~20:00 EET) for weekly summary; other days 19:00 UTC for evening wrap
     is_weekly = now_utc.weekday() == 6 and now_utc.hour == 18 and now_utc.minute < 60
     is_evening = (now_utc.weekday() != 6) and now_utc.hour == 19 and now_utc.minute < 60
 
