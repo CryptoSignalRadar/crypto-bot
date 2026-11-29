@@ -1,9 +1,11 @@
+import asyncio
 import json
 import os
 import subprocess
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 import ccxt
+import edge_tts
 import mplfinance as mpf
 import pandas as pd
 import pandas_ta as ta
@@ -30,6 +32,11 @@ X_API_SECRET = os.environ.get("X_API_SECRET", "").strip()
 X_ACCESS_TOKEN = os.environ.get("X_ACCESS_TOKEN", "").strip()
 X_ACCESS_TOKEN_SECRET = os.environ.get("X_ACCESS_TOKEN_SECRET", "").strip()
 ENABLE_X_AUTO_POST = True
+X_VIDEO_MIN_PROFIT_PCT = 3.5  # Attach voiced breakdown video to X for TP3 or >= 3.5% wins
+
+# Voiceover settings (soft English neural voice)
+TTS_VOICE = "en-US-AndrewNeural"
+TTS_RATE = "-4%"
 
 TIMEFRAME = "15m"
 HTF_TIMEFRAME = "1h"
@@ -79,46 +86,48 @@ EXCLUDED_BASES = {
     "BTW", "SNXX", "WLFI", "BZ",
 }
 
-# TikTok reels settings
+# TikTok reels settings — moderation-safe educational & informational content only
 ENABLE_TIKTOK_REELS = True
 ENABLE_TIKTOK_AUTO_POST = True
-REEL_MIN_PROFIT_PCT = 5.0
-MAX_REELS_PER_RUN = 1
-
 ENABLE_TIKTOK_DAILY_EDU_REEL = True
 TIKTOK_EDU_REEL_HOUR_UTC = 14
 EDU_REEL_STATE_FILE = ".last_edu_reel_date.txt"
 
 EDUCATIONAL_CARDS = [
     (
-        "📏 <b>Why TP and SL Scale with ATR Instead of Fixed %</b>",
-        "Volatility differs sharply across pairs: a routine move on a quiet coin can be noise on an active alt.\n\n"
+        "📏 <b>Why Volatility-Adjusted Levels Beat Fixed Percentages</b>",
+        "Market volatility varies across assets: a routine swing on one chart can be noise on another.\n\n"
         "• <b>ATR (14)</b> measures recent average price range.\n"
-        "• Targets and stops adapt to current volatility rather than arbitrary percentages.",
+        "• Reference zones adapt to current market pace instead of rigid percentages.",
+        "Why volatility-adjusted levels beat fixed percentages. Market volatility varies across assets, so ATR measures recent average price range and adapts reference zones to current market pace. Educational market overview only.",
     ),
     (
         "🧭 <b>Why Higher-Timeframe Context (1H) Matters</b>",
-        "A <code>15m</code> impulse tends to follow through better when aligned with higher-timeframe momentum.\n\n"
-        "• Alignment with <code>1H</code> trend reduces counter-trend pullback risk.\n"
-        "• Trading against a strong <code>1H</code> trend often runs into faster profit-taking.",
+        "Short-term momentum on a <code>15m</code> chart behaves differently when aligned with broader structure.\n\n"
+        "• Checking the <code>1H</code> trend helps filter out brief counter-trend noise.\n"
+        "• Broader context brings clarity before evaluating any chart movement.",
+        "Why higher-timeframe context matters. Short-term momentum on a 15-minute chart behaves differently when aligned with the broader one-hour structure, helping filter out brief market noise. Educational overview only.",
     ),
     (
-        "🎯 <b>TP1 → TP2 → TP3 Scaling and Breakeven Management</b>",
-        "Entry is only half the trade; execution after TP1 shapes overall consistency.\n\n"
-        "• At <b>TP1</b>, consider locking partial profit and moving <b>SL</b> to breakeven (<code>Entry</code>).\n"
-        "• That protects capital while letting the remainder target <b>TP2</b> and <b>TP3</b>.",
+        "🎯 <b>Structured Position Sizing and Breakeven Discipline</b>",
+        "Planning risk in advance is what separates structured analysis from emotional decisions.\n\n"
+        "• Defining invalidation levels early keeps downside predictable.\n"
+        "• Step-by-step risk management protects capital during sudden reversals.",
+        "Structured position sizing and risk discipline. Defining invalidation levels early keeps downside predictable and helps protect capital during sudden market reversals. Educational market notes only.",
     ),
     (
-        "🕯️ <b>Role of Candle Body, RSI, and ADX Filters</b>",
-        "A sudden volume spike does not always mean clean continuation.\n\n"
-        "• Candle body ratio and <b>RSI (14)</b> filter out wick-heavy or overextended entries.\n"
-        "• <b>ADX (14)</b> helps prioritize directional momentum over tight range chop.",
+        "🕯️ <b>How Volume, RSI, and ADX Filter Market Noise</b>",
+        "A single sharp candle does not always indicate sustainable momentum.\n\n"
+        "• Candle body ratio and <b>RSI (14)</b> highlight overextended moves.\n"
+        "• <b>ADX (14)</b> helps distinguish directional trends from sideways chop.",
+        "How volume, RSI, and ADX filter market noise. A single sharp candle does not always mean sustainable momentum. Combining volume with RSI and ADX helps separate real trends from sideways chop. Educational overview only.",
     ),
     (
-        "🛡️ <b>1–2% Risk Per Trade and Discipline in Quiet Hours</b>",
-        "Hours with zero signals are a normal result of strict filtering, not a bot issue.\n\n"
-        "• Skipping low-quality setups preserves risk for high-conviction moves.\n"
-        "• Strict <b>SL</b> and <b>1–2%</b> position risk keep drawdowns controlled.",
+        "🛡️ <b>Why Quiet Market Hours Are Part of Risk Control</b>",
+        "Periods without alerts are a normal result of strict analytical filtering.\n\n"
+        "• Avoiding low-conviction conditions preserves focus for cleaner setups.\n"
+        "• Patience and strict <b>1–2%</b> risk limits keep drawdowns controlled.",
+        "Why quiet market hours are part of risk control. Periods without alerts are a normal result of strict filtering, preserving focus and discipline until cleaner market conditions appear. Educational notes only.",
     ),
 ]
 
@@ -429,49 +438,6 @@ def generate_chart(df, symbol, entry, tp1, tp2, tp3, sl, filename="chart.png"):
     fig.savefig(filename, dpi=150, bbox_inches="tight")
 
 
-def publish_tp_win_to_x(symbol, direction, tp_num, profit_pct, df, entry, tp1, tp2, tp3, sl):
-    """Publishes a TP2/TP3 win tweet with attached chart, $TICKER cashtag, profit %, and Telegram link."""
-    if not ENABLE_X_AUTO_POST or tp_num < 2:
-        return False
-    if not (X_API_KEY and X_API_SECRET and X_ACCESS_TOKEN and X_ACCESS_TOKEN_SECRET):
-        print("X API credentials not set — skipping X post.")
-        return False
-
-    clean_symbol = symbol.split("/")[0].upper()
-    x_chart_path = f"x_chart_{clean_symbol}_tp{tp_num}.png"
-    generate_chart(df, symbol, entry, tp1, tp2, tp3, sl, filename=x_chart_path)
-
-    tg_link = clean_url(TG_CHANNEL_URL) or "https://t.me/CryptoSignalRadar2026"
-    target_val = tp2 if tp_num == 2 else tp3
-    tweet_text = (
-        f"${clean_symbol} {direction} — TP{tp_num} hit (+{profit_pct:.2f}%) on {TIMEFRAME}\n\n"
-        f"Entry: {fmt_price(entry)} | TP{tp_num}: {fmt_price(target_val)}\n"
-        f"Real-time alerts & full logs: {tg_link}\n"
-        f"#Crypto #Trading #CryptoTrading"
-    )[:280]
-
-    try:
-        auth = tweepy.OAuth1UserHandler(
-            X_API_KEY, X_API_SECRET, X_ACCESS_TOKEN, X_ACCESS_TOKEN_SECRET
-        )
-        api_v1 = tweepy.API(auth)
-        media = api_v1.media_upload(filename=x_chart_path)
-
-        client = tweepy.Client(
-            consumer_key=X_API_KEY,
-            consumer_secret=X_API_SECRET,
-            access_token=X_ACCESS_TOKEN,
-            access_token_secret=X_ACCESS_TOKEN_SECRET,
-        )
-        resp = client.create_tweet(text=tweet_text, media_ids=[media.media_id])
-        tweet_id = (resp.data or {}).get("id")
-        print(f"Posted TP{tp_num} tweet for ${clean_symbol} (tweet_id={tweet_id}).")
-        return True
-    except Exception as e:
-        print(f"X publish error for ${clean_symbol} TP{tp_num}: {e}")
-        return False
-
-
 def load_font(size, bold=False):
     candidates = (
         [
@@ -535,10 +501,29 @@ def wrap_text_lines(draw, text, font, max_width):
     return "\n".join(lines)
 
 
-def render_animated_slides_to_mp4(s1, s2, s3, video_path):
+async def _synthesize_tts_async(text, audio_path):
+    communicate = edge_tts.Communicate(text=text, voice=TTS_VOICE, rate=TTS_RATE)
+    await communicate.save(audio_path)
+
+
+def generate_voiceover_audio(narration_text, audio_path="voiceover.mp3"):
+    try:
+        if os.path.exists(audio_path):
+            os.remove(audio_path)
+        asyncio.run(_synthesize_tts_async(narration_text, audio_path))
+        return os.path.exists(audio_path) and os.path.getsize(audio_path) > 0
+    except Exception as e:
+        print(f"TTS voiceover fallback (silent audio): {e}")
+        return False
+
+
+def render_animated_slides_to_mp4(s1, s2, s3, video_path, narration_text=None):
     s1.save("reel_slide1.png")
     s2.save("reel_slide2.png")
     s3.save("reel_slide3.png")
+
+    audio_path = "reel_voice.mp3"
+    has_voice = bool(narration_text) and generate_voiceover_audio(narration_text, audio_path)
 
     filter_complex = (
         "[0:v]scale=2160:3840,"
@@ -554,20 +539,48 @@ def render_animated_slides_to_mp4(s1, s2, s3, video_path):
         "[v01][v2]xfade=transition=fade:duration=0.4:offset=9.0,format=yuv420p[v]"
     )
 
-    cmd = [
-        "ffmpeg",
-        "-y",
-        "-i", "reel_slide1.png",
-        "-i", "reel_slide2.png",
-        "-i", "reel_slide3.png",
-        "-filter_complex", filter_complex,
-        "-map", "[v]",
-        "-c:v", "libx264",
-        "-preset", "veryfast",
-        "-crf", "22",
-        "-pix_fmt", "yuv420p",
-        video_path,
-    ]
+    if has_voice:
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-i", "reel_slide1.png",
+            "-i", "reel_slide2.png",
+            "-i", "reel_slide3.png",
+            "-i", audio_path,
+            "-filter_complex", filter_complex + ";[3:a]apad=whole_dur=12.0[a]",
+            "-map", "[v]",
+            "-map", "[a]",
+            "-c:v", "libx264",
+            "-preset", "veryfast",
+            "-crf", "22",
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac",
+            "-b:a", "128k",
+            "-t", "12.0",
+            video_path,
+        ]
+    else:
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-i", "reel_slide1.png",
+            "-i", "reel_slide2.png",
+            "-i", "reel_slide3.png",
+            "-f", "lavfi",
+            "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
+            "-filter_complex", filter_complex,
+            "-map", "[v]",
+            "-map", "3:a",
+            "-c:v", "libx264",
+            "-preset", "veryfast",
+            "-crf", "22",
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac",
+            "-b:a", "96k",
+            "-t", "12.0",
+            video_path,
+        ]
+
     res = subprocess.run(cmd, capture_output=True, text=True)
     if res.returncode != 0:
         print(f"ffmpeg video build error: {res.stderr}")
@@ -575,7 +588,8 @@ def render_animated_slides_to_mp4(s1, s2, s3, video_path):
     return os.path.exists(video_path) and os.path.getsize(video_path) > 0
 
 
-def generate_tiktok_reel(deal_info, video_path="tiktok_reel.mp4", caption_path="tiktok_caption.txt"):
+def generate_x_deal_video(deal_info, video_path="x_deal_reel.mp4"):
+    """Builds a voiced vertical chart-breakdown video for X (Twitter) on strong TP2/TP3 wins."""
     clean_symbol = deal_info["symbol"].split("/")[0]
     direction = deal_info["direction"]
     entry = deal_info["entry"]
@@ -588,9 +602,10 @@ def generate_tiktok_reel(deal_info, video_path="tiktok_reel.mp4", caption_path="
     vol_ratio = deal_info["vol_ratio"]
     rsi_val = deal_info["rsi"]
     adx_val = deal_info["adx"]
-    rr_val = calc_rr(entry, sl, deal_info["target_price"])
+    target_price = deal_info["target_price"]
+    rr_val = calc_rr(entry, sl, target_price)
 
-    generate_chart(deal_info["df"], deal_info["symbol"], entry, tp1, tp2, tp3, sl, filename="reel_chart.png")
+    generate_chart(deal_info["df"], deal_info["symbol"], entry, tp1, tp2, tp3, sl, filename="x_reel_chart.png")
 
     W, H = 1080, 1920
     bg_color = (12, 16, 26)
@@ -614,8 +629,8 @@ def generate_tiktok_reel(deal_info, video_path="tiktok_reel.mp4", caption_path="
     draw_progress_bar(d1, W, 0, 3, accent)
     d1.rounded_rectangle([60, 170, W - 60, H - 210], radius=40, fill=card_color, outline=border_soft, width=2)
     d1.rounded_rectangle([110, 230, 560, 292], radius=16, fill=badge_bg)
-    d1.text((132, 245), f"IMPULSE BREAKDOWN • {TIMEFRAME}", fill=accent, font=f_tag)
-    d1.text((110, 325), f"#{clean_symbol} ({direction})", fill=text_main, font=f_huge)
+    d1.text((132, 245), f"SETUP RECAP • {TIMEFRAME}", fill=accent, font=f_tag)
+    d1.text((110, 325), f"${clean_symbol} ({direction})", fill=text_main, font=f_huge)
 
     d1.rounded_rectangle([110, 430, 560, 535], radius=24, fill=badge_bg, outline=accent, width=2)
     d1.text((135, 445), f"+{profit_pct:.2f}%", fill=accent, font=f_huge)
@@ -623,22 +638,22 @@ def generate_tiktok_reel(deal_info, video_path="tiktok_reel.mp4", caption_path="
     d1.text((110, 575), f"Target TP{tp_num} Hit (R:R 1:{rr_val:.1f})", fill=text_main, font=f_title)
     d1.text(
         (110, 690),
-        "Step-by-step breakdown:\n"
-        "• Noise & volume filtering\n"
-        "• Entry & stop placement\n"
-        "• Trade management flow",
+        "Key technical factors:\n"
+        "• High-volume impulse confirmation\n"
+        "• 1H trend & ADX alignment\n"
+        "• Pre-planned ATR targets & stop",
         fill=text_muted,
         font=f_body,
         spacing=20,
     )
-    d1.text((110, H - 295), "Not financial advice • Analytics only", fill=text_muted, font=f_small)
+    d1.text((110, H - 295), "Not financial advice • Market analytics", fill=text_muted, font=f_small)
 
     s2 = Image.new("RGB", (W, H), bg_color)
     d2 = ImageDraw.Draw(s2)
     draw_progress_bar(d2, W, 1, 3, accent)
-    d2.text((60, 100), f"HOW #{clean_symbol} ({direction}) PLAYED OUT", fill=text_main, font=f_h2)
+    d2.text((60, 100), f"${clean_symbol} {direction} CHART EXECUTION", fill=text_main, font=f_h2)
 
-    chart_img = Image.open("reel_chart.png").convert("RGB")
+    chart_img = Image.open("x_reel_chart.png").convert("RGB")
     chart_w = W - 120
     chart_h = int(chart_img.height * (chart_w / chart_img.width))
     chart_y = 170
@@ -649,13 +664,13 @@ def generate_tiktok_reel(deal_info, video_path="tiktok_reel.mp4", caption_path="
     box_y = chart_y + chart_h + 28
     d2.rounded_rectangle([60, box_y, W - 60, H - 140], radius=32, fill=card_color, outline=border_soft, width=2)
     adx_str = f"{float(adx_val):.1f}" if pd.notna(adx_val) else "n/a"
-    d2.text((95, box_y + 32), "Setup filters & levels:", fill=accent, font=f_body_b)
+    d2.text((95, box_y + 32), "Confirmed levels & metrics:", fill=accent, font=f_body_b)
     d2.text(
         (95, box_y + 92),
         f"• Volume spike: x{vol_ratio:.1f} vs MA20\n"
         f"• RSI (14): {rsi_val:.1f} | ADX (14): {adx_str}\n"
         f"• Entry: {fmt_price(entry)}\n"
-        f"• Target TP{tp_num}: {fmt_price(deal_info['target_price'])} (+{profit_pct:.2f}%)\n"
+        f"• Target TP{tp_num}: {fmt_price(target_price)} (+{profit_pct:.2f}%)\n"
         f"• Stop Loss (SL): {fmt_price(sl)}",
         fill=text_main,
         font=f_body,
@@ -667,40 +682,112 @@ def generate_tiktok_reel(deal_info, video_path="tiktok_reel.mp4", caption_path="
     draw_progress_bar(d3, W, 2, 3, accent)
     d3.rounded_rectangle([60, 210, W - 60, H - 230], radius=40, fill=card_color, outline=border_soft, width=2)
     d3.rounded_rectangle([110, 270, 565, 330], radius=16, fill=badge_bg)
-    d3.text((132, 284), "EXECUTION RULES", fill=accent, font=f_tag)
-    d3.text((110, 365), "Managing strong\nmoves cleanly", fill=text_main, font=f_title, spacing=14)
+    d3.text((132, 284), "RISK PROTOCOL", fill=accent, font=f_tag)
+    d3.text((110, 365), "Consistent execution\nover hype", fill=text_main, font=f_title, spacing=14)
     d3.text(
         (110, 520),
         "1. Lock partial profit at TP1\n"
         "2. Move SL to breakeven (Entry)\n"
-        "3. Trail remainder toward TP2 & TP3\n"
-        "4. Risk 1–2% max per trade",
+        "3. Trail remainder to TP2 and TP3\n"
+        "4. Risk 1–2% max per position",
         fill=text_main,
         font=f_body,
         spacing=22,
     )
     d3.text(
         (110, H - 345),
-        "Informational content only.\nNot financial or investment advice.",
+        "Full real-time logs in Telegram.\nNot financial or investment advice.",
         fill=text_muted,
         font=f_small,
         spacing=10,
     )
 
-    if not render_animated_slides_to_mp4(s1, s2, s3, video_path):
+    dir_word = "long" if direction == "LONG" else "short"
+    narration = (
+        f"{clean_symbol} {dir_word} setup recap on the 15-minute chart. "
+        f"Triggered on a {vol_ratio:.1f}x volume spike aligned with higher-timeframe momentum, "
+        f"reaching take profit {tp_num} for a {profit_pct:.1f} percent unleveraged move. "
+        f"Always manage risk with a hard stop loss. Not financial advice."
+    )
+
+    return render_animated_slides_to_mp4(s1, s2, s3, video_path, narration_text=narration)
+
+
+def publish_tp_win_to_x(win_info):
+    """Publishes a TP2/TP3 win tweet with voiced video (for major moves) or chart image."""
+    tp_num = win_info["tp_num"]
+    if not ENABLE_X_AUTO_POST or tp_num < 2:
+        return False
+    if not (X_API_KEY and X_API_SECRET and X_ACCESS_TOKEN and X_ACCESS_TOKEN_SECRET):
+        print("X API credentials not set — skipping X post.")
         return False
 
-    caption_text = (
-        f"#{clean_symbol} {direction} +{profit_pct:.2f}% to TP{tp_num} (R:R 1:{rr_val:.1f}) on {TIMEFRAME}. "
-        f"Not financial advice. #crypto #trading #{clean_symbol.lower()} #altcoins"
-    )[:150]
-    with open(caption_path, "w", encoding="utf-8") as f:
-        f.write(caption_text)
+    symbol = win_info["symbol"]
+    direction = win_info["direction"]
+    profit_pct = win_info["profit_pct"]
+    entry = win_info["entry"]
+    tp1 = win_info["tp1"]
+    tp2 = win_info["tp2"]
+    tp3 = win_info["tp3"]
+    sl = win_info["sl"]
+    target_val = tp2 if tp_num == 2 else tp3
 
-    return True
+    clean_symbol = symbol.split("/")[0].upper()
+    tg_link = clean_url(TG_CHANNEL_URL) or "https://t.me/CryptoSignalRadar2026"
+    tweet_text = (
+        f"${clean_symbol} {direction} — TP{tp_num} hit (+{profit_pct:.2f}%) on {TIMEFRAME}\n\n"
+        f"Entry: {fmt_price(entry)} | TP{tp_num}: {fmt_price(target_val)}\n"
+        f"Real-time alerts & full logs: {tg_link}\n"
+        f"#Crypto #Trading #CryptoTrading"
+    )[:280]
+
+    use_video = (tp_num >= 3) or (profit_pct >= X_VIDEO_MIN_PROFIT_PCT)
+
+    try:
+        auth = tweepy.OAuth1UserHandler(
+            X_API_KEY, X_API_SECRET, X_ACCESS_TOKEN, X_ACCESS_TOKEN_SECRET
+        )
+        api_v1 = tweepy.API(auth)
+
+        media = None
+        if use_video:
+            x_video_path = f"x_video_{clean_symbol}_tp{tp_num}.mp4"
+            if generate_x_deal_video(win_info, video_path=x_video_path):
+                media = api_v1.media_upload(
+                    filename=x_video_path,
+                    media_category="tweet_video",
+                    chunked=True,
+                )
+
+        if media is None:
+            x_chart_path = f"x_chart_{clean_symbol}_tp{tp_num}.png"
+            generate_chart(win_info["df"], symbol, entry, tp1, tp2, tp3, sl, filename=x_chart_path)
+            media = api_v1.media_upload(filename=x_chart_path)
+
+        client = tweepy.Client(
+            consumer_key=X_API_KEY,
+            consumer_secret=X_API_SECRET,
+            access_token=X_ACCESS_TOKEN,
+            access_token_secret=X_ACCESS_TOKEN_SECRET,
+        )
+        resp = client.create_tweet(text=tweet_text, media_ids=[media.media_id])
+        tweet_id = (resp.data or {}).get("id")
+        media_kind = "voiced video" if use_video else "chart"
+        print(f"Posted TP{tp_num} {media_kind} tweet for ${clean_symbol} (tweet_id={tweet_id}).")
+        return True
+    except Exception as e:
+        print(f"X publish error for ${clean_symbol} TP{tp_num}: {e}")
+        return False
 
 
-def generate_educational_reel(card_title, card_body, video_path="tiktok_reel.mp4", caption_path="tiktok_caption.txt"):
+def generate_educational_reel(
+    card_title,
+    card_body,
+    narration_text,
+    video_path="tiktok_reel.mp4",
+    caption_path="tiktok_caption.txt",
+):
+    """Builds a calm, moderation-safe educational & informational video for TikTok."""
     clean_title = strip_html_tags(card_title).strip()
     clean_body = strip_html_tags(card_body).strip()
 
@@ -722,25 +809,25 @@ def generate_educational_reel(card_title, card_body, video_path="tiktok_reel.mp4
     d1 = ImageDraw.Draw(s1)
     draw_progress_bar(d1, W, 0, 3, accent)
     d1.rounded_rectangle([60, 180, W - 60, H - 220], radius=40, fill=card_color, outline=border_soft, width=2)
-    d1.rounded_rectangle([110, 240, 560, 300], radius=16, fill=badge_bg)
-    d1.text((132, 255), "TRADING BASICS • GUIDE", fill=accent, font=f_tag)
+    d1.rounded_rectangle([110, 240, 620, 300], radius=16, fill=badge_bg)
+    d1.text((132, 255), "MARKET EDUCATION • GUIDE", fill=accent, font=f_tag)
     wrapped_s1_title = wrap_text_lines(d1, clean_title, f_title, W - 220)
     d1.text((110, 360), wrapped_s1_title, fill=text_main, font=f_title, spacing=18)
     d1.text(
         (110, 650),
-        "Quick breakdown of signal logic\nand risk discipline without hype.",
+        "Calm breakdown of chart structure\nand risk discipline without hype.",
         fill=text_muted,
         font=f_body,
         spacing=18,
     )
-    d1.text((110, H - 305), "Not financial advice • Educational note", fill=text_muted, font=f_small)
+    d1.text((110, H - 305), "Educational content only • Not financial advice", fill=text_muted, font=f_small)
 
     s2 = Image.new("RGB", (W, H), bg_color)
     d2 = ImageDraw.Draw(s2)
     draw_progress_bar(d2, W, 1, 3, accent)
     d2.rounded_rectangle([60, 170, W - 60, H - 210], radius=40, fill=card_color, outline=border_soft, width=2)
     d2.rounded_rectangle([110, 230, 560, 290], radius=16, fill=badge_bg)
-    d2.text((132, 244), "CORE LOGIC", fill=accent, font=f_tag)
+    d2.text((132, 244), "KEY CONCEPTS", fill=accent, font=f_tag)
     wrapped_s2_body = wrap_text_lines(d2, clean_body, f_body, W - 220)
     d2.text((110, 345), wrapped_s2_body, fill=text_main, font=f_body, spacing=20)
 
@@ -749,33 +836,33 @@ def generate_educational_reel(card_title, card_body, video_path="tiktok_reel.mp4
     draw_progress_bar(d3, W, 2, 3, accent)
     d3.rounded_rectangle([60, 210, W - 60, H - 230], radius=40, fill=card_color, outline=border_soft, width=2)
     d3.rounded_rectangle([110, 270, 565, 330], radius=16, fill=badge_bg)
-    d3.text((132, 284), "KEY TAKEAWAY", fill=accent, font=f_tag)
-    d3.text((110, 365), "Discipline beats\nrandom entries", fill=text_main, font=f_title, spacing=14)
+    d3.text((132, 284), "RISK DISCIPLINE", fill=accent, font=f_tag)
+    d3.text((110, 365), "Process matters more\nthan predictions", fill=text_main, font=f_title, spacing=14)
     d3.text(
         (110, 520),
-        "• Wait for volume & trend confirmation\n"
-        "• Place SL before entering\n"
-        "• Cap risk at 1–2% per trade\n"
-        "• Judge performance over sample size",
+        "• Study higher-timeframe context first\n"
+        "• Define risk limits before acting\n"
+        "• Keep exposure modest (1–2% max)\n"
+        "• Focus on long-term consistency",
         fill=text_main,
         font=f_body,
         spacing=22,
     )
     d3.text(
         (110, H - 345),
-        "Informational content only.\nNot financial or investment advice.",
+        "Informational & educational material.\nNot financial or investment advice.",
         fill=text_muted,
         font=f_small,
         spacing=10,
     )
 
-    if not render_animated_slides_to_mp4(s1, s2, s3, video_path):
+    if not render_animated_slides_to_mp4(s1, s2, s3, video_path, narration_text=narration_text):
         return False
 
     short_topic = clean_title[:75].rstrip(".")
     caption_text = (
-        f"{short_topic}. Not financial advice. "
-        f"#crypto #trading #tradingtips #riskmanagement"
+        f"{short_topic}. Educational market notes only. "
+        f"#marketanalysis #chartreading #riskmanagement #tradingeducation"
     )[:150]
     with open(caption_path, "w", encoding="utf-8") as f:
         f.write(caption_text)
@@ -801,8 +888,8 @@ def maybe_generate_daily_edu_reel():
             pass
 
     day_idx = now_utc.timetuple().tm_yday % len(EDUCATIONAL_CARDS)
-    title, body_txt = EDUCATIONAL_CARDS[day_idx]
-    if generate_educational_reel(title, body_txt):
+    title, body_txt, narration_txt = EDUCATIONAL_CARDS[day_idx]
+    if generate_educational_reel(title, body_txt, narration_txt):
         try:
             with open(EDU_REEL_STATE_FILE, "w", encoding="utf-8") as f:
                 f.write(today_str)
@@ -891,7 +978,7 @@ def publish_to_tiktok(video_path="tiktok_reel.mp4", caption_path="tiktok_caption
         return False
 
 
-def dispatch_tiktok_draft(deal_info=None, video_path="tiktok_reel.mp4", caption_path="tiktok_caption.txt"):
+def dispatch_tiktok_draft(video_path="tiktok_reel.mp4", caption_path="tiktok_caption.txt"):
     if not TIKTOK_DRAFT_CHAT_ID:
         print("TIKTOK_DRAFT_CHAT_ID not set — saved locally to tiktok_reel.mp4.")
         return True
@@ -899,17 +986,9 @@ def dispatch_tiktok_draft(deal_info=None, video_path="tiktok_reel.mp4", caption_
     with open(caption_path, "r", encoding="utf-8") as f:
         tt_caption = f.read()
 
-    if deal_info:
-        meta_block = (
-            f"<b>Pair:</b> #{deal_info['symbol'].split('/')[0]} ({deal_info['direction']})\n"
-            f"<b>Result:</b> +{deal_info['profit_pct']:.2f}% (TP{deal_info['tp_num']})\n\n"
-        )
-    else:
-        meta_block = "<b>Format:</b> Daily educational breakdown\n\n"
-
     msg_text = (
-        f"🎬 <b>TIKTOK DRAFT READY</b>\n\n"
-        f"{meta_block}"
+        f"🎬 <b>TIKTOK EDUCATIONAL REEL READY</b>\n\n"
+        f"<b>Format:</b> Calm educational & informational note (voiced)\n\n"
         f"<b>Caption:</b>\n<code>{tt_caption}</code>"
     )
 
@@ -1125,7 +1204,7 @@ def send_quiet_educational_card(tickers):
 
     day_of_year = now_utc.timetuple().tm_yday
     slot_idx = (day_of_year * (24 // QUIET_CARD_INTERVAL_HOURS)) + (now_utc.hour // QUIET_CARD_INTERVAL_HOURS)
-    title, body_txt = EDUCATIONAL_CARDS[slot_idx % len(EDUCATIONAL_CARDS)]
+    title, body_txt, _ = EDUCATIONAL_CARDS[slot_idx % len(EDUCATIONAL_CARDS)]
 
     text = f"🎓 <b>BREAKDOWN</b>\n\n{title}\n\n{body_txt}"
     r = post_channel_message(text)
@@ -1329,7 +1408,7 @@ def send_scheduled_digests(tickers, symbols):
             print(f"Failed to save digest marker: {e}")
 
 
-def check_past_signals_tp(df, symbol, super_deals, x_wins, signals_state):
+def check_past_signals_tp(df, symbol, x_wins, signals_state):
     if not is_valid_crypto_perp(symbol, require_major=True):
         return 0
 
@@ -1385,15 +1464,9 @@ def check_past_signals_tp(df, symbol, super_deals, x_wins, signals_state):
                     x_wins.append({
                         "symbol": symbol, "df": df, "direction": direction,
                         "entry": entry, "tp1": tp1, "tp2": tp2, "tp3": tp3, "sl": sl,
-                        "tp_num": 3, "profit_pct": profit_pct,
+                        "tp_num": 3, "target_price": tp3, "profit_pct": profit_pct,
+                        "vol_ratio": vol_ratio, "rsi": float(row["rsi"]), "adx": row.get("adx", pd.NA),
                     })
-                    if profit_pct >= REEL_MIN_PROFIT_PCT:
-                        super_deals.append({
-                            "symbol": symbol, "df": df, "direction": direction,
-                            "entry": entry, "tp1": tp1, "tp2": tp2, "tp3": tp3, "sl": sl,
-                            "tp_num": 3, "target_price": tp3, "profit_pct": profit_pct,
-                            "vol_ratio": vol_ratio, "rsi": float(row["rsi"]), "adx": row.get("adx", pd.NA),
-                        })
                     print(f"TP3 report sent: {symbol}")
             elif last_closed["high"] >= tp2 and not hit_tp2_before and "tp2" not in reported_events:
                 if send_tp_report(symbol, direction, entry, tp2, 2, reply_msg_id):
@@ -1404,15 +1477,9 @@ def check_past_signals_tp(df, symbol, super_deals, x_wins, signals_state):
                     x_wins.append({
                         "symbol": symbol, "df": df, "direction": direction,
                         "entry": entry, "tp1": tp1, "tp2": tp2, "tp3": tp3, "sl": sl,
-                        "tp_num": 2, "profit_pct": profit_pct,
+                        "tp_num": 2, "target_price": tp2, "profit_pct": profit_pct,
+                        "vol_ratio": vol_ratio, "rsi": float(row["rsi"]), "adx": row.get("adx", pd.NA),
                     })
-                    if profit_pct >= REEL_MIN_PROFIT_PCT:
-                        super_deals.append({
-                            "symbol": symbol, "df": df, "direction": direction,
-                            "entry": entry, "tp1": tp1, "tp2": tp2, "tp3": tp3, "sl": sl,
-                            "tp_num": 2, "target_price": tp2, "profit_pct": profit_pct,
-                            "vol_ratio": vol_ratio, "rsi": float(row["rsi"]), "adx": row.get("adx", pd.NA),
-                        })
                     print(f"TP2 report sent: {symbol}")
             elif last_closed["high"] >= tp1 and not hit_tp1_before and "tp1" not in reported_events:
                 if send_tp_report(symbol, direction, entry, tp1, 1, reply_msg_id):
@@ -1447,15 +1514,9 @@ def check_past_signals_tp(df, symbol, super_deals, x_wins, signals_state):
                     x_wins.append({
                         "symbol": symbol, "df": df, "direction": direction,
                         "entry": entry, "tp1": tp1, "tp2": tp2, "tp3": tp3, "sl": sl,
-                        "tp_num": 3, "profit_pct": profit_pct,
+                        "tp_num": 3, "target_price": tp3, "profit_pct": profit_pct,
+                        "vol_ratio": vol_ratio, "rsi": float(row["rsi"]), "adx": row.get("adx", pd.NA),
                     })
-                    if profit_pct >= REEL_MIN_PROFIT_PCT:
-                        super_deals.append({
-                            "symbol": symbol, "df": df, "direction": direction,
-                            "entry": entry, "tp1": tp1, "tp2": tp2, "tp3": tp3, "sl": sl,
-                            "tp_num": 3, "target_price": tp3, "profit_pct": profit_pct,
-                            "vol_ratio": vol_ratio, "rsi": float(row["rsi"]), "adx": row.get("adx", pd.NA),
-                        })
                     print(f"TP3 report sent: {symbol}")
             elif last_closed["low"] <= tp2 and not hit_tp2_before and "tp2" not in reported_events:
                 if send_tp_report(symbol, direction, entry, tp2, 2, reply_msg_id):
@@ -1466,15 +1527,9 @@ def check_past_signals_tp(df, symbol, super_deals, x_wins, signals_state):
                     x_wins.append({
                         "symbol": symbol, "df": df, "direction": direction,
                         "entry": entry, "tp1": tp1, "tp2": tp2, "tp3": tp3, "sl": sl,
-                        "tp_num": 2, "profit_pct": profit_pct,
+                        "tp_num": 2, "target_price": tp2, "profit_pct": profit_pct,
+                        "vol_ratio": vol_ratio, "rsi": float(row["rsi"]), "adx": row.get("adx", pd.NA),
                     })
-                    if profit_pct >= REEL_MIN_PROFIT_PCT:
-                        super_deals.append({
-                            "symbol": symbol, "df": df, "direction": direction,
-                            "entry": entry, "tp1": tp1, "tp2": tp2, "tp3": tp3, "sl": sl,
-                            "tp_num": 2, "target_price": tp2, "profit_pct": profit_pct,
-                            "vol_ratio": vol_ratio, "rsi": float(row["rsi"]), "adx": row.get("adx", pd.NA),
-                        })
                     print(f"TP2 report sent: {symbol}")
             elif last_closed["low"] <= tp1 and not hit_tp1_before and "tp1" not in reported_events:
                 if send_tp_report(symbol, direction, entry, tp1, 1, reply_msg_id):
@@ -1568,7 +1623,6 @@ def analyze_market():
         x_posts_sent = 0
         radar_hits = []
         candidate_signals = []
-        super_deals = []
         x_wins = []
         seen_symbols = set()
 
@@ -1581,7 +1635,7 @@ def analyze_market():
                     pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"])
                 )
 
-                reports_sent += check_past_signals_tp(df, symbol, super_deals, x_wins, signals_state)
+                reports_sent += check_past_signals_tp(df, symbol, x_wins, signals_state)
 
                 last = df.iloc[-2]
                 vol_ma = last["vol_ma20"]
@@ -1651,26 +1705,14 @@ def analyze_market():
         if x_wins:
             x_wins.sort(key=lambda w: (w["tp_num"], w["profit_pct"]), reverse=True)
             best_win = x_wins[0]
-            if publish_tp_win_to_x(
-                best_win["symbol"], best_win["direction"], best_win["tp_num"],
-                best_win["profit_pct"], best_win["df"], best_win["entry"],
-                best_win["tp1"], best_win["tp2"], best_win["tp3"], best_win["sl"],
-            ):
+            if publish_tp_win_to_x(best_win):
                 x_posts_sent += 1
 
         reels_created = 0
-        if ENABLE_TIKTOK_REELS and super_deals:
-            super_deals.sort(key=lambda d: (d["profit_pct"], d["tp_num"]), reverse=True)
-            for deal in super_deals[:MAX_REELS_PER_RUN]:
-                if generate_tiktok_reel(deal):
-                    reels_created += 1
-                    if not publish_to_tiktok():
-                        dispatch_tiktok_draft(deal)
-
-        if reels_created == 0 and maybe_generate_daily_edu_reel():
+        if maybe_generate_daily_edu_reel():
             reels_created += 1
             if not publish_to_tiktok():
-                dispatch_tiktok_draft(None)
+                dispatch_tiktok_draft()
 
         radar_sent = 1 if send_market_radar(radar_hits) else 0
         quiet_sent = 0
@@ -1682,7 +1724,7 @@ def analyze_market():
             f"Run summary: new signals — {signals_sent} "
             f"(candidates: {len(candidate_signals)}, cap: {MAX_SIGNALS_PER_RUN}), "
             f"TP/SL reports — {reports_sent}, X posts — {x_posts_sent}, "
-            f"radars — {radar_sent}, quiet cards — {quiet_sent}, TikTok reels — {reels_created}."
+            f"radars — {radar_sent}, quiet cards — {quiet_sent}, TikTok edu reels — {reels_created}."
         )
     finally:
         save_json_state(SIGNALS_STATE_FILE, signals_state)
