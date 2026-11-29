@@ -1,8 +1,9 @@
 ccxt
 pandas
-pandas_ta
+pandas-ta
 mplfinance
+matplotlib
+pillow
 requests
-Pillow
-six
 tweepy
+edge-tts
