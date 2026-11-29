@@ -50,7 +50,8 @@ RADAR_MIN_COINS = 8
 RADAR_COOLDOWN_HOURS = 4
 RADAR_STATE_FILE = ".last_radar_ts.txt"
 
-LOOKBACK_24H_BARS = 96  # 24h on 15m timeframe
+LOOKBACK_24H_BARS = 96   # 24h on 15m timeframe
+LOOKBACK_7D_BARS = 672   # 7d on 15m timeframe
 
 ENABLE_QUIET_CONTENT = False
 QUIET_CARD_INTERVAL_HOURS = 4
@@ -1134,17 +1135,20 @@ def send_quiet_educational_card(tickers):
     return r.ok
 
 
-def collect_24h_tp_stats(symbols):
+def collect_period_tp_stats(symbols, lookback_bars=LOOKBACK_24H_BARS):
     total_signals = 0
     tp1_hits = 0
     tp2_hits = 0
     tp3_hits = 0
+    sl_hits = 0
+
+    fetch_limit = max(140, lookback_bars + 45)
 
     for symbol in symbols:
         if not is_valid_crypto_perp(symbol, require_major=True):
             continue
         try:
-            ohlcv = exchange.fetch_ohlcv(symbol, timeframe=TIMEFRAME, limit=140)
+            ohlcv = exchange.fetch_ohlcv(symbol, timeframe=TIMEFRAME, limit=fetch_limit)
             if len(ohlcv) < 35:
                 continue
             df = enrich_indicators(
@@ -1152,7 +1156,7 @@ def collect_24h_tp_stats(symbols):
             )
 
             last_closed_idx = len(df) - 2
-            start_idx = max(21, last_closed_idx - LOOKBACK_24H_BARS)
+            start_idx = max(21, last_closed_idx - lookback_bars)
 
             for i in range(start_idx, last_closed_idx):
                 row = df.iloc[i]
@@ -1179,6 +1183,8 @@ def collect_24h_tp_stats(symbols):
                     hit1 = after.index[after["high"] >= tp1].tolist()
                     if hit1 and (first_sl_pos is None or hit1[0] < first_sl_pos):
                         tp1_hits += 1
+                    elif first_sl_pos is not None:
+                        sl_hits += 1
 
                     hit2 = after.index[after["high"] >= tp2].tolist()
                     if hit2 and (first_sl_pos is None or hit2[0] < first_sl_pos):
@@ -1194,6 +1200,8 @@ def collect_24h_tp_stats(symbols):
                     hit1 = after.index[after["low"] <= tp1].tolist()
                     if hit1 and (first_sl_pos is None or hit1[0] < first_sl_pos):
                         tp1_hits += 1
+                    elif first_sl_pos is not None:
+                        sl_hits += 1
 
                     hit2 = after.index[after["low"] <= tp2].tolist()
                     if hit2 and (first_sl_pos is None or hit2[0] < first_sl_pos):
@@ -1210,6 +1218,7 @@ def collect_24h_tp_stats(symbols):
         "tp1": tp1_hits,
         "tp2": tp2_hits,
         "tp3": tp3_hits,
+        "sl": sl_hits,
     }
 
 
@@ -1223,8 +1232,9 @@ def format_tp_line(label, hits, total):
 def send_scheduled_digests(tickers, symbols):
     now_utc = datetime.now(timezone.utc)
     is_morning = now_utc.hour == 7 and now_utc.minute < 60
-    is_evening = now_utc.hour == 19 and now_utc.minute < 60
-    is_weekly = now_utc.weekday() == 6 and now_utc.hour == 8 and now_utc.minute < 60
+    # Sunday evening 18:00 UTC (~20:00 EET) for weekly summary; other days 19:00 UTC for evening wrap
+    is_weekly = now_utc.weekday() == 6 and now_utc.hour == 18 and now_utc.minute < 60
+    is_evening = (now_utc.weekday() != 6) and now_utc.hour == 19 and now_utc.minute < 60
 
     if not (is_morning or is_evening or is_weekly):
         return
@@ -1263,9 +1273,13 @@ def send_scheduled_digests(tickers, symbols):
         if vol >= MIN_24H_VOLUME and d.get("percentage") is not None:
             movers.append((base, float(d["percentage"]), vol))
 
-    movers.sort(key=lambda x: x[1], reverse=True)
-    top_gainers = movers[:3]
-    top_losers = movers[-3:][::-1]
+    gainers_only = [m for m in movers if m[1] > 0]
+    gainers_only.sort(key=lambda x: x[1], reverse=True)
+    top_gainers = gainers_only[:3]
+
+    losers_only = [m for m in movers if m[1] < 0]
+    losers_only.sort(key=lambda x: x[1])
+    top_losers = losers_only[:3]
 
     strongest = max(movers, key=lambda x: abs(x[1])) if movers else None
     highlight_txt = (
@@ -1274,24 +1288,30 @@ def send_scheduled_digests(tickers, symbols):
         else ""
     )
 
-    gainers_txt = "\n".join([f"🟢 <b>#{sym}</b>: +{chg:.1f}%" for sym, chg, _ in top_gainers]) or "—"
-    losers_txt = "\n".join([f"🔴 <b>#{sym}</b>: {chg:.1f}%" for sym, chg, _ in top_losers]) or "—"
-
-    stats = collect_24h_tp_stats(symbols)
-    total = stats["total"]
-    tp_stats_txt = (
-        f"🎯 <b>24h Target Hit Rate ({TIMEFRAME}):</b>\n"
-        f"{format_tp_line('TP1', stats['tp1'], total)}\n"
-        f"{format_tp_line('TP2', stats['tp2'], total)}\n"
-        f"{format_tp_line('TP3', stats['tp3'], total)}"
-    )
+    gainers_txt = "\n".join([f"🟢 <b>#{sym}</b>: {chg:+.1f}%" for sym, chg, _ in top_gainers]) or "—"
+    losers_txt = "\n".join([f"🔴 <b>#{sym}</b>: {chg:+.1f}%" for sym, chg, _ in top_losers]) or "—"
 
     if is_weekly:
+        stats = collect_period_tp_stats(symbols, lookback_bars=LOOKBACK_7D_BARS)
+        total = stats["total"]
+        tp_stats_txt = (
+            f"📊 <b>7d Performance ({TIMEFRAME}, {total} setups):</b>\n"
+            f"{format_tp_line('TP1 Hit', stats['tp1'], total)}\n"
+            f"{format_tp_line('TP2 Hit', stats['tp2'], total)}\n"
+            f"{format_tp_line('TP3 Hit', stats['tp3'], total)}\n"
+            f"{format_tp_line('Stopped (SL)', stats['sl'], total)}"
+        )
         header = "🗓️ <b>WEEKLY MARKET & STATS SUMMARY</b>"
-    elif is_evening:
-        header = "🌆 <b>EVENING MARKET WRAP</b>"
     else:
-        header = "☀️ <b>MORNING MARKET BRIEF</b>"
+        stats = collect_period_tp_stats(symbols, lookback_bars=LOOKBACK_24H_BARS)
+        total = stats["total"]
+        tp_stats_txt = (
+            f"🎯 <b>24h Target Hit Rate ({TIMEFRAME}):</b>\n"
+            f"{format_tp_line('TP1', stats['tp1'], total)}\n"
+            f"{format_tp_line('TP2', stats['tp2'], total)}\n"
+            f"{format_tp_line('TP3', stats['tp3'], total)}"
+        )
+        header = "🌆 <b>EVENING MARKET WRAP</b>" if is_evening else "☀️ <b>MORNING MARKET BRIEF</b>"
 
     text = (
         f"{header}\n\n"
