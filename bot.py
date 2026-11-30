@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 
@@ -19,31 +20,32 @@ from PIL import Image, ImageDraw, ImageFont
 
 TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
 CHANNEL_ID = os.environ["CHANNEL_ID"]
-TG_CHANNEL_URL = os.environ.get("TG_CHANNEL_URL", "https://t.me/CryptoSignalRadar2026").strip()
+TG_CHANNEL_URL = (os.environ.get("TG_CHANNEL_URL") or "https://t.me/CryptoSignalRadar2026").strip()
 
-TIKTOK_DRAFT_CHAT_ID = os.environ.get("TIKTOK_DRAFT_CHAT_ID", "").strip()
-TIKTOK_ACCESS_TOKEN = os.environ.get("TIKTOK_ACCESS_TOKEN", "").strip()
-TIKTOK_PUBLISH_MODE = os.environ.get("TIKTOK_PUBLISH_MODE", "DRAFT").strip().upper()
-TIKTOK_PRIVACY_LEVEL = os.environ.get("TIKTOK_PRIVACY_LEVEL", "SELF_ONLY").strip().upper()
+TIKTOK_DRAFT_CHAT_ID = (os.environ.get("TIKTOK_DRAFT_CHAT_ID") or "").strip()
+TIKTOK_ACCESS_TOKEN = (os.environ.get("TIKTOK_ACCESS_TOKEN") or "").strip()
+TIKTOK_PUBLISH_MODE = (os.environ.get("TIKTOK_PUBLISH_MODE") or "DRAFT").strip().upper()
+TIKTOK_PRIVACY_LEVEL = (os.environ.get("TIKTOK_PRIVACY_LEVEL") or "SELF_ONLY").strip().upper()
 
-BINANCE_REF_LINK = os.environ.get("REFERRAL_LINK", "https://www.binance.com")
-BYBIT_REF_LINK = os.environ.get("BYBIT_REF_LINK", "https://www.bybit.com")
-MEXC_REF_LINK = os.environ.get("MEXC_REF_LINK", "https://www.mexc.com")
-OKX_REF_LINK = os.environ.get("OKX_REF_LINK", "https://www.okx.com")
+BINANCE_REF_LINK = os.environ.get("REFERRAL_LINK") or "https://www.binance.com"
+BYBIT_REF_LINK = os.environ.get("BYBIT_REF_LINK") or "https://www.bybit.com"
+MEXC_REF_LINK = os.environ.get("MEXC_REF_LINK") or "https://www.mexc.com"
+OKX_REF_LINK = os.environ.get("OKX_REF_LINK") or "https://www.okx.com"
 
 # X (Twitter) credentials
-X_API_KEY = os.environ.get("X_API_KEY", "").strip()
-X_API_SECRET = os.environ.get("X_API_SECRET", "").strip()
-X_ACCESS_TOKEN = os.environ.get("X_ACCESS_TOKEN", "").strip()
-X_ACCESS_TOKEN_SECRET = os.environ.get("X_ACCESS_TOKEN_SECRET", "").strip()
+X_API_KEY = (os.environ.get("X_API_KEY") or "").strip()
+X_API_SECRET = (os.environ.get("X_API_SECRET") or "").strip()
+X_ACCESS_TOKEN = (os.environ.get("X_ACCESS_TOKEN") or "").strip()
+X_ACCESS_TOKEN_SECRET = (os.environ.get("X_ACCESS_TOKEN_SECRET") or "").strip()
 ENABLE_X_AUTO_POST = True
 X_VIDEO_MIN_PROFIT_PCT = 3.5  # Attach voiced breakdown video to X for TP3 or >= 3.5% wins
 
-# Voiceover settings: English for X, Russian female voice for TikTok
+# Voiceover settings: English for X, Russian female voice for TikTok with fallback
 TTS_VOICE = "en-US-AndrewNeural"
 TTS_RATE = "-4%"
-TIKTOK_TTS_VOICE = os.environ.get("TIKTOK_TTS_VOICE", "ru-RU-SvetlanaNeural").strip()
-TIKTOK_TTS_RATE = os.environ.get("TIKTOK_TTS_RATE", "-3%").strip()
+TIKTOK_TTS_VOICE = (os.environ.get("TIKTOK_TTS_VOICE") or "ru-RU-SvetlanaNeural").strip()
+TIKTOK_TTS_FALLBACK_VOICE = "ru-RU-DmitryNeural"
+TIKTOK_TTS_RATE = (os.environ.get("TIKTOK_TTS_RATE") or "-2%").strip()
 
 TIMEFRAME = "15m"
 HTF_TIMEFRAME = "1h"
@@ -584,22 +586,40 @@ async def _synthesize_tts_async(text, audio_path, voice, rate):
     await communicate.save(audio_path)
 
 
+def _run_tts_attempt(text, audio_path, voice, rate):
+    if os.path.exists(audio_path):
+        os.remove(audio_path)
+    asyncio.run(_synthesize_tts_async(text, audio_path, voice, rate))
+    return os.path.exists(audio_path) and os.path.getsize(audio_path) > 0
+
+
 def generate_voiceover_audio(
     narration_text,
     audio_path="voiceover.mp3",
     voice=None,
     rate=None,
 ):
-    use_voice = voice or TTS_VOICE
-    use_rate = rate or TTS_RATE
-    try:
-        if os.path.exists(audio_path):
-            os.remove(audio_path)
-        asyncio.run(_synthesize_tts_async(narration_text, audio_path, use_voice, use_rate))
-        return os.path.exists(audio_path) and os.path.getsize(audio_path) > 0
-    except Exception as e:
-        print(f"TTS voiceover fallback (silent audio): {e}")
-        return False
+    primary_voice = (voice or TTS_VOICE or "en-US-AndrewNeural").strip()
+    use_rate = (rate or TTS_RATE or "-3%").strip()
+
+    voices_to_try = [primary_voice]
+    if primary_voice.startswith("ru-RU") and TIKTOK_TTS_FALLBACK_VOICE not in voices_to_try:
+        voices_to_try.append(TIKTOK_TTS_FALLBACK_VOICE)
+
+    last_err = None
+    for v_name in voices_to_try:
+        for attempt in range(2):
+            try:
+                if _run_tts_attempt(narration_text, audio_path, v_name, use_rate):
+                    if v_name != primary_voice:
+                        print(f"TTS succeeded via fallback voice: {v_name}")
+                    return True
+            except Exception as e:
+                last_err = e
+                time.sleep(0.8 * (attempt + 1))
+
+    print(f"TTS voiceover fallback (silent audio): {last_err}")
+    return False
 
 
 def render_animated_slides_to_mp4(
@@ -932,7 +952,7 @@ def sanitize_canvas_text(raw_text):
     return txt.strip()
 
 
-def fit_text_to_box(draw, text, max_width, max_height, start_size=34, min_size=22, bold=False, line_spacing=14):
+def fit_text_to_box(draw, text, max_width, max_height, start_size=36, min_size=24, bold=False, line_spacing=16):
     """Finds the largest font size that fits text cleanly inside a bounding box."""
     for size in range(start_size, min_size - 1, -2):
         font = load_font(size, bold=bold)
@@ -965,45 +985,45 @@ def draw_tiktok_frame(
     accent_soft = (23, 45, 72)
     border_col = (45, 58, 86)
     text_main = (244, 247, 252)
-    text_sub = (176, 188, 210)
+    text_sub = (182, 194, 216)
 
-    # Safe margins for TikTok UI (top status/sound, bottom caption, right action rail)
-    left_x = 64
-    right_x = width - 136
+    # Balanced TikTok safe margins (leave room on right for icons and bottom for caption)
+    left_x = 56
+    right_x = width - 116
     content_w = right_x - left_x
-    top_y = 140
-    bottom_y = height - 360
+    top_y = 135
+    bottom_y = height - 320
 
     draw.rectangle([0, 0, width, height], fill=bg_color)
     draw_progress_bar(draw, width, step_idx, 3, accent)
 
     draw.rounded_rectangle(
         [left_x, top_y, right_x, bottom_y],
-        radius=36,
+        radius=38,
         fill=card_color,
         outline=border_col,
         width=2,
     )
 
-    inner_x = left_x + 36
-    inner_w = content_w - 72
-    cur_y = top_y + 34
+    inner_x = left_x + 40
+    inner_w = content_w - 80
+    cur_y = top_y + 38
 
-    f_badge = load_font(24, bold=True)
+    f_badge = load_font(26, bold=True)
     badge_clean = sanitize_canvas_text(badge_text).upper()
     b_box = draw.textbbox((0, 0), badge_clean, font=f_badge)
-    badge_w = (b_box[2] - b_box[0]) + 32
-    draw.rounded_rectangle([inner_x, cur_y, inner_x + badge_w, cur_y + 44], radius=12, fill=accent_soft)
-    draw.text((inner_x + 16, cur_y + 9), badge_clean, fill=accent, font=f_badge)
-    cur_y += 66
+    badge_w = (b_box[2] - b_box[0]) + 36
+    draw.rounded_rectangle([inner_x, cur_y, inner_x + badge_w, cur_y + 48], radius=14, fill=accent_soft)
+    draw.text((inner_x + 18, cur_y + 11), badge_clean, fill=accent, font=f_badge)
+    cur_y += 74
 
     headline_clean = sanitize_canvas_text(headline)
     f_head, wrapped_head = fit_text_to_box(
-        draw, headline_clean, max_width=inner_w, max_height=180, start_size=42, min_size=28, bold=True, line_spacing=10
+        draw, headline_clean, max_width=inner_w, max_height=200, start_size=46, min_size=30, bold=True, line_spacing=12
     )
-    draw.multiline_text((inner_x, cur_y), wrapped_head, fill=text_main, font=f_head, spacing=10)
-    head_bbox = draw.multiline_textbbox((inner_x, cur_y), wrapped_head, font=f_head, spacing=10)
-    cur_y = head_bbox[3] + 24
+    draw.multiline_text((inner_x, cur_y), wrapped_head, fill=text_main, font=f_head, spacing=12)
+    head_bbox = draw.multiline_textbbox((inner_x, cur_y), wrapped_head, font=f_head, spacing=12)
+    cur_y = head_bbox[3] + 28
 
     body_clean = sanitize_canvas_text(body_text)
     if chart_path and os.path.exists(chart_path):
@@ -1022,19 +1042,19 @@ def draw_tiktok_frame(
             width=2,
         )
         draw._image.paste(c_img, (chart_x, cur_y))
-        cur_y += target_chart_h + 24
+        cur_y += target_chart_h + 26
 
-    avail_body_h = max(140, (bottom_y - 90) - cur_y)
+    avail_body_h = max(180, (bottom_y - 95) - cur_y)
     f_body, wrapped_body = fit_text_to_box(
-        draw, body_clean, max_width=inner_w, max_height=avail_body_h, start_size=30, min_size=22, bold=False, line_spacing=14
+        draw, body_clean, max_width=inner_w, max_height=avail_body_h, start_size=34, min_size=24, bold=False, line_spacing=18
     )
-    draw.multiline_text((inner_x, cur_y), wrapped_body, fill=text_sub, font=f_body, spacing=14)
+    draw.multiline_text((inner_x, cur_y), wrapped_body, fill=text_sub, font=f_body, spacing=18)
 
     footer_clean = sanitize_canvas_text(footer_text)
     f_foot, wrapped_foot = fit_text_to_box(
-        draw, footer_clean, max_width=inner_w, max_height=65, start_size=21, min_size=18, bold=False, line_spacing=6
+        draw, footer_clean, max_width=inner_w, max_height=70, start_size=22, min_size=19, bold=False, line_spacing=6
     )
-    draw.multiline_text((inner_x, bottom_y - 68), wrapped_foot, fill=text_sub, font=f_foot, spacing=6)
+    draw.multiline_text((inner_x, bottom_y - 72), wrapped_foot, fill=text_sub, font=f_foot, spacing=6)
 
 
 def render_tiktok_video_isolated(slides_spec, narration_text, video_path="tiktok_reel.mp4"):
