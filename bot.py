@@ -1341,9 +1341,9 @@ def format_tp_line(label, hits, total):
 
 def send_scheduled_digests(tickers, symbols):
     now_utc = datetime.now(timezone.utc)
-    is_morning = now_utc.hour == 8 and now_utc.minute < 60
-    is_weekly = now_utc.weekday() == 6 and now_utc.hour == 18 and now_utc.minute < 60
-    is_evening = (now_utc.weekday() != 6) and now_utc.hour == 19 and now_utc.minute < 60
+    is_morning = 8 <= now_utc.hour <= 10
+    is_weekly = now_utc.weekday() == 6 and (18 <= now_utc.hour <= 20)
+    is_evening = (now_utc.weekday() != 6) and (19 <= now_utc.hour <= 21)
 
     if not (is_morning or is_evening or is_weekly):
         return False
@@ -1360,6 +1360,7 @@ def send_scheduled_digests(tickers, symbols):
         try:
             with open(DIGEST_STATE_FILE, "r", encoding="utf-8") as f:
                 if f.read().strip() == slot_key:
+                    print(f"Digest already sent for slot {slot_key} (UTC {now_utc.strftime('%H:%M')}).")
                     return False
         except Exception:
             pass
