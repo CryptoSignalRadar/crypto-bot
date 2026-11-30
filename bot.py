@@ -1,9 +1,13 @@
 import asyncio
 import json
 import os
+import re
+import shutil
 import subprocess
+import tempfile
 from datetime import datetime, timezone
 from urllib.parse import urlparse
+
 import ccxt
 import edge_tts
 import mplfinance as mpf
@@ -20,6 +24,7 @@ TG_CHANNEL_URL = os.environ.get("TG_CHANNEL_URL", "https://t.me/CryptoSignalRada
 TIKTOK_DRAFT_CHAT_ID = os.environ.get("TIKTOK_DRAFT_CHAT_ID", "").strip()
 TIKTOK_ACCESS_TOKEN = os.environ.get("TIKTOK_ACCESS_TOKEN", "").strip()
 TIKTOK_PUBLISH_MODE = os.environ.get("TIKTOK_PUBLISH_MODE", "DRAFT").strip().upper()
+TIKTOK_PRIVACY_LEVEL = os.environ.get("TIKTOK_PRIVACY_LEVEL", "SELF_ONLY").strip().upper()
 
 BINANCE_REF_LINK = os.environ.get("REFERRAL_LINK", "https://www.binance.com")
 BYBIT_REF_LINK = os.environ.get("BYBIT_REF_LINK", "https://www.bybit.com")
@@ -34,9 +39,11 @@ X_ACCESS_TOKEN_SECRET = os.environ.get("X_ACCESS_TOKEN_SECRET", "").strip()
 ENABLE_X_AUTO_POST = True
 X_VIDEO_MIN_PROFIT_PCT = 3.5  # Attach voiced breakdown video to X for TP3 or >= 3.5% wins
 
-# Voiceover settings (soft English neural voice)
+# Voiceover settings: English for X, Russian for TikTok (UA/RU audience)
 TTS_VOICE = "en-US-AndrewNeural"
 TTS_RATE = "-4%"
+TIKTOK_TTS_VOICE = os.environ.get("TIKTOK_TTS_VOICE", "ru-RU-DmitryNeural").strip()
+TIKTOK_TTS_RATE = os.environ.get("TIKTOK_TTS_RATE", "-3%").strip()
 
 TIMEFRAME = "15m"
 HTF_TIMEFRAME = "1h"
@@ -86,12 +93,15 @@ EXCLUDED_BASES = {
     "BTW", "SNXX", "WLFI", "BZ",
 }
 
-# TikTok reels settings — moderation-safe educational & informational content only
+# TikTok reels settings — Russian language, moderation & promotion safe
 ENABLE_TIKTOK_REELS = True
 ENABLE_TIKTOK_AUTO_POST = True
 ENABLE_TIKTOK_DAILY_EDU_REEL = True
+ENABLE_TIKTOK_STRUCTURE_REEL = True
 TIKTOK_EDU_REEL_HOUR_UTC = 14
+TIKTOK_STRUCTURE_REEL_HOUR_UTC = 17
 EDU_REEL_STATE_FILE = ".last_edu_reel_date.txt"
+TT_STRUCTURE_STATE_FILE = ".last_tt_structure_date.txt"
 
 EDUCATIONAL_CARDS = [
     (
@@ -129,6 +139,74 @@ EDUCATIONAL_CARDS = [
         "• Patience and strict <b>1–2%</b> risk limits keep drawdowns controlled.",
         "Why quiet market hours are part of risk control. Periods without alerts are a normal result of strict filtering, preserving focus and discipline until cleaner market conditions appear. Educational notes only.",
     ),
+]
+
+TIKTOK_RU_EDU_CARDS = [
+    {
+        "headline": "Почему уровни по ATR лучше фиксированных процентов",
+        "body": (
+            "- У разных монет разная волатильность и скорость движения\n"
+            "- Индикатор ATR (14) оценивает средний диапазон колебаний\n"
+            "- Опорные зоны подстраиваются под текущий ритм рынка"
+        ),
+        "narration": (
+            "Почему уровни по ATR лучше фиксированных процентов. У каждой монеты свой темп движения, "
+            "поэтому индикатор ATR оценивает реальную волатильность и помогает задавать опорные зоны "
+            "под текущий рынок. Это образовательный разбор, не финансовая рекомендация."
+        ),
+    },
+    {
+        "headline": "Зачем смотреть на старший таймфрейм 1H",
+        "body": (
+            "- Движение на 15m часто зависит от структуры на часовом графике\n"
+            "- Контекст 1H помогает отсеивать случайный локальный шум\n"
+            "- Общая картина снижает риск поспешных выводов по графику"
+        ),
+        "narration": (
+            "Зачем проверять старший таймфрейм один час. Импульс на пятнадцатиминутном графике "
+            "воспринимается иначе, когда видна общая структура рынка. Старший таймфрейм помогает "
+            "отделять системное движение от краткосрочного шума. Материал носит учебный характер."
+        ),
+    },
+    {
+        "headline": "Как объём, RSI и ADX помогают отсеивать шум",
+        "body": (
+            "- Одна резкая свеча ещё не означает устойчивое движение\n"
+            "- Объём показывает активность, а RSI (14) — перегрев или слабость\n"
+            "- ADX (14) помогает отличать тренд от боковика"
+        ),
+        "narration": (
+            "Как объём, RSI и ADX помогают отсеивать рыночный шум. Одной длинной свечи недостаточно, "
+            "чтобы оценить силу движения. Сочетание объёмов, индекса RSI и ADX помогает отличать "
+            "направленную динамику от обычного боковика. Только образовательная аналитика."
+        ),
+    },
+    {
+        "headline": "Зачем заранее задавать границы риска",
+        "body": (
+            "- Чёткие границы риска защищают от эмоций при резких скачках\n"
+            "- Заранее понятный сценарий отмены делает оценку спокойнее\n"
+            "- Дисциплина важнее попыток угадать каждое движение"
+        ),
+        "narration": (
+            "Зачем заранее определять границы риска. Когда правила и уровни отмены заданы заранее, "
+            "проще сохранять спокойствие при резких движениях графика. Дисциплина и контроль риска "
+            "всегда важнее догадок. Образовательный обзор, не инвестиционный совет."
+        ),
+    },
+    {
+        "headline": "Почему спокойные периоды на рынке — это норма",
+        "body": (
+            "- Отсутствие ярких сетапов — естественный итог строгих фильтров\n"
+            "- Пропуск мутного рынка экономит внимание и нервы\n"
+            "- Терпение помогает ждать более понятной структуры"
+        ),
+        "narration": (
+            "Почему спокойные периоды на рынке это норма. Когда на графике много шума и нет чёткой "
+            "структуры, строгие фильтры просто пропускают такие моменты. Терпение и отказ от лишних "
+            "действий — часть здоровой аналитики. Только учебный материал."
+        ),
+    },
 ]
 
 exchange = ccxt.okx({"options": {"defaultType": "swap"}})
@@ -501,29 +579,46 @@ def wrap_text_lines(draw, text, font, max_width):
     return "\n".join(lines)
 
 
-async def _synthesize_tts_async(text, audio_path):
-    communicate = edge_tts.Communicate(text=text, voice=TTS_VOICE, rate=TTS_RATE)
+async def _synthesize_tts_async(text, audio_path, voice, rate):
+    communicate = edge_tts.Communicate(text=text, voice=voice, rate=rate)
     await communicate.save(audio_path)
 
 
-def generate_voiceover_audio(narration_text, audio_path="voiceover.mp3"):
+def generate_voiceover_audio(
+    narration_text,
+    audio_path="voiceover.mp3",
+    voice=None,
+    rate=None,
+):
+    use_voice = voice or TTS_VOICE
+    use_rate = rate or TTS_RATE
     try:
         if os.path.exists(audio_path):
             os.remove(audio_path)
-        asyncio.run(_synthesize_tts_async(narration_text, audio_path))
+        asyncio.run(_synthesize_tts_async(narration_text, audio_path, use_voice, use_rate))
         return os.path.exists(audio_path) and os.path.getsize(audio_path) > 0
     except Exception as e:
         print(f"TTS voiceover fallback (silent audio): {e}")
         return False
 
 
-def render_animated_slides_to_mp4(s1, s2, s3, video_path, narration_text=None):
+def render_animated_slides_to_mp4(
+    s1,
+    s2,
+    s3,
+    video_path,
+    narration_text=None,
+    tts_voice=None,
+    tts_rate=None,
+):
     s1.save("reel_slide1.png")
     s2.save("reel_slide2.png")
     s3.save("reel_slide3.png")
 
     audio_path = "reel_voice.mp3"
-    has_voice = bool(narration_text) and generate_voiceover_audio(narration_text, audio_path)
+    has_voice = bool(narration_text) and generate_voiceover_audio(
+        narration_text, audio_path, voice=tts_voice, rate=tts_rate
+    )
 
     filter_complex = (
         "[0:v]scale=2160:3840,"
@@ -587,6 +682,10 @@ def render_animated_slides_to_mp4(s1, s2, s3, video_path, narration_text=None):
         return False
     return os.path.exists(video_path) and os.path.getsize(video_path) > 0
 
+
+# =====================================================================
+# X (TWITTER) GENERATION & PUBLISHING (ENGLISH VOICEOVER, PRESERVED)
+# =====================================================================
 
 def generate_x_deal_video(deal_info, video_path="x_deal_reel.mp4"):
     """Builds a voiced vertical chart-breakdown video for X (Twitter) on strong TP2/TP3 wins."""
@@ -710,7 +809,9 @@ def generate_x_deal_video(deal_info, video_path="x_deal_reel.mp4"):
         f"Always manage risk with a hard stop loss. Not financial advice."
     )
 
-    return render_animated_slides_to_mp4(s1, s2, s3, video_path, narration_text=narration)
+    return render_animated_slides_to_mp4(
+        s1, s2, s3, video_path, narration_text=narration, tts_voice=TTS_VOICE, tts_rate=TTS_RATE
+    )
 
 
 def publish_tp_win_to_x(win_info):
@@ -814,123 +915,340 @@ def publish_digest_to_x(digest_html_text):
         return False
 
 
+# =====================================================================
+# TIKTOK ISOLATED GENERATION & PUBLISHING (RUSSIAN VOICEOVER & TEXTS)
+# =====================================================================
+
+def sanitize_canvas_text(raw_text):
+    """Removes HTML tags and emojis so Pillow never renders tofu boxes on Linux."""
+    txt = strip_html_tags(raw_text)
+    txt = re.sub(
+        r"[\U0001F300-\U0001FAFF\U00002600-\U000027BF\U0001F1E6-\U0001F1FF\u200d\ufe0f]",
+        "",
+        txt,
+    )
+    txt = re.sub(r"[ \t]+", " ", txt)
+    txt = re.sub(r"\n{3,}", "\n\n", txt)
+    return txt.strip()
+
+
+def fit_text_to_box(draw, text, max_width, max_height, start_size=34, min_size=22, bold=False, line_spacing=14):
+    """Finds the largest font size that fits text cleanly inside a bounding box."""
+    for size in range(start_size, min_size - 1, -2):
+        font = load_font(size, bold=bold)
+        wrapped = wrap_text_lines(draw, text, font, max_width)
+        bbox = draw.multiline_textbbox((0, 0), wrapped, font=font, spacing=line_spacing)
+        w = bbox[2] - bbox[0]
+        h = bbox[3] - bbox[1]
+        if w <= max_width and h <= max_height:
+            return font, wrapped
+    font = load_font(min_size, bold=bold)
+    wrapped = wrap_text_lines(draw, text, font, max_width)
+    return font, wrapped
+
+
+def draw_tiktok_frame(
+    draw,
+    width,
+    height,
+    step_idx,
+    badge_text,
+    headline,
+    body_text,
+    footer_text,
+    chart_path=None,
+):
+    """Renders a TikTok-safe 1080x1920 frame respecting top/bottom/right UI safe zones."""
+    bg_color = (11, 15, 25)
+    card_color = (20, 27, 42)
+    accent = (56, 189, 248)
+    accent_soft = (23, 45, 72)
+    border_col = (45, 58, 86)
+    text_main = (244, 247, 252)
+    text_sub = (176, 188, 210)
+
+    # Safe margins for TikTok UI (top status/sound, bottom caption, right action rail)
+    left_x = 64
+    right_x = width - 136
+    content_w = right_x - left_x
+    top_y = 140
+    bottom_y = height - 360
+
+    draw.rectangle([0, 0, width, height], fill=bg_color)
+    draw_progress_bar(draw, width, step_idx, 3, accent)
+
+    draw.rounded_rectangle(
+        [left_x, top_y, right_x, bottom_y],
+        radius=36,
+        fill=card_color,
+        outline=border_col,
+        width=2,
+    )
+
+    inner_x = left_x + 36
+    inner_w = content_w - 72
+    cur_y = top_y + 34
+
+    f_badge = load_font(24, bold=True)
+    badge_clean = sanitize_canvas_text(badge_text).upper()
+    b_box = draw.textbbox((0, 0), badge_clean, font=f_badge)
+    badge_w = (b_box[2] - b_box[0]) + 32
+    draw.rounded_rectangle([inner_x, cur_y, inner_x + badge_w, cur_y + 44], radius=12, fill=accent_soft)
+    draw.text((inner_x + 16, cur_y + 9), badge_clean, fill=accent, font=f_badge)
+    cur_y += 66
+
+    headline_clean = sanitize_canvas_text(headline)
+    f_head, wrapped_head = fit_text_to_box(
+        draw, headline_clean, max_width=inner_w, max_height=180, start_size=42, min_size=28, bold=True, line_spacing=10
+    )
+    draw.multiline_text((inner_x, cur_y), wrapped_head, fill=text_main, font=f_head, spacing=10)
+    head_bbox = draw.multiline_textbbox((inner_x, cur_y), wrapped_head, font=f_head, spacing=10)
+    cur_y = head_bbox[3] + 24
+
+    body_clean = sanitize_canvas_text(body_text)
+    if chart_path and os.path.exists(chart_path):
+        c_img = Image.open(chart_path).convert("RGB")
+        target_chart_h = 460
+        c_w = int(c_img.width * (target_chart_h / max(1, c_img.height)))
+        if c_w > inner_w:
+            c_w = inner_w
+            target_chart_h = int(c_img.height * (c_w / max(1, c_img.width)))
+        c_img = c_img.resize((c_w, target_chart_h))
+        chart_x = inner_x + (inner_w - c_w) // 2
+        draw.rounded_rectangle(
+            [chart_x - 4, cur_y - 4, chart_x + c_w + 4, cur_y + target_chart_h + 4],
+            radius=16,
+            outline=border_col,
+            width=2,
+        )
+        draw._image.paste(c_img, (chart_x, cur_y))
+        cur_y += target_chart_h + 24
+
+    avail_body_h = max(140, (bottom_y - 90) - cur_y)
+    f_body, wrapped_body = fit_text_to_box(
+        draw, body_clean, max_width=inner_w, max_height=avail_body_h, start_size=30, min_size=22, bold=False, line_spacing=14
+    )
+    draw.multiline_text((inner_x, cur_y), wrapped_body, fill=text_sub, font=f_body, spacing=14)
+
+    footer_clean = sanitize_canvas_text(footer_text)
+    f_foot, wrapped_foot = fit_text_to_box(
+        draw, footer_clean, max_width=inner_w, max_height=65, start_size=21, min_size=18, bold=False, line_spacing=6
+    )
+    draw.multiline_text((inner_x, bottom_y - 68), wrapped_foot, fill=text_sub, font=f_foot, spacing=6)
+
+
+def render_tiktok_video_isolated(slides_spec, narration_text, video_path="tiktok_reel.mp4"):
+    """Generates TikTok MP4 with Russian voiceover in a temp dir without touching X media."""
+    W, H = 1080, 1920
+    tmp_dir = tempfile.mkdtemp(prefix="tt_reel_")
+    try:
+        slide_files = []
+        for idx, spec in enumerate(slides_spec[:3]):
+            img = Image.new("RGB", (W, H), (11, 15, 25))
+            drw = ImageDraw.Draw(img)
+            draw_tiktok_frame(
+                drw,
+                W,
+                H,
+                step_idx=idx,
+                badge_text=spec["badge"],
+                headline=spec["headline"],
+                body_text=spec["body"],
+                footer_text=spec["footer"],
+                chart_path=spec.get("chart_path"),
+            )
+            p = os.path.join(tmp_dir, f"slide_{idx + 1}.png")
+            img.save(p)
+            slide_files.append(p)
+
+        while len(slide_files) < 3:
+            slide_files.append(slide_files[-1])
+
+        audio_path = os.path.join(tmp_dir, "tt_voice_ru.mp3")
+        tts_clean = sanitize_canvas_text(narration_text)
+        has_voice = bool(tts_clean) and generate_voiceover_audio(
+            tts_clean, audio_path, voice=TIKTOK_TTS_VOICE, rate=TIKTOK_TTS_RATE
+        )
+
+        filter_complex = (
+            "[0:v]scale=2160:3840,"
+            "zoompan=z='min(zoom+0.0005,1.05)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=102:s=1080x1920:fps=30,"
+            "setsar=1[v0];"
+            "[1:v]scale=2160:3840,"
+            "zoompan=z='min(zoom+0.0003,1.055)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=192:s=1080x1920:fps=30,"
+            "setsar=1[v1];"
+            "[2:v]scale=2160:3840,"
+            "zoompan=z='min(zoom+0.0005,1.05)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=90:s=1080x1920:fps=30,"
+            "setsar=1[v2];"
+            "[v0][v1]xfade=transition=fade:duration=0.4:offset=3.0[v01];"
+            "[v01][v2]xfade=transition=fade:duration=0.4:offset=9.0,format=yuv420p[v]"
+        )
+
+        if has_voice:
+            cmd = [
+                "ffmpeg", "-y",
+                "-i", slide_files[0],
+                "-i", slide_files[1],
+                "-i", slide_files[2],
+                "-i", audio_path,
+                "-filter_complex", filter_complex + ";[3:a]apad=whole_dur=12.0[a]",
+                "-map", "[v]", "-map", "[a]",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "128k", "-t", "12.0",
+                video_path,
+            ]
+        else:
+            cmd = [
+                "ffmpeg", "-y",
+                "-i", slide_files[0],
+                "-i", slide_files[1],
+                "-i", slide_files[2],
+                "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
+                "-filter_complex", filter_complex,
+                "-map", "[v]", "-map", "3:a",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "96k", "-t", "12.0",
+                video_path,
+            ]
+
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode != 0:
+            print(f"TikTok ffmpeg error: {res.stderr}")
+            return False
+        return os.path.exists(video_path) and os.path.getsize(video_path) > 0
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
 def generate_educational_reel(
-    card_title,
-    card_body,
-    narration_text,
+    card_item,
     video_path="tiktok_reel.mp4",
     caption_path="tiktok_caption.txt",
 ):
-    """Builds a calm, moderation-safe educational & informational video for TikTok."""
-    clean_title = strip_html_tags(card_title).strip()
-    clean_body = strip_html_tags(card_body).strip()
+    """Format A (RU): Calm educational framework for TikTok moderation & ad safety."""
+    headline_clean = sanitize_canvas_text(card_item["headline"])
+    body_clean = sanitize_canvas_text(card_item["body"])
+    narration_clean = sanitize_canvas_text(card_item["narration"])
+    disclaimer = "Учебный обзор рынка. Не является финансовой рекомендацией."
 
-    W, H = 1080, 1920
-    bg_color = (12, 16, 26)
-    card_color = (22, 29, 44)
-    badge_bg = (22, 42, 68)
-    accent = (56, 189, 248)
-    border_soft = (46, 58, 84)
-    text_main = (245, 247, 252)
-    text_muted = (165, 176, 198)
+    slides = [
+        {
+            "badge": "Обучение и логика",
+            "headline": headline_clean,
+            "body": "Разбираем механику графиков, волатильности и индикаторов без лишнего шума и обещаний.",
+            "footer": disclaimer,
+        },
+        {
+            "badge": "Ключевые тезисы",
+            "headline": "На что обращать внимание",
+            "body": body_clean,
+            "footer": disclaimer,
+        },
+        {
+            "badge": "Контроль риска",
+            "headline": "Процесс важнее догадок",
+            "body": (
+                "- Сверять младший таймфрейм со старшим контекстом\n"
+                "- Заранее определять границы отмены сценария\n"
+                "- Соблюдать умеренный размер риска\n"
+                "- Не торопиться в боковике и рыночном шуме"
+            ),
+            "footer": disclaimer,
+        },
+    ]
 
-    f_tag = load_font(28, bold=True)
-    f_title = load_font(42, bold=True)
-    f_body = load_font(32, bold=False)
-    f_small = load_font(25, bold=False)
-
-    s1 = Image.new("RGB", (W, H), bg_color)
-    d1 = ImageDraw.Draw(s1)
-    draw_progress_bar(d1, W, 0, 3, accent)
-    d1.rounded_rectangle([60, 180, W - 60, H - 220], radius=40, fill=card_color, outline=border_soft, width=2)
-    d1.rounded_rectangle([110, 240, 620, 300], radius=16, fill=badge_bg)
-    d1.text((132, 255), "MARKET EDUCATION • GUIDE", fill=accent, font=f_tag)
-    wrapped_s1_title = wrap_text_lines(d1, clean_title, f_title, W - 220)
-    d1.text((110, 360), wrapped_s1_title, fill=text_main, font=f_title, spacing=18)
-    d1.text(
-        (110, 650),
-        "Calm breakdown of chart structure\nand risk discipline without hype.",
-        fill=text_muted,
-        font=f_body,
-        spacing=18,
-    )
-    d1.text((110, H - 305), "Educational content only • Not financial advice", fill=text_muted, font=f_small)
-
-    s2 = Image.new("RGB", (W, H), bg_color)
-    d2 = ImageDraw.Draw(s2)
-    draw_progress_bar(d2, W, 1, 3, accent)
-    d2.rounded_rectangle([60, 170, W - 60, H - 210], radius=40, fill=card_color, outline=border_soft, width=2)
-    d2.rounded_rectangle([110, 230, 560, 290], radius=16, fill=badge_bg)
-    d2.text((132, 244), "KEY CONCEPTS", fill=accent, font=f_tag)
-    wrapped_s2_body = wrap_text_lines(d2, clean_body, f_body, W - 220)
-    d2.text((110, 345), wrapped_s2_body, fill=text_main, font=f_body, spacing=20)
-
-    s3 = Image.new("RGB", (W, H), bg_color)
-    d3 = ImageDraw.Draw(s3)
-    draw_progress_bar(d3, W, 2, 3, accent)
-    d3.rounded_rectangle([60, 210, W - 60, H - 230], radius=40, fill=card_color, outline=border_soft, width=2)
-    d3.rounded_rectangle([110, 270, 565, 330], radius=16, fill=badge_bg)
-    d3.text((132, 284), "RISK DISCIPLINE", fill=accent, font=f_tag)
-    d3.text((110, 365), "Process matters more\nthan predictions", fill=text_main, font=f_title, spacing=14)
-    d3.text(
-        (110, 520),
-        "• Study higher-timeframe context first\n"
-        "• Define risk limits before acting\n"
-        "• Keep exposure modest (1–2% max)\n"
-        "• Focus on long-term consistency",
-        fill=text_main,
-        font=f_body,
-        spacing=22,
-    )
-    d3.text(
-        (110, H - 345),
-        "Informational & educational material.\nNot financial or investment advice.",
-        fill=text_muted,
-        font=f_small,
-        spacing=10,
-    )
-
-    if not render_animated_slides_to_mp4(s1, s2, s3, video_path, narration_text=narration_text):
+    if not render_tiktok_video_isolated(slides, narration_clean, video_path=video_path):
         return False
 
-    short_topic = clean_title[:75].rstrip(".")
+    short_topic = headline_clean[:65].rstrip(".")
     caption_text = (
-        f"{short_topic}. Educational market notes only. "
-        f"#marketanalysis #chartreading #riskmanagement #tradingeducation"
+        f"{short_topic}. Учебный разбор. "
+        f"#анализграфика #теханализ #рискменеджмент #криптообучение"
     )[:150]
     with open(caption_path, "w", encoding="utf-8") as f:
         f.write(caption_text)
-
     return True
 
 
-def maybe_generate_daily_edu_reel():
-    if not (ENABLE_TIKTOK_REELS and ENABLE_TIKTOK_DAILY_EDU_REEL and EDUCATIONAL_CARDS):
-        return False
+def generate_market_structure_reel(
+    symbol,
+    df,
+    entry,
+    tp1,
+    tp2,
+    tp3,
+    sl,
+    rsi_val,
+    adx_val,
+    vol_ratio,
+    video_path="tiktok_reel.mp4",
+    caption_path="tiktok_caption.txt",
+):
+    """Format B (RU): Real crypto chart breakdown framed as educational structure study."""
+    clean_symbol = symbol.split("/")[0].upper()
+    if clean_symbol not in MAJOR_CRYPTO_BASES:
+        clean_symbol = "BTC"
 
-    now_utc = datetime.now(timezone.utc)
-    if now_utc.hour != TIKTOK_EDU_REEL_HOUR_UTC or now_utc.minute >= 60:
-        return False
+    tmp_chart = "tt_structure_chart.png"
+    try:
+        generate_chart(df, f"{clean_symbol}/USDT:USDT", entry, tp1, tp2, tp3, sl, filename=tmp_chart)
+        adx_txt = f"{float(adx_val):.1f}" if pd.notna(adx_val) else "н/д"
+        disclaimer = "Учебный разбор структуры графика. Не финансовый совет."
 
-    today_str = now_utc.strftime("%Y-%m-%d")
-    if os.path.exists(EDU_REEL_STATE_FILE):
-        try:
-            with open(EDU_REEL_STATE_FILE, "r", encoding="utf-8") as f:
-                if f.read().strip() == today_str:
-                    return False
-        except Exception:
-            pass
+        slides = [
+            {
+                "badge": f"Разбор графика • {TIMEFRAME}",
+                "headline": f"{clean_symbol}: структура и волатильность",
+                "body": (
+                    "Смотрим, как объёмы, осцилляторы и волатильность помогают "
+                    "оценивать структуру движения и опорные зоны на графике."
+                ),
+                "footer": disclaimer,
+            },
+            {
+                "badge": "Показатели графика",
+                "headline": f"{clean_symbol}: метрики и диапазон",
+                "body": (
+                    f"- Объём к средней: x{vol_ratio:.1f}\n"
+                    f"- RSI (14): {rsi_val:.1f}\n"
+                    f"- ADX (14): {adx_txt}\n"
+                    f"- Опорный уровень: {fmt_price(entry)}"
+                ),
+                "footer": disclaimer,
+                "chart_path": tmp_chart,
+            },
+            {
+                "badge": "Дисциплина и риск",
+                "headline": "Зачем нужна структура и лимиты",
+                "body": (
+                    "- Контекст помогает отсеивать слабые движения\n"
+                    "- Чёткие границы риска удерживают от эмоций\n"
+                    "- Стабильность строится на правилах, а не на удаче"
+                ),
+                "footer": disclaimer,
+            },
+        ]
 
-    day_idx = now_utc.timetuple().tm_yday % len(EDUCATIONAL_CARDS)
-    title, body_txt, narration_txt = EDUCATIONAL_CARDS[day_idx]
-    if generate_educational_reel(title, body_txt, narration_txt):
-        try:
-            with open(EDU_REEL_STATE_FILE, "w", encoding="utf-8") as f:
-                f.write(today_str)
-        except Exception as e:
-            print(f"Failed to write daily edu reel marker: {e}")
+        narration = (
+            f"Учебный разбор графика {clean_symbol} на таймфрейме {TIMEFRAME}. "
+            f"Объём составил {vol_ratio:.1f} к среднему значению, RSI на уровне {rsi_val:.1f}, "
+            f"а ADX равен {adx_txt}. Оценка структуры и границ риска помогает принимать "
+            f"более взвешенные решения. Только образовательный обзор, не рекомендация."
+        )
+
+        if not render_tiktok_video_isolated(slides, narration, video_path=video_path):
+            return False
+
+        caption_text = (
+            f"{clean_symbol} ({TIMEFRAME}): разбор структуры и индикаторов. Учебные заметки. "
+            f"#криптовалюты #теханализ #разборграфика #обучение"
+        )[:150]
+        with open(caption_path, "w", encoding="utf-8") as f:
+            f.write(caption_text)
         return True
-    return False
+    finally:
+        if os.path.exists(tmp_chart):
+            os.remove(tmp_chart)
 
 
 def publish_to_tiktok(video_path="tiktok_reel.mp4", caption_path="tiktok_caption.txt"):
@@ -954,7 +1272,7 @@ def publish_to_tiktok(video_path="tiktok_reel.mp4", caption_path="tiktok_caption
         payload = {
             "post_info": {
                 "title": title_text,
-                "privacy_level": "SELF_ONLY",
+                "privacy_level": TIKTOK_PRIVACY_LEVEL,
                 "disable_duet": False,
                 "disable_comment": False,
                 "disable_stitch": False,
@@ -1021,9 +1339,9 @@ def dispatch_tiktok_draft(video_path="tiktok_reel.mp4", caption_path="tiktok_cap
         tt_caption = f.read()
 
     msg_text = (
-        f"🎬 <b>TIKTOK EDUCATIONAL REEL READY</b>\n\n"
-        f"<b>Format:</b> Calm educational & informational note (voiced)\n\n"
-        f"<b>Caption:</b>\n<code>{tt_caption}</code>"
+        f"🎬 <b>ЧЕРНОВИК ДЛЯ TIKTOK ГОТОВ (RU)</b>\n\n"
+        f"<b>Формат:</b> Образовательный / разбор структуры (озвучка RU)\n\n"
+        f"<b>Описание:</b>\n<code>{tt_caption}</code>"
     )
 
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendVideo"
@@ -1044,6 +1362,91 @@ def dispatch_tiktok_draft(video_path="tiktok_reel.mp4", caption_path="tiktok_cap
     print("TikTok draft dispatched.")
     return True
 
+
+def _cleanup_tiktok_artifacts(video_path="tiktok_reel.mp4", caption_path="tiktok_caption.txt"):
+    for p in (video_path, caption_path, "tt_structure_chart.png"):
+        if os.path.exists(p):
+            try:
+                os.remove(p)
+            except Exception:
+                pass
+
+
+def maybe_generate_tiktok_reels(symbols):
+    """Generates up to 1 educational reel and 1 market-structure reel per day in Russian."""
+    if not ENABLE_TIKTOK_REELS:
+        return 0
+
+    now_utc = datetime.now(timezone.utc)
+    today_str = now_utc.strftime("%Y-%m-%d")
+    created = 0
+
+    # 1. Daily educational reel (RU)
+    if ENABLE_TIKTOK_DAILY_EDU_REEL and TIKTOK_RU_EDU_CARDS and now_utc.hour == TIKTOK_EDU_REEL_HOUR_UTC:
+        already_edu = (
+            os.path.exists(EDU_REEL_STATE_FILE)
+            and open(EDU_REEL_STATE_FILE, encoding="utf-8").read().strip() == today_str
+        )
+        if not already_edu:
+            day_idx = now_utc.timetuple().tm_yday % len(TIKTOK_RU_EDU_CARDS)
+            card_item = TIKTOK_RU_EDU_CARDS[day_idx]
+            try:
+                if generate_educational_reel(card_item):
+                    with open(EDU_REEL_STATE_FILE, "w", encoding="utf-8") as f:
+                        f.write(today_str)
+                    created += 1
+                    if not publish_to_tiktok():
+                        dispatch_tiktok_draft()
+            finally:
+                _cleanup_tiktok_artifacts()
+
+    # 2. Daily market-structure reel on a liquid crypto pair (RU)
+    if ENABLE_TIKTOK_STRUCTURE_REEL and symbols and now_utc.hour == TIKTOK_STRUCTURE_REEL_HOUR_UTC:
+        already_struct = (
+            os.path.exists(TT_STRUCTURE_STATE_FILE)
+            and open(TT_STRUCTURE_STATE_FILE, encoding="utf-8").read().strip() == today_str
+        )
+        if not already_struct:
+            pick_sym = "BTC/USDT:USDT" if "BTC/USDT:USDT" in symbols else symbols[0]
+            try:
+                ohlcv = exchange.fetch_ohlcv(pick_sym, timeframe=TIMEFRAME, limit=80)
+                if len(ohlcv) >= 35:
+                    df = enrich_indicators(
+                        pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"])
+                    )
+                    last = df.iloc[-2]
+                    entry = float(last["close"])
+                    atr = float(last["atr"]) if pd.notna(last["atr"]) and float(last["atr"]) > 0 else entry * 0.01
+                    direction = "LONG" if float(last["close"]) >= float(last["open"]) else "SHORT"
+                    sl, tp1, tp2, tp3 = calc_levels(entry, atr, direction)
+                    vol_ma = (
+                        float(last["vol_ma20"])
+                        if pd.notna(last["vol_ma20"]) and float(last["vol_ma20"]) > 0
+                        else float(last["volume"])
+                    )
+                    vol_ratio = float(last["volume"]) / max(vol_ma, 1e-9)
+                    rsi_val = float(last["rsi"]) if pd.notna(last["rsi"]) else 50.0
+                    adx_val = last.get("adx", pd.NA)
+
+                    if generate_market_structure_reel(
+                        pick_sym, df, entry, tp1, tp2, tp3, sl, rsi_val, adx_val, vol_ratio
+                    ):
+                        with open(TT_STRUCTURE_STATE_FILE, "w", encoding="utf-8") as f:
+                            f.write(today_str)
+                        created += 1
+                        if not publish_to_tiktok():
+                            dispatch_tiktok_draft()
+            except Exception as e:
+                print(f"TikTok structure reel error: {e}")
+            finally:
+                _cleanup_tiktok_artifacts()
+
+    return created
+
+
+# =====================================================================
+# TELEGRAM SIGNALS, REPORTS, RADAR & DIGESTS
+# =====================================================================
 
 def send_telegram_signal(
     symbol,
@@ -1746,11 +2149,7 @@ def analyze_market():
             if publish_tp_win_to_x(best_win):
                 x_posts_sent += 1
 
-        reels_created = 0
-        if maybe_generate_daily_edu_reel():
-            reels_created += 1
-            if not publish_to_tiktok():
-                dispatch_tiktok_draft()
+        reels_created = maybe_generate_tiktok_reels(symbols)
 
         radar_sent = 1 if send_market_radar(radar_hits) else 0
         quiet_sent = 0
