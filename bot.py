@@ -39,10 +39,10 @@ X_ACCESS_TOKEN_SECRET = os.environ.get("X_ACCESS_TOKEN_SECRET", "").strip()
 ENABLE_X_AUTO_POST = True
 X_VIDEO_MIN_PROFIT_PCT = 3.5  # Attach voiced breakdown video to X for TP3 or >= 3.5% wins
 
-# Voiceover settings: English for X, Russian for TikTok (UA/RU audience)
+# Voiceover settings: English for X, Russian female voice for TikTok
 TTS_VOICE = "en-US-AndrewNeural"
 TTS_RATE = "-4%"
-TIKTOK_TTS_VOICE = os.environ.get("TIKTOK_TTS_VOICE", "ru-RU-DmitryNeural").strip()
+TIKTOK_TTS_VOICE = os.environ.get("TIKTOK_TTS_VOICE", "ru-RU-SvetlanaNeural").strip()
 TIKTOK_TTS_RATE = os.environ.get("TIKTOK_TTS_RATE", "-3%").strip()
 
 TIMEFRAME = "15m"
@@ -93,13 +93,13 @@ EXCLUDED_BASES = {
     "BTW", "SNXX", "WLFI", "BZ",
 }
 
-# TikTok reels settings — Russian language, moderation & promotion safe
+# TikTok reels settings — wide UTC windows (>=) so delayed cron runs never miss a slot
 ENABLE_TIKTOK_REELS = True
 ENABLE_TIKTOK_AUTO_POST = True
 ENABLE_TIKTOK_DAILY_EDU_REEL = True
 ENABLE_TIKTOK_STRUCTURE_REEL = True
-TIKTOK_EDU_REEL_HOUR_UTC = 14
-TIKTOK_STRUCTURE_REEL_HOUR_UTC = 17
+TIKTOK_EDU_START_HOUR_UTC = 11        # Fires on first run from 11:00 UTC onwards
+TIKTOK_STRUCTURE_START_HOUR_UTC = 16  # Fires on first run from 16:00 UTC onwards
 EDU_REEL_STATE_FILE = ".last_edu_reel_date.txt"
 TT_STRUCTURE_STATE_FILE = ".last_tt_structure_date.txt"
 
@@ -916,7 +916,7 @@ def publish_digest_to_x(digest_html_text):
 
 
 # =====================================================================
-# TIKTOK ISOLATED GENERATION & PUBLISHING (RUSSIAN VOICEOVER & TEXTS)
+# TIKTOK ISOLATED GENERATION & PUBLISHING (RUSSIAN FEMALE VOICE & TEXTS)
 # =====================================================================
 
 def sanitize_canvas_text(raw_text):
@@ -1038,7 +1038,7 @@ def draw_tiktok_frame(
 
 
 def render_tiktok_video_isolated(slides_spec, narration_text, video_path="tiktok_reel.mp4"):
-    """Generates TikTok MP4 with Russian voiceover in a temp dir without touching X media."""
+    """Generates TikTok MP4 with Russian female voiceover in a temp dir without touching X media."""
     W, H = 1080, 1920
     tmp_dir = tempfile.mkdtemp(prefix="tt_reel_")
     try:
@@ -1340,7 +1340,7 @@ def dispatch_tiktok_draft(video_path="tiktok_reel.mp4", caption_path="tiktok_cap
 
     msg_text = (
         f"🎬 <b>ЧЕРНОВИК ДЛЯ TIKTOK ГОТОВ (RU)</b>\n\n"
-        f"<b>Формат:</b> Образовательный / разбор структуры (озвучка RU)\n\n"
+        f"<b>Формат:</b> Образовательный / разбор структуры (женская озвучка RU)\n\n"
         f"<b>Описание:</b>\n<code>{tt_caption}</code>"
     )
 
@@ -1373,75 +1373,90 @@ def _cleanup_tiktok_artifacts(video_path="tiktok_reel.mp4", caption_path="tiktok
 
 
 def maybe_generate_tiktok_reels(symbols):
-    """Generates up to 1 educational reel and 1 market-structure reel per day in Russian."""
+    """
+    Generates up to 2 TikTok reels per day in Russian using wide UTC windows (>=)
+    so delayed GitHub Actions cron runs never slip past a scheduled slot.
+    Produces at most 1 video per 15-min run to space out publications naturally.
+    """
     if not ENABLE_TIKTOK_REELS:
         return 0
 
     now_utc = datetime.now(timezone.utc)
     today_str = now_utc.strftime("%Y-%m-%d")
-    created = 0
 
-    # 1. Daily educational reel (RU)
-    if ENABLE_TIKTOK_DAILY_EDU_REEL and TIKTOK_RU_EDU_CARDS and now_utc.hour == TIKTOK_EDU_REEL_HOUR_UTC:
-        already_edu = (
-            os.path.exists(EDU_REEL_STATE_FILE)
-            and open(EDU_REEL_STATE_FILE, encoding="utf-8").read().strip() == today_str
-        )
-        if not already_edu:
-            day_idx = now_utc.timetuple().tm_yday % len(TIKTOK_RU_EDU_CARDS)
-            card_item = TIKTOK_RU_EDU_CARDS[day_idx]
-            try:
-                if generate_educational_reel(card_item):
-                    with open(EDU_REEL_STATE_FILE, "w", encoding="utf-8") as f:
+    already_edu = (
+        os.path.exists(EDU_REEL_STATE_FILE)
+        and open(EDU_REEL_STATE_FILE, encoding="utf-8").read().strip() == today_str
+    )
+    already_struct = (
+        os.path.exists(TT_STRUCTURE_STATE_FILE)
+        and open(TT_STRUCTURE_STATE_FILE, encoding="utf-8").read().strip() == today_str
+    )
+
+    # 1. Daily educational reel (RU) — opens at TIKTOK_EDU_START_HOUR_UTC (11:00 UTC)
+    if (
+        ENABLE_TIKTOK_DAILY_EDU_REEL
+        and TIKTOK_RU_EDU_CARDS
+        and not already_edu
+        and now_utc.hour >= TIKTOK_EDU_START_HOUR_UTC
+    ):
+        day_idx = now_utc.timetuple().tm_yday % len(TIKTOK_RU_EDU_CARDS)
+        card_item = TIKTOK_RU_EDU_CARDS[day_idx]
+        try:
+            if generate_educational_reel(card_item):
+                with open(EDU_REEL_STATE_FILE, "w", encoding="utf-8") as f:
+                    f.write(today_str)
+                if not publish_to_tiktok():
+                    dispatch_tiktok_draft()
+                return 1
+        finally:
+            _cleanup_tiktok_artifacts()
+
+    # 2. Daily market-structure reel (RU) — opens at TIKTOK_STRUCTURE_START_HOUR_UTC (16:00 UTC)
+    if (
+        ENABLE_TIKTOK_STRUCTURE_REEL
+        and symbols
+        and not already_struct
+        and now_utc.hour >= TIKTOK_STRUCTURE_START_HOUR_UTC
+    ):
+        # Rotate liquid symbols across days (BTC, ETH, SOL, etc.)
+        major_list = [s for s in symbols if s.split("/")[0] in ("BTC", "ETH", "SOL", "BNB", "XRP", "AVAX", "LINK", "SUI")]
+        pool = major_list if major_list else symbols
+        pick_sym = pool[now_utc.timetuple().tm_yday % len(pool)]
+        try:
+            ohlcv = exchange.fetch_ohlcv(pick_sym, timeframe=TIMEFRAME, limit=80)
+            if len(ohlcv) >= 35:
+                df = enrich_indicators(
+                    pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"])
+                )
+                last = df.iloc[-2]
+                entry = float(last["close"])
+                atr = float(last["atr"]) if pd.notna(last["atr"]) and float(last["atr"]) > 0 else entry * 0.01
+                direction = "LONG" if float(last["close"]) >= float(last["open"]) else "SHORT"
+                sl, tp1, tp2, tp3 = calc_levels(entry, atr, direction)
+                vol_ma = (
+                    float(last["vol_ma20"])
+                    if pd.notna(last["vol_ma20"]) and float(last["vol_ma20"]) > 0
+                    else float(last["volume"])
+                )
+                vol_ratio = float(last["volume"]) / max(vol_ma, 1e-9)
+                rsi_val = float(last["rsi"]) if pd.notna(last["rsi"]) else 50.0
+                adx_val = last.get("adx", pd.NA)
+
+                if generate_market_structure_reel(
+                    pick_sym, df, entry, tp1, tp2, tp3, sl, rsi_val, adx_val, vol_ratio
+                ):
+                    with open(TT_STRUCTURE_STATE_FILE, "w", encoding="utf-8") as f:
                         f.write(today_str)
-                    created += 1
                     if not publish_to_tiktok():
                         dispatch_tiktok_draft()
-            finally:
-                _cleanup_tiktok_artifacts()
+                    return 1
+        except Exception as e:
+            print(f"TikTok structure reel error: {e}")
+        finally:
+            _cleanup_tiktok_artifacts()
 
-    # 2. Daily market-structure reel on a liquid crypto pair (RU)
-    if ENABLE_TIKTOK_STRUCTURE_REEL and symbols and now_utc.hour == TIKTOK_STRUCTURE_REEL_HOUR_UTC:
-        already_struct = (
-            os.path.exists(TT_STRUCTURE_STATE_FILE)
-            and open(TT_STRUCTURE_STATE_FILE, encoding="utf-8").read().strip() == today_str
-        )
-        if not already_struct:
-            pick_sym = "BTC/USDT:USDT" if "BTC/USDT:USDT" in symbols else symbols[0]
-            try:
-                ohlcv = exchange.fetch_ohlcv(pick_sym, timeframe=TIMEFRAME, limit=80)
-                if len(ohlcv) >= 35:
-                    df = enrich_indicators(
-                        pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"])
-                    )
-                    last = df.iloc[-2]
-                    entry = float(last["close"])
-                    atr = float(last["atr"]) if pd.notna(last["atr"]) and float(last["atr"]) > 0 else entry * 0.01
-                    direction = "LONG" if float(last["close"]) >= float(last["open"]) else "SHORT"
-                    sl, tp1, tp2, tp3 = calc_levels(entry, atr, direction)
-                    vol_ma = (
-                        float(last["vol_ma20"])
-                        if pd.notna(last["vol_ma20"]) and float(last["vol_ma20"]) > 0
-                        else float(last["volume"])
-                    )
-                    vol_ratio = float(last["volume"]) / max(vol_ma, 1e-9)
-                    rsi_val = float(last["rsi"]) if pd.notna(last["rsi"]) else 50.0
-                    adx_val = last.get("adx", pd.NA)
-
-                    if generate_market_structure_reel(
-                        pick_sym, df, entry, tp1, tp2, tp3, sl, rsi_val, adx_val, vol_ratio
-                    ):
-                        with open(TT_STRUCTURE_STATE_FILE, "w", encoding="utf-8") as f:
-                            f.write(today_str)
-                        created += 1
-                        if not publish_to_tiktok():
-                            dispatch_tiktok_draft()
-            except Exception as e:
-                print(f"TikTok structure reel error: {e}")
-            finally:
-                _cleanup_tiktok_artifacts()
-
-    return created
+    return 0
 
 
 # =====================================================================
@@ -2033,6 +2048,7 @@ def run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols):
     else:
         print("[WARN] ffmpeg not found")
 
+    print(f"[OK] TikTok voice: {TIKTOK_TTS_VOICE} | Windows: edu >= {TIKTOK_EDU_START_HOUR_UTC}:00 UTC, structure >= {TIKTOK_STRUCTURE_START_HOUR_UTC}:00 UTC")
     print(f"[OK] Major crypto pairs >= ${MIN_24H_VOLUME:,}: {len(symbols)}, min TP1: {MIN_TP1_PCT}%")
     print(f"[OK] Exchange lists — Binance: {len(binance_coins)}, Bybit: {len(bybit_coins)}, MEXC: {len(mexc_coins)}")
     print("=== END DIAGNOSTICS ===")
