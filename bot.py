@@ -1346,7 +1346,7 @@ def send_scheduled_digests(tickers, symbols):
     is_evening = (now_utc.weekday() != 6) and (19 <= now_utc.hour <= 21)
 
     if not (is_morning or is_evening or is_weekly):
-        return False
+        return False, False
 
     date_str = now_utc.strftime("%Y-%m-%d")
     if is_weekly:
@@ -1361,7 +1361,7 @@ def send_scheduled_digests(tickers, symbols):
             with open(DIGEST_STATE_FILE, "r", encoding="utf-8") as f:
                 if f.read().strip() == slot_key:
                     print(f"Digest already sent for slot {slot_key} (UTC {now_utc.strftime('%H:%M')}).")
-                    return False
+                    return False, False
         except Exception:
             pass
 
@@ -1435,15 +1435,15 @@ def send_scheduled_digests(tickers, symbols):
 
     r = post_channel_message(text)
     print(f"Digest status ({header}): {r.status_code} {r.text if not r.ok else 'OK'}")
+    x_ok = False
     if r.ok:
-        publish_digest_to_x(text)
+        x_ok = publish_digest_to_x(text)
         try:
             with open(DIGEST_STATE_FILE, "w", encoding="utf-8") as f:
                 f.write(slot_key)
         except Exception as e:
             print(f"Failed to save digest marker: {e}")
-        return True
-    return False
+    return r.ok, x_ok
 
 
 def check_past_signals_tp(df, symbol, x_wins, signals_state):
@@ -1654,11 +1654,11 @@ def analyze_market():
         if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
             run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols)
 
-        digest_sent = send_scheduled_digests(tickers, symbols)
+        _, x_digest_sent = send_scheduled_digests(tickers, symbols)
 
         signals_sent = 0
         reports_sent = 0
-        x_posts_sent = 1 if digest_sent else 0
+        x_posts_sent = 1 if x_digest_sent else 0
         radar_hits = []
         candidate_signals = []
         x_wins = []
