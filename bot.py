@@ -45,7 +45,7 @@ TTS_VOICE = "en-US-AndrewNeural"
 TTS_RATE = "-4%"
 TIKTOK_TTS_VOICE = (os.environ.get("TIKTOK_TTS_VOICE") or "ru-RU-SvetlanaNeural").strip()
 TIKTOK_TTS_FALLBACK_VOICE = "ru-RU-DmitryNeural"
-TIKTOK_TTS_RATE = (os.environ.get("TIKTOK_TTS_RATE") or "-2%").strip()
+TIKTOK_TTS_RATE = (os.environ.get("TIKTOK_TTS_RATE") or "+2%").strip()
 
 TIMEFRAME = "15m"
 HTF_TIMEFRAME = "1h"
@@ -143,71 +143,162 @@ EDUCATIONAL_CARDS = [
     ),
 ]
 
+# Each educational card has 3 slides where on-screen text and slide voiceover match 1-to-1
 TIKTOK_RU_EDU_CARDS = [
     {
-        "headline": "Почему уровни по ATR лучше фиксированных процентов",
-        "body": (
-            "- У разных монет разная волатильность и скорость движения\n"
-            "- Индикатор ATR (14) оценивает средний диапазон колебаний\n"
-            "- Опорные зоны подстраиваются под текущий ритм рынка"
-        ),
-        "narration": (
-            "Почему уровни по ATR лучше фиксированных процентов. У каждой монеты свой темп движения, "
-            "поэтому индикатор ATR оценивает реальную волатильность и помогает задавать опорные зоны "
-            "под текущий рынок. Это образовательный разбор, не финансовая рекомендация."
-        ),
+        "topic": "Почему уровни по ATR лучше фиксированных процентов",
+        "slides": [
+            {
+                "badge": "Обучение и логика",
+                "headline": "Почему уровни по ATR лучше фиксированных процентов",
+                "body": "Разбираем, как учитывать реальную волатильность монеты вместо одинаковых процентов для всех графиков.",
+                "voiceover": "Почему уровни по ATR лучше фиксированных процентов. Разбираем, как учитывать реальную волатильность каждой монеты.",
+            },
+            {
+                "badge": "Ключевые тезисы",
+                "headline": "Как работает индикатор ATR",
+                "body": (
+                    "- У каждой монеты свой темп и амплитуда колебаний\n"
+                    "- ATR (14) измеряет средний диапазон последних свечей\n"
+                    "- Опорные зоны гибко подстраиваются под текущий рынок"
+                ),
+                "voiceover": "У каждой монеты свой темп движения. Индикатор ATR оценивает средний диапазон колебаний, поэтому опорные зоны подстраиваются под текущий рынок.",
+            },
+            {
+                "badge": "Контроль риска",
+                "headline": "Адаптация важнее шаблонов",
+                "body": (
+                    "- На спокойном рынке дистанции становятся аккуратнее\n"
+                    "- На волатильном рынке снижается риск случайного выбивания\n"
+                    "- Дисциплина и расчёт важнее угадывания цены"
+                ),
+                "voiceover": "Адаптация к рынку снижает риск случайных ошибок. Дисциплина и расчёт всегда важнее догадок. Учебный обзор, не рекомендация.",
+            },
+        ],
     },
     {
-        "headline": "Зачем смотреть на старший таймфрейм 1H",
-        "body": (
-            "- Движение на 15m часто зависит от структуры на часовом графике\n"
-            "- Контекст 1H помогает отсеивать случайный локальный шум\n"
-            "- Общая картина снижает риск поспешных выводов по графику"
-        ),
-        "narration": (
-            "Зачем проверять старший таймфрейм один час. Импульс на пятнадцатиминутном графике "
-            "воспринимается иначе, когда видна общая структура рынка. Старший таймфрейм помогает "
-            "отделять системное движение от краткосрочного шума. Материал носит учебный характер."
-        ),
+        "topic": "Зачем смотреть на старший таймфрейм 1H",
+        "slides": [
+            {
+                "badge": "Обучение и логика",
+                "headline": "Зачем смотреть на старший таймфрейм 1H",
+                "body": "Локальный импульс на 15 минутах выглядит иначе, когда видна общая картина старшего графика.",
+                "voiceover": "Зачем проверять старший таймфрейм один час. Локальный импульс на пятнадцати минутах воспринимается иначе, когда видна общая структура.",
+            },
+            {
+                "badge": "Ключевые тезисы",
+                "headline": "Что даёт проверка 1H",
+                "body": (
+                    "- Показывает основное направление движения рынка\n"
+                    "- Помогает отсеивать случайный шум против тренда\n"
+                    "- Снижает число поспешных выводов по одной свече"
+                ),
+                "voiceover": "Часовой график показывает основное направление движения и помогает отсеивать краткосрочный рыночный шум против тренда.",
+            },
+            {
+                "badge": "Контроль риска",
+                "headline": "Сначала контекст, потом детали",
+                "body": (
+                    "- Сверяем младший таймфрейм со старшей структурой\n"
+                    "- Заранее определяем границы отмены сценария\n"
+                    "- Пропускаем спорные участки без ясного направления"
+                ),
+                "voiceover": "Сначала смотрим общий контекст, и только потом детали. Чёткие правила помогают пропускать спорные участки. Учебный материал.",
+            },
+        ],
     },
     {
-        "headline": "Как объём, RSI и ADX помогают отсеивать шум",
-        "body": (
-            "- Одна резкая свеча ещё не означает устойчивое движение\n"
-            "- Объём показывает активность, а RSI (14) — перегрев или слабость\n"
-            "- ADX (14) помогает отличать тренд от боковика"
-        ),
-        "narration": (
-            "Как объём, RSI и ADX помогают отсеивать рыночный шум. Одной длинной свечи недостаточно, "
-            "чтобы оценить силу движения. Сочетание объёмов, индекса RSI и ADX помогает отличать "
-            "направленную динамику от обычного боковика. Только образовательная аналитика."
-        ),
+        "topic": "Как объём, RSI и ADX помогают отсеивать шум",
+        "slides": [
+            {
+                "badge": "Обучение и логика",
+                "headline": "Как объём, RSI и ADX помогают отсеивать шум",
+                "body": "Одна резкая свеча ещё не говорит о силе движения. Разбираем три фильтра для проверки импульса.",
+                "voiceover": "Как объём, RSI и ADX помогают отсеивать рыночный шум. Одной резкой свечи недостаточно, чтобы оценить силу импульса.",
+            },
+            {
+                "badge": "Ключевые тезисы",
+                "headline": "Роль каждого индикатора",
+                "body": (
+                    "- Объём подтверждает реальный интерес участников\n"
+                    "- RSI (14) показывает перегрев или слабость движения\n"
+                    "- ADX (14) помогает отличать тренд от боковика"
+                ),
+                "voiceover": "Объём показывает активность участников, RSI отслеживает перегрев, а индикатор ADX помогает отличать тренд от обычного боковика.",
+            },
+            {
+                "badge": "Контроль риска",
+                "headline": "Фильтрация вместо спешки",
+                "body": (
+                    "- Комплексная оценка снижает количество ложных сигналов\n"
+                    "- В боковике лучше сохранить фокус и не торопиться\n"
+                    "- Соблюдаем умеренный риск в каждой оценке"
+                ),
+                "voiceover": "Сочетание фильтров снижает количество ложных сигналов и помогает не торопиться в боковике. Только образовательная аналитика.",
+            },
+        ],
     },
     {
-        "headline": "Зачем заранее задавать границы риска",
-        "body": (
-            "- Чёткие границы риска защищают от эмоций при резких скачках\n"
-            "- Заранее понятный сценарий отмены делает оценку спокойнее\n"
-            "- Дисциплина важнее попыток угадать каждое движение"
-        ),
-        "narration": (
-            "Зачем заранее определять границы риска. Когда правила и уровни отмены заданы заранее, "
-            "проще сохранять спокойствие при резких движениях графика. Дисциплина и контроль риска "
-            "всегда важнее догадок. Образовательный обзор, не инвестиционный совет."
-        ),
+        "topic": "Зачем заранее задавать границы риска",
+        "slides": [
+            {
+                "badge": "Обучение и логика",
+                "headline": "Зачем заранее задавать границы риска",
+                "body": "Понятные правила до начала движения защищают от импульсивных решений при резких скачках цены.",
+                "voiceover": "Зачем заранее задавать границы риска. Чёткие правила до начала движения защищают от эмоций при резких скачках графика.",
+            },
+            {
+                "badge": "Ключевые тезисы",
+                "headline": "Как работает планирование риска",
+                "body": (
+                    "- Заранее понятен уровень, где сценарий отменяется\n"
+                    "- Ограниченный риск сохраняет спокойствие при волатильности\n"
+                    "- Нет необходимости принимать решения в панике"
+                ),
+                "voiceover": "Когда уровень отмены и лимит риска известны заранее, волатильность не застаёт врасплох и не заставляет действовать на эмоциях.",
+            },
+            {
+                "badge": "Контроль риска",
+                "headline": "Процесс важнее догадок",
+                "body": (
+                    "- Фиксируем правила оценки до появления импульса\n"
+                    "- Не увеличиваем риск после неудачных отрезков\n"
+                    "- Стабильность строится на дисциплине и расчёте"
+                ),
+                "voiceover": "Стабильность в аналитике строится на дисциплине и контроле риска, а не на попытках угадать рынок. Не финансовый совет.",
+            },
+        ],
     },
     {
-        "headline": "Почему спокойные периоды на рынке — это норма",
-        "body": (
-            "- Отсутствие ярких сетапов — естественный итог строгих фильтров\n"
-            "- Пропуск мутного рынка экономит внимание и нервы\n"
-            "- Терпение помогает ждать более понятной структуры"
-        ),
-        "narration": (
-            "Почему спокойные периоды на рынке это норма. Когда на графике много шума и нет чёткой "
-            "структуры, строгие фильтры просто пропускают такие моменты. Терпение и отказ от лишних "
-            "действий — часть здоровой аналитики. Только учебный материал."
-        ),
+        "topic": "Почему спокойные периоды на рынке — это норма",
+        "slides": [
+            {
+                "badge": "Обучение и логика",
+                "headline": "Почему спокойные периоды на рынке — это норма",
+                "body": "Отсутствие ярких сетапов на графике — естественный результат работы строгих аналитических фильтров.",
+                "voiceover": "Почему спокойные периоды на рынке это норма. Отсутствие частых сигналов на графике — естественный результат работы строгих фильтров.",
+            },
+            {
+                "badge": "Ключевые тезисы",
+                "headline": "На что обращать внимание",
+                "body": (
+                    "- В боковике много шума и мало направленной структуры\n"
+                    "- Пропуск мутного рынка экономит внимание и нервы\n"
+                    "- Терпение помогает дождаться более ясной картины"
+                ),
+                "voiceover": "Когда на графике много шума и нет чёткой структуры, строгие фильтры пропускают такие моменты, экономя внимание и нервы.",
+            },
+            {
+                "badge": "Контроль риска",
+                "headline": "Процесс важнее догадок",
+                "body": (
+                    "- Сверять младший таймфрейм со старшим контекстом\n"
+                    "- Заранее определять границы отмены сценария\n"
+                    "- Не торопиться в боковике и рыночном шуме"
+                ),
+                "voiceover": "Терпение и отказ от лишних действий в рыночном шуме — важная часть дисциплины. Материал носит учебный характер.",
+            },
+        ],
     },
 ]
 
@@ -593,6 +684,28 @@ def _run_tts_attempt(text, audio_path, voice, rate):
     return os.path.exists(audio_path) and os.path.getsize(audio_path) > 0
 
 
+def get_media_duration(media_path, default_dur=4.0):
+    try:
+        res = subprocess.run(
+            [
+                "ffprobe",
+                "-v", "error",
+                "-show_entries", "format=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1",
+                media_path,
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            val = float(res.stdout.strip())
+            if val > 0.2:
+                return val
+    except Exception:
+        pass
+    return default_dur
+
+
 def generate_voiceover_audio(
     narration_text,
     audio_path="voiceover.mp3",
@@ -936,7 +1049,7 @@ def publish_digest_to_x(digest_html_text):
 
 
 # =====================================================================
-# TIKTOK ISOLATED GENERATION & PUBLISHING (RUSSIAN FEMALE VOICE & TEXTS)
+# TIKTOK ISOLATED GENERATION & PUBLISHING (PER-SLIDE SYNCED RU VOICE)
 # =====================================================================
 
 def sanitize_canvas_text(raw_text):
@@ -987,7 +1100,6 @@ def draw_tiktok_frame(
     text_main = (244, 247, 252)
     text_sub = (182, 194, 216)
 
-    # Balanced TikTok safe margins (leave room on right for icons and bottom for caption)
     left_x = 56
     right_x = width - 116
     content_w = right_x - left_x
@@ -1057,13 +1169,27 @@ def draw_tiktok_frame(
     draw.multiline_text((inner_x, bottom_y - 72), wrapped_foot, fill=text_sub, font=f_foot, spacing=6)
 
 
-def render_tiktok_video_isolated(slides_spec, narration_text, video_path="tiktok_reel.mp4"):
-    """Generates TikTok MP4 with Russian female voiceover in a temp dir without touching X media."""
+def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
+    """
+    Renders each of the 3 slides with its own voiceover clip, dynamically matching
+    each slide's duration to its spoken audio so voice and visuals stay 100% synced
+    and no sentence is ever cut off.
+    """
     W, H = 1080, 1920
+    fps = 30
+    fade_dur = 0.35
     tmp_dir = tempfile.mkdtemp(prefix="tt_reel_")
+
     try:
+        specs = list(slides_spec[:3])
+        while len(specs) < 3:
+            specs.append(specs[-1])
+
         slide_files = []
-        for idx, spec in enumerate(slides_spec[:3]):
+        audio_files = []
+        slide_durations = []
+
+        for idx, spec in enumerate(specs):
             img = Image.new("RGB", (W, H), (11, 15, 25))
             drw = ImageDraw.Draw(img)
             draw_tiktok_frame(
@@ -1077,64 +1203,114 @@ def render_tiktok_video_isolated(slides_spec, narration_text, video_path="tiktok
                 footer_text=spec["footer"],
                 chart_path=spec.get("chart_path"),
             )
-            p = os.path.join(tmp_dir, f"slide_{idx + 1}.png")
-            img.save(p)
-            slide_files.append(p)
+            img_p = os.path.join(tmp_dir, f"slide_{idx + 1}.png")
+            img.save(img_p)
+            slide_files.append(img_p)
 
-        while len(slide_files) < 3:
-            slide_files.append(slide_files[-1])
+            vo_text = sanitize_canvas_text(spec.get("voiceover", ""))
+            raw_mp3 = os.path.join(tmp_dir, f"raw_vo_{idx + 1}.mp3")
+            seg_wav = os.path.join(tmp_dir, f"seg_vo_{idx + 1}.wav")
 
-        audio_path = os.path.join(tmp_dir, "tt_voice_ru.mp3")
-        tts_clean = sanitize_canvas_text(narration_text)
-        has_voice = bool(tts_clean) and generate_voiceover_audio(
-            tts_clean, audio_path, voice=TIKTOK_TTS_VOICE, rate=TIKTOK_TTS_RATE
-        )
+            has_vo = bool(vo_text) and generate_voiceover_audio(
+                vo_text, raw_mp3, voice=TIKTOK_TTS_VOICE, rate=TIKTOK_TTS_RATE
+            )
+
+            if has_vo:
+                spoken_dur = get_media_duration(raw_mp3, default_dur=3.8)
+                # Keep slide visible slightly longer than speech + crossfade overlap
+                seg_dur = round(max(3.2, spoken_dur + 0.55), 2)
+                subprocess.run(
+                    [
+                        "ffmpeg", "-y",
+                        "-i", raw_mp3,
+                        "-af", f"apad=whole_dur={seg_dur}",
+                        "-ar", "44100", "-ac", "2",
+                        "-t", str(seg_dur),
+                        seg_wav,
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+            else:
+                seg_dur = 4.0
+                subprocess.run(
+                    [
+                        "ffmpeg", "-y",
+                        "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
+                        "-t", str(seg_dur),
+                        seg_wav,
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+
+            audio_files.append(seg_wav)
+            slide_durations.append(seg_dur)
+
+        # Concatenate per-slide audio segments with tiny crossfade matching video xfade
+        merged_audio = os.path.join(tmp_dir, "merged_vo.wav")
+        a_cmd = [
+            "ffmpeg", "-y",
+            "-i", audio_files[0],
+            "-i", audio_files[1],
+            "-i", audio_files[2],
+            "-filter_complex",
+            f"[0:a][1:a]acrossfade=d={fade_dur}:c1=tri:c2=tri[a01];"
+            f"[a01][2:a]acrossfade=d={fade_dur}:c1=tri:c2=tri[aout]",
+            "-map", "[aout]",
+            merged_audio,
+        ]
+        a_res = subprocess.run(a_cmd, capture_output=True, text=True)
+        if a_res.returncode != 0:
+            print(f"TikTok audio merge error: {a_res.stderr}")
+            return False
+
+        d0, d1, d2 = slide_durations
+        f0 = int(round(d0 * fps))
+        f1 = int(round(d1 * fps))
+        f2 = int(round(d2 * fps))
+        off1 = round(d0 - fade_dur, 3)
+        off2 = round(off1 + d1 - fade_dur, 3)
 
         filter_complex = (
-            "[0:v]scale=2160:3840,"
-            "zoompan=z='min(zoom+0.0005,1.05)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=102:s=1080x1920:fps=30,"
-            "setsar=1[v0];"
-            "[1:v]scale=2160:3840,"
-            "zoompan=z='min(zoom+0.0003,1.055)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=192:s=1080x1920:fps=30,"
-            "setsar=1[v1];"
-            "[2:v]scale=2160:3840,"
-            "zoompan=z='min(zoom+0.0005,1.05)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=90:s=1080x1920:fps=30,"
-            "setsar=1[v2];"
-            "[v0][v1]xfade=transition=fade:duration=0.4:offset=3.0[v01];"
-            "[v01][v2]xfade=transition=fade:duration=0.4:offset=9.0,format=yuv420p[v]"
+            f"[0:v]scale=2160:3840,"
+            f"zoompan=z='min(zoom+0.00045,1.05)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={f0}:s={W}x{H}:fps={fps},"
+            f"setsar=1[v0];"
+            f"[1:v]scale=2160:3840,"
+            f"zoompan=z='min(zoom+0.00035,1.055)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={f1}:s={W}x{H}:fps={fps},"
+            f"setsar=1[v1];"
+            f"[2:v]scale=2160:3840,"
+            f"zoompan=z='min(zoom+0.00045,1.05)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={f2}:s={W}x{H}:fps={fps},"
+            f"setsar=1[v2];"
+            f"[v0][v1]xfade=transition=fade:duration={fade_dur}:offset={off1}[v01];"
+            f"[v01][v2]xfade=transition=fade:duration={fade_dur}:offset={off2},format=yuv420p[v]"
         )
 
-        if has_voice:
-            cmd = [
-                "ffmpeg", "-y",
-                "-i", slide_files[0],
-                "-i", slide_files[1],
-                "-i", slide_files[2],
-                "-i", audio_path,
-                "-filter_complex", filter_complex + ";[3:a]apad=whole_dur=12.0[a]",
-                "-map", "[v]", "-map", "[a]",
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-b:a", "128k", "-t", "12.0",
-                video_path,
-            ]
-        else:
-            cmd = [
-                "ffmpeg", "-y",
-                "-i", slide_files[0],
-                "-i", slide_files[1],
-                "-i", slide_files[2],
-                "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
-                "-filter_complex", filter_complex,
-                "-map", "[v]", "-map", "3:a",
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-b:a", "96k", "-t", "12.0",
-                video_path,
-            ]
+        v_cmd = [
+            "ffmpeg", "-y",
+            "-i", slide_files[0],
+            "-i", slide_files[1],
+            "-i", slide_files[2],
+            "-i", merged_audio,
+            "-filter_complex", filter_complex,
+            "-map", "[v]",
+            "-map", "3:a",
+            "-c:v", "libx264",
+            "-preset", "veryfast",
+            "-crf", "22",
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac",
+            "-b:a", "128k",
+            "-shortest",
+            video_path,
+        ]
 
-        res = subprocess.run(cmd, capture_output=True, text=True)
+        res = subprocess.run(v_cmd, capture_output=True, text=True)
         if res.returncode != 0:
             print(f"TikTok ffmpeg error: {res.stderr}")
             return False
+        total_dur = round(off2 + d2, 1)
+        print(f"TikTok reel rendered cleanly ({total_dur}s, per-slide synced).")
         return os.path.exists(video_path) and os.path.getsize(video_path) > 0
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -1145,42 +1321,22 @@ def generate_educational_reel(
     video_path="tiktok_reel.mp4",
     caption_path="tiktok_caption.txt",
 ):
-    """Format A (RU): Calm educational framework for TikTok moderation & ad safety."""
-    headline_clean = sanitize_canvas_text(card_item["headline"])
-    body_clean = sanitize_canvas_text(card_item["body"])
-    narration_clean = sanitize_canvas_text(card_item["narration"])
+    """Format A (RU): Calm educational framework with 1-to-1 per-slide voiceover sync."""
     disclaimer = "Учебный обзор рынка. Не является финансовой рекомендацией."
+    slides = []
+    for s in card_item["slides"]:
+        slides.append({
+            "badge": s["badge"],
+            "headline": s["headline"],
+            "body": s["body"],
+            "voiceover": s["voiceover"],
+            "footer": disclaimer,
+        })
 
-    slides = [
-        {
-            "badge": "Обучение и логика",
-            "headline": headline_clean,
-            "body": "Разбираем механику графиков, волатильности и индикаторов без лишнего шума и обещаний.",
-            "footer": disclaimer,
-        },
-        {
-            "badge": "Ключевые тезисы",
-            "headline": "На что обращать внимание",
-            "body": body_clean,
-            "footer": disclaimer,
-        },
-        {
-            "badge": "Контроль риска",
-            "headline": "Процесс важнее догадок",
-            "body": (
-                "- Сверять младший таймфрейм со старшим контекстом\n"
-                "- Заранее определять границы отмены сценария\n"
-                "- Соблюдать умеренный размер риска\n"
-                "- Не торопиться в боковике и рыночном шуме"
-            ),
-            "footer": disclaimer,
-        },
-    ]
-
-    if not render_tiktok_video_isolated(slides, narration_clean, video_path=video_path):
+    if not render_tiktok_video_isolated(slides, video_path=video_path):
         return False
 
-    short_topic = headline_clean[:65].rstrip(".")
+    short_topic = sanitize_canvas_text(card_item["topic"])[:65].rstrip(".")
     caption_text = (
         f"{short_topic}. Учебный разбор. "
         f"#анализграфика #теханализ #рискменеджмент #криптообучение"
@@ -1204,7 +1360,7 @@ def generate_market_structure_reel(
     video_path="tiktok_reel.mp4",
     caption_path="tiktok_caption.txt",
 ):
-    """Format B (RU): Real crypto chart breakdown framed as educational structure study."""
+    """Format B (RU): Real crypto chart breakdown with 1-to-1 per-slide voiceover sync."""
     clean_symbol = symbol.split("/")[0].upper()
     if clean_symbol not in MAJOR_CRYPTO_BASES:
         clean_symbol = "BTC"
@@ -1223,6 +1379,10 @@ def generate_market_structure_reel(
                     "Смотрим, как объёмы, осцилляторы и волатильность помогают "
                     "оценивать структуру движения и опорные зоны на графике."
                 ),
+                "voiceover": (
+                    f"Учебный разбор графика {clean_symbol} на пятнадцатиминутном таймфрейме. "
+                    f"Смотрим на объёмы, индикаторы и структуру волатильности."
+                ),
                 "footer": disclaimer,
             },
             {
@@ -1233,6 +1393,10 @@ def generate_market_structure_reel(
                     f"- RSI (14): {rsi_val:.1f}\n"
                     f"- ADX (14): {adx_txt}\n"
                     f"- Опорный уровень: {fmt_price(entry)}"
+                ),
+                "voiceover": (
+                    f"Объём составил {vol_ratio:.1f} к среднему значению, "
+                    f"индекс RSI на уровне {rsi_val:.1f}, а ADX равен {adx_txt}."
                 ),
                 "footer": disclaimer,
                 "chart_path": tmp_chart,
@@ -1245,18 +1409,15 @@ def generate_market_structure_reel(
                     "- Чёткие границы риска удерживают от эмоций\n"
                     "- Стабильность строится на правилах, а не на удаче"
                 ),
+                "voiceover": (
+                    "Оценка контекста и заранее заданные границы риска удерживают от эмоций. "
+                    "Только образовательный обзор, не рекомендация."
+                ),
                 "footer": disclaimer,
             },
         ]
 
-        narration = (
-            f"Учебный разбор графика {clean_symbol} на таймфрейме {TIMEFRAME}. "
-            f"Объём составил {vol_ratio:.1f} к среднему значению, RSI на уровне {rsi_val:.1f}, "
-            f"а ADX равен {adx_txt}. Оценка структуры и границ риска помогает принимать "
-            f"более взвешенные решения. Только образовательный обзор, не рекомендация."
-        )
-
-        if not render_tiktok_video_isolated(slides, narration, video_path=video_path):
+        if not render_tiktok_video_isolated(slides, video_path=video_path):
             return False
 
         caption_text = (
