@@ -1419,7 +1419,6 @@ def maybe_generate_tiktok_reels(symbols):
         and not already_struct
         and now_utc.hour >= TIKTOK_STRUCTURE_START_HOUR_UTC
     ):
-        # Rotate liquid symbols across days (BTC, ETH, SOL, etc.)
         major_list = [s for s in symbols if s.split("/")[0] in ("BTC", "ETH", "SOL", "BNB", "XRP", "AVAX", "LINK", "SUI")]
         pool = major_list if major_list else symbols
         pick_sym = pool[now_utc.timetuple().tm_yday % len(pool)]
