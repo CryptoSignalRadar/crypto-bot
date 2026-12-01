@@ -558,7 +558,6 @@ def generate_scanner_dark_chart(df, symbol, entry, tp1, sl, filename="tt_scanner
 
     ax_p = axes[0]
     x_end = len(plot_df) - 1
-    # Place level tags on right-side axis margin so candles stay unobstructed
     for val, lbl, col in [
         (entry, f"ENTRY {fmt_price(entry)}", "#38BDF8"),
         (tp1, f"TP1 {fmt_price(tp1)}", "#10E08C"),
@@ -647,7 +646,6 @@ def wrap_text_lines(draw, text, font, max_width):
 
 def _format_voiceover_for_tts(raw_text):
     txt = str(raw_text)
-    # Replace decimal dots between digits with commas so TTS pronounces decimals cleanly
     txt = re.sub(r"(?<=\d)\.(?=\d)", ",", txt)
     txt = re.sub(r"\s+", " ", txt).strip()
     return txt
@@ -1331,14 +1329,13 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
 
             if has_vo:
                 spoken_dur = get_media_duration(raw_mp3, default_dur=4.5)
-                seg_dur = round(max(4.0, min(6.6, spoken_dur + 0.25)), 2)
+                seg_dur = round(max(4.4, min(7.6, spoken_dur + 0.55)), 2)
                 subprocess.run(
                     [
                         "ffmpeg", "-y",
                         "-i", raw_mp3,
                         "-af", f"apad=whole_dur={seg_dur}",
                         "-ar", "44100", "-ac", "2",
-                        "-t", str(seg_dur),
                         seg_wav,
                     ],
                     capture_output=True,
@@ -1467,7 +1464,7 @@ def generate_volume_spike_reel(
                 ],
                 "voiceover": (
                     f"Сканер отметил всплеск объёма икс {vol_ratio:.1f} по {clean_symbol} на 15 минутках. "
-                    f"RSI {rsi_val:.1f}, ADX {adx_txt}."
+                    f"RSI — {rsi_val:.1f}, ADX — {adx_txt}."
                 ),
                 "footer": disclaimer,
                 "is_bull": is_bull,
@@ -1482,8 +1479,8 @@ def generate_volume_spike_reel(
                     sanitize_canvas_text(htf_text)[:34],
                 ],
                 "voiceover": (
-                    f"Опорный уровень {fmt_price(entry)}, цель один {fmt_price(tp1)}, "
-                    f"граница отмены {fmt_price(sl)}."
+                    f"Опорный уровень — {fmt_price(entry)}. Первая цель — {fmt_price(tp1)}. "
+                    f"Граница отмены — {fmt_price(sl)}."
                 ),
                 "footer": disclaimer,
                 "chart_path": tmp_chart,
@@ -1567,7 +1564,7 @@ def generate_market_structure_reel(
                 ],
                 "voiceover": (
                     f"Разбор {clean_symbol} на 15 минутках: объём икс {vol_ratio:.1f}, "
-                    f"RSI {rsi_val:.1f}, ADX {adx_txt}."
+                    f"RSI — {rsi_val:.1f}, ADX — {adx_txt}."
                 ),
                 "footer": disclaimer,
                 "is_bull": is_bull,
@@ -1582,8 +1579,8 @@ def generate_market_structure_reel(
                     f"SL отмена: {fmt_price(sl)}",
                 ],
                 "voiceover": (
-                    f"Опорная зона {fmt_price(entry)}, цель один {fmt_price(tp1)}, "
-                    f"граница отмены {fmt_price(sl)}."
+                    f"Опорная зона — {fmt_price(entry)}. Первая цель — {fmt_price(tp1)}. "
+                    f"Граница отмены — {fmt_price(sl)}."
                 ),
                 "footer": disclaimer,
                 "chart_path": tmp_chart,
@@ -1788,7 +1785,13 @@ def maybe_generate_tiktok_reels(symbols, candidate_signals=None):
                     )
                     row_c = df_c.iloc[-2]
                     v_ma = row_c["vol_ma20"]
-                    if pd.notna(v_ma) and float(v_ma) > 0:
+                    rsi_c = row_c["rsi"]
+                    if (
+                        pd.notna(v_ma)
+                        and float(v_ma) > 0
+                        and pd.notna(rsi_c)
+                        and 28 < float(rsi_c) < 74
+                    ):
                         vr = float(row_c["volume"]) / float(v_ma)
                         if vr > best_ratio:
                             best_ratio = vr
@@ -1813,7 +1816,7 @@ def maybe_generate_tiktok_reels(symbols, candidate_signals=None):
                     "tp3": tp3_v,
                     "sl": sl_v,
                     "vol_ratio": best_ratio,
-                    "rsi": float(best_last["rsi"]) if pd.notna(best_last["rsi"]) else 50.0,
+                    "rsi": float(best_last["rsi"]),
                     "adx": best_last.get("adx", pd.NA),
                     "htf_text": htf_txt_v,
                 }
