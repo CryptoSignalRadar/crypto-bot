@@ -445,22 +445,30 @@ def detect_signal_direction(row):
     return None
 
 
-def get_htf_trend_state(symbol):
+def get_htf_trend_state(symbol, cache=None):
+    if cache is not None and symbol in cache:
+        return cache[symbol]
     try:
         ohlcv_1h = exchange.fetch_ohlcv(symbol, timeframe=HTF_TIMEFRAME, limit=60)
         if len(ohlcv_1h) < 52:
-            return None, "1H Context: insufficient data"
-        df_1h = pd.DataFrame(ohlcv_1h, columns=["timestamp", "open", "high", "low", "close", "volume"])
-        ema20 = df_1h["close"].ewm(span=20, adjust=False).mean().iloc[-2]
-        ema50 = df_1h["close"].ewm(span=50, adjust=False).mean().iloc[-2]
+            res = (None, "1H Context: insufficient data")
+        else:
+            df_1h = pd.DataFrame(ohlcv_1h, columns=["timestamp", "open", "high", "low", "close", "volume"])
+            ema20 = df_1h["close"].ewm(span=20, adjust=False).mean().iloc[-2]
+            ema50 = df_1h["close"].ewm(span=50, adjust=False).mean().iloc[-2]
 
-        if ema20 > ema50 * 1.001:
-            return "LONG", "1H Trend: Bullish (LONG)"
-        if ema20 < ema50 * 0.999:
-            return "SHORT", "1H Trend: Bearish (SHORT)"
-        return "FLAT", "1H Trend: Range / Chop"
+            if ema20 > ema50 * 1.001:
+                res = ("LONG", "1H Trend: Bullish (LONG)")
+            elif ema20 < ema50 * 0.999:
+                res = ("SHORT", "1H Trend: Bearish (SHORT)")
+            else:
+                res = ("FLAT", "1H Trend: Range / Chop")
     except Exception:
-        return None, "1H Context: unavailable"
+        res = (None, "1H Context: unavailable")
+
+    if cache is not None:
+        cache[symbol] = res
+    return res
 
 
 def is_valid_crypto_perp(symbol, market=None, require_major=False):
@@ -1129,7 +1137,6 @@ def build_demo_candles(mode="atr"):
             (110, 114, 108, 113, 25), (113, 115, 109, 111, 20), (111, 114, 108, 112, 23),
             (112, 115, 109, 113, 24),
         ]
-    # Default: "atr" — calm narrow candles transitioning into wide volatile range
     return [
         (106, 107.5, 105, 106.5, 24), (106.5, 108, 105.5, 107, 22), (107, 108.2, 106, 107.2, 25),
         (107.2, 108.5, 106.2, 106.8, 21), (106.8, 108, 105.8, 107.4, 23), (107.4, 108.8, 106.4, 107.8, 26),
@@ -1141,10 +1148,6 @@ def build_demo_candles(mode="atr"):
 
 
 def draw_pointer_chart_widget(base_img, box, mode="atr", progress=0.5, real_chart_path=None):
-    """
-    Draws a high-contrast dark analytical chart widget inside `box = (x1, y1, x2, y2)`
-    with an animated glowing pointer/stylus highlighting the exact concept being explained.
-    """
     x1, y1, x2, y2 = box
     w = max(200, x2 - x1)
     h = max(180, y2 - y1)
@@ -1152,7 +1155,6 @@ def draw_pointer_chart_widget(base_img, box, mode="atr", progress=0.5, real_char
     overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     d = ImageDraw.Draw(overlay)
 
-    # Panel background & subtle grid
     d.rounded_rectangle([0, 0, w - 1, h - 1], radius=24, fill=(13, 19, 32, 255), outline=(52, 69, 102, 255), width=2)
 
     if real_chart_path and os.path.exists(real_chart_path):
@@ -1161,10 +1163,8 @@ def draw_pointer_chart_widget(base_img, box, mode="atr", progress=0.5, real_char
         cw, ch = w - pad * 2, h - pad * 2
         c_img = c_img.resize((cw, ch))
         overlay.paste(c_img, (pad, pad))
-        # Animated pointer sweeps across price action & target zone
         px = int(pad + cw * (0.28 + 0.56 * progress))
         py = int(pad + ch * (0.58 - 0.24 * math.sin(progress * math.pi * 0.85)))
-        label_txt = "Структура и уровни"
     else:
         candles = build_demo_candles(mode)
         n = len(candles)
@@ -1206,9 +1206,7 @@ def draw_pointer_chart_widget(base_img, box, mode="atr", progress=0.5, real_char
             d.rounded_rectangle([cx - candle_w // 2, vol_bot - vh, cx + candle_w // 2, vol_bot], radius=2, fill=v_col)
             pts_mid.append((cx, (y_op + y_cl) // 2, y_hi, y_lo))
 
-        # Mode-specific annotations & pointer trajectory
         if mode == "atr":
-            # Highlight narrow ATR vs wide ATR corridor
             left_band_t = min(p[2] for p in pts_mid[:7]) - 8
             left_band_b = max(p[3] for p in pts_mid[:7]) + 8
             right_band_t = min(p[2] for p in pts_mid[9:]) - 8
@@ -1227,7 +1225,6 @@ def draw_pointer_chart_widget(base_img, box, mode="atr", progress=0.5, real_char
             py = int(start_pt[1] + (end_pt[1] - start_pt[1]) * progress)
             label_txt = "ATR: узкий и широкий диапазон"
         elif mode == "trend":
-            # Smooth trend line along higher lows + pointer gliding upward
             trend_pts = [(pts_mid[i][0], pts_mid[i][3] + 8) for i in range(0, n, 3)]
             d.line(trend_pts, fill=(56, 189, 248, 220), width=4)
             idx_f = min(n - 1, progress * (n - 1))
@@ -1238,7 +1235,6 @@ def draw_pointer_chart_widget(base_img, box, mode="atr", progress=0.5, real_char
             py = int(pts_mid[i0][1] + (pts_mid[i1][1] - pts_mid[i0][1]) * frac)
             label_txt = "1H структура: направление тренда"
         elif mode == "volume":
-            # Highlight spike bar & volume surge at index 8 -> follow-through
             spike_x = pts_mid[8][0]
             d.rounded_rectangle(
                 [spike_x - candle_w, price_top - 4, spike_x + candle_w, vol_bot + 4],
@@ -1254,7 +1250,6 @@ def draw_pointer_chart_widget(base_img, box, mode="atr", progress=0.5, real_char
                 py = int(((vol_top + vol_bot) // 2) + (pts_mid[13][1] - (vol_top + vol_bot) // 2) * t)
             label_txt = "Всплеск объёма + импульс"
         elif mode == "risk":
-            # Horizontal invalidation line (SL) & safe upward move
             sl_y = p_to_y(109.5)
             d.line([(pad_l, sl_y), (w - pad_r, sl_y)], fill=(248, 81, 104, 230), width=3)
             d.rounded_rectangle(
@@ -1265,7 +1260,6 @@ def draw_pointer_chart_widget(base_img, box, mode="atr", progress=0.5, real_char
             py = int(sl_y - 12 * math.sin(progress * math.pi))
             label_txt = "Граница отмены сценария"
         else:
-            # Sideways chop box
             box_t = min(p[2] for p in pts_mid) - 6
             box_b = max(p[3] for p in pts_mid) + 6
             d.rounded_rectangle(
@@ -1279,7 +1273,6 @@ def draw_pointer_chart_widget(base_img, box, mode="atr", progress=0.5, real_char
         f_lbl = load_font(21, bold=True)
         d.text((pad_l, 12), label_txt, fill=(148, 197, 255, 255), font=f_lbl)
 
-    # Draw glowing stylus/pointer tip + trail line at (px, py)
     tail_x = max(24, px - 58)
     tail_y = max(24, py - 46)
     d.line([(tail_x, tail_y), (px, py)], fill=(56, 189, 248, 210), width=5)
@@ -1304,7 +1297,6 @@ def draw_tiktok_frame(
     chart_mode=None,
     pointer_progress=0.5,
 ):
-    """Renders a full-height TikTok-safe 1080x1920 frame with optional animated pointer chart."""
     bg_color = (11, 15, 25)
     card_color = (20, 27, 42)
     accent = (56, 189, 248)
@@ -1357,7 +1349,6 @@ def draw_tiktok_frame(
 
     body_clean = sanitize_canvas_text(body_text)
     if has_chart:
-        # Place concise text above and fill remaining lower card space with interactive chart
         f_body, wrapped_body = fit_text_to_box(
             draw, body_clean, max_width=inner_w, max_height=340, start_size=32, min_size=24, bold=False, line_spacing=15
         )
@@ -1390,21 +1381,18 @@ def draw_tiktok_frame(
 
 
 def render_animated_slide_segment(spec, step_idx, seg_dur, fps, out_mp4, tmp_dir):
-    """Renders a single slide segment with smooth pointer motion (if chart present) or subtle zoom."""
     W, H = 1080, 1920
     has_chart = bool(spec.get("chart_mode")) or (
         bool(spec.get("chart_path")) and os.path.exists(spec.get("chart_path"))
     )
 
     if has_chart:
-        # Render keyframe sequence at 10 fps and interpolate/encode smoothly to 30 fps
         anim_fps = 10
         n_frames = max(12, int(round(seg_dur * anim_fps)))
         frames_dir = os.path.join(tmp_dir, f"frames_s{step_idx}")
         os.makedirs(frames_dir, exist_ok=True)
         for f_idx in range(n_frames):
             prog = f_idx / max(1, n_frames - 1)
-            # Ease-in-out movement for natural stylus/pointer motion
             eased = prog * prog * (3.0 - 2.0 * prog)
             frame_img = draw_tiktok_frame(
                 W, H,
@@ -1460,10 +1448,6 @@ def render_animated_slide_segment(spec, step_idx, seg_dur, fps, out_mp4, tmp_dir
 
 
 def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
-    """
-    Renders each of the 3 slides with its own voiceover clip and animated pointer chart,
-    dynamically matching each slide's duration to its spoken audio.
-    """
     fps = 30
     fade_dur = 0.35
     tmp_dir = tempfile.mkdtemp(prefix="tt_reel_")
@@ -1581,7 +1565,6 @@ def generate_educational_reel(
     video_path="tiktok_reel.mp4",
     caption_path="tiktok_caption.txt",
 ):
-    """Format A (RU): Calm educational framework with 1-to-1 per-slide voiceover sync & pointer chart."""
     disclaimer = "Учебный обзор рынка. Не является финансовой рекомендацией."
     slides = []
     for s in card_item["slides"]:
@@ -1621,7 +1604,6 @@ def generate_market_structure_reel(
     video_path="tiktok_reel.mp4",
     caption_path="tiktok_caption.txt",
 ):
-    """Format B (RU): Real crypto chart breakdown with animated pointer & 1-to-1 voiceover sync."""
     clean_symbol = symbol.split("/")[0].upper()
     if clean_symbol not in MAJOR_CRYPTO_BASES:
         clean_symbol = "BTC"
@@ -1815,11 +1797,6 @@ def _cleanup_tiktok_artifacts(video_path="tiktok_reel.mp4", caption_path="tiktok
 
 
 def maybe_generate_tiktok_reels(symbols):
-    """
-    Generates up to 2 TikTok reels per day in Russian using wide UTC windows (>=)
-    so delayed GitHub Actions cron runs never slip past a scheduled slot.
-    Produces at most 1 video per 15-min run to space out publications naturally.
-    """
     if not ENABLE_TIKTOK_REELS:
         return 0
 
@@ -1835,7 +1812,6 @@ def maybe_generate_tiktok_reels(symbols):
         and open(TT_STRUCTURE_STATE_FILE, encoding="utf-8").read().strip() == today_str
     )
 
-    # 1. Daily educational reel (RU) — opens at TIKTOK_EDU_START_HOUR_UTC (11:00 UTC)
     if (
         ENABLE_TIKTOK_DAILY_EDU_REEL
         and TIKTOK_RU_EDU_CARDS
@@ -1854,7 +1830,6 @@ def maybe_generate_tiktok_reels(symbols):
         finally:
             _cleanup_tiktok_artifacts()
 
-    # 2. Daily market-structure reel (RU) — opens at TIKTOK_STRUCTURE_START_HOUR_UTC (16:00 UTC)
     if (
         ENABLE_TIKTOK_STRUCTURE_REEL
         and symbols
@@ -2092,7 +2067,7 @@ def send_quiet_educational_card(tickers):
         return False
 
     now_utc = datetime.now(timezone.utc)
-    if now_utc.hour % QUIET_CARD_INTERVAL_HOURS != 0 or now_utc.minute >= 60:
+    if now_utc.hour % QUIET_CARD_INTERVAL_HOURS != 0:
         return False
 
     day_of_year = now_utc.timetuple().tm_yday
@@ -2112,6 +2087,7 @@ def collect_period_tp_stats(symbols, lookback_bars=LOOKBACK_24H_BARS):
     sl_hits = 0
 
     fetch_limit = max(140, lookback_bars + 45)
+    htf_cache = {}
 
     for symbol in symbols:
         if not is_valid_crypto_perp(symbol, require_major=True):
@@ -2124,6 +2100,10 @@ def collect_period_tp_stats(symbols, lookback_bars=LOOKBACK_24H_BARS):
                 pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"])
             )
 
+            htf_dir = None
+            if REQUIRE_HTF_TREND:
+                htf_dir, _ = get_htf_trend_state(symbol, cache=htf_cache)
+
             last_closed_idx = len(df) - 2
             start_idx = max(21, last_closed_idx - lookback_bars)
 
@@ -2131,6 +2111,9 @@ def collect_period_tp_stats(symbols, lookback_bars=LOOKBACK_24H_BARS):
                 row = df.iloc[i]
                 direction = detect_signal_direction(row)
                 if not direction:
+                    continue
+
+                if REQUIRE_HTF_TREND and htf_dir in ("LONG", "SHORT") and htf_dir != direction:
                     continue
 
                 entry = float(row["close"])
