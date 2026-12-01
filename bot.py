@@ -19,6 +19,11 @@ import requests
 import tweepy
 from PIL import Image, ImageDraw, ImageFont
 
+try:
+    from requests_oauthlib import OAuth1
+except Exception:
+    OAuth1 = None
+
 TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
 CHANNEL_ID = os.environ["CHANNEL_ID"]
 TG_CHANNEL_URL = (os.environ.get("TG_CHANNEL_URL") or "https://t.me/CryptoSignalRadar2026").strip()
@@ -873,6 +878,44 @@ def _format_x_error(exc):
     return " | ".join(parts)
 
 
+def run_x_auth_probe():
+    """Checks whether OAuth 1.0a credentials succeed on GET /2/users/me."""
+    if not (X_API_KEY and X_API_SECRET and X_ACCESS_TOKEN and X_ACCESS_TOKEN_SECRET):
+        print("X auth probe: credentials missing.")
+        return
+
+    if OAuth1 is not None:
+        try:
+            auth = OAuth1(
+                X_API_KEY,
+                client_secret=X_API_SECRET,
+                resource_owner_key=X_ACCESS_TOKEN,
+                resource_owner_secret=X_ACCESS_TOKEN_SECRET,
+            )
+            r = requests.get("https://api.x.com/2/users/me", auth=auth, timeout=15)
+            hdrs = {
+                str(k): str(v)
+                for k, v in (r.headers or {}).items()
+                if str(k).lower().startswith("x-") or str(k).lower() in ("www-authenticate", "content-type")
+            }
+            print(f"X auth probe (GET /2/users/me): status={r.status_code} | headers={hdrs} | body={(r.text or '').strip()[:400]}")
+            return
+        except Exception as e:
+            print(f"X auth probe requests error: {_format_x_error(e)}")
+
+    try:
+        client = tweepy.Client(
+            consumer_key=X_API_KEY,
+            consumer_secret=X_API_SECRET,
+            access_token=X_ACCESS_TOKEN,
+            access_token_secret=X_ACCESS_TOKEN_SECRET,
+        )
+        me = client.get_me()
+        print(f"X auth probe (tweepy get_me): data={getattr(me, 'data', None)}")
+    except Exception as e:
+        print(f"X auth probe tweepy error: {_format_x_error(e)}")
+
+
 def generate_x_deal_video(deal_info, video_path="x_deal_reel.mp4"):
     """Builds a voiced vertical chart-breakdown video for X (Twitter) on strong TP2/TP3 wins."""
     clean_symbol = deal_info["symbol"].split("/")[0]
@@ -1074,6 +1117,8 @@ def publish_digest_to_x(digest_html_text):
     if not (X_API_KEY and X_API_SECRET and X_ACCESS_TOKEN and X_ACCESS_TOKEN_SECRET):
         print("X API credentials not set — skipping X digest post.")
         return False
+
+    run_x_auth_probe()
 
     clean_txt = strip_html_tags(digest_html_text).strip()
     tg_link = clean_url(TG_CHANNEL_URL) or "https://t.me/CryptoSignalRadar2026"
