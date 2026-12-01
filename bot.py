@@ -1,5 +1,6 @@
 import asyncio
 import json
+import math
 import os
 import re
 import shutil
@@ -143,7 +144,7 @@ EDUCATIONAL_CARDS = [
     ),
 ]
 
-# Each educational card has 3 slides where on-screen text and slide voiceover match 1-to-1
+# Each educational card has 3 slides + chart pointer mode ("atr", "trend", "volume", "risk", "chop")
 TIKTOK_RU_EDU_CARDS = [
     {
         "topic": "Почему уровни по ATR лучше фиксированных процентов",
@@ -153,6 +154,7 @@ TIKTOK_RU_EDU_CARDS = [
                 "headline": "Почему уровни по ATR лучше фиксированных процентов",
                 "body": "Разбираем, как учитывать реальную волатильность монеты вместо одинаковых процентов для всех графиков.",
                 "voiceover": "Почему уровни по ATR лучше фиксированных процентов. Разбираем, как учитывать реальную волатильность каждой монеты.",
+                "chart_mode": "atr",
             },
             {
                 "badge": "Ключевые тезисы",
@@ -163,6 +165,7 @@ TIKTOK_RU_EDU_CARDS = [
                     "- Опорные зоны гибко подстраиваются под текущий рынок"
                 ),
                 "voiceover": "У каждой монеты свой темп движения. Индикатор ATR оценивает средний диапазон колебаний, поэтому опорные зоны подстраиваются под текущий рынок.",
+                "chart_mode": "atr",
             },
             {
                 "badge": "Контроль риска",
@@ -184,6 +187,7 @@ TIKTOK_RU_EDU_CARDS = [
                 "headline": "Зачем смотреть на старший таймфрейм 1H",
                 "body": "Локальный импульс на 15 минутах выглядит иначе, когда видна общая картина старшего графика.",
                 "voiceover": "Зачем проверять старший таймфрейм один час. Локальный импульс на пятнадцати минутах воспринимается иначе, когда видна общая структура.",
+                "chart_mode": "trend",
             },
             {
                 "badge": "Ключевые тезисы",
@@ -194,6 +198,7 @@ TIKTOK_RU_EDU_CARDS = [
                     "- Снижает число поспешных выводов по одной свече"
                 ),
                 "voiceover": "Часовой график показывает основное направление движения и помогает отсеивать краткосрочный рыночный шум против тренда.",
+                "chart_mode": "trend",
             },
             {
                 "badge": "Контроль риска",
@@ -215,6 +220,7 @@ TIKTOK_RU_EDU_CARDS = [
                 "headline": "Как объём, RSI и ADX помогают отсеивать шум",
                 "body": "Одна резкая свеча ещё не говорит о силе движения. Разбираем три фильтра для проверки импульса.",
                 "voiceover": "Как объём, RSI и ADX помогают отсеивать рыночный шум. Одной резкой свечи недостаточно, чтобы оценить силу импульса.",
+                "chart_mode": "volume",
             },
             {
                 "badge": "Ключевые тезисы",
@@ -225,6 +231,7 @@ TIKTOK_RU_EDU_CARDS = [
                     "- ADX (14) помогает отличать тренд от боковика"
                 ),
                 "voiceover": "Объём показывает активность участников, RSI отслеживает перегрев, а индикатор ADX помогает отличать тренд от обычного боковика.",
+                "chart_mode": "volume",
             },
             {
                 "badge": "Контроль риска",
@@ -246,6 +253,7 @@ TIKTOK_RU_EDU_CARDS = [
                 "headline": "Зачем заранее задавать границы риска",
                 "body": "Понятные правила до начала движения защищают от импульсивных решений при резких скачках цены.",
                 "voiceover": "Зачем заранее задавать границы риска. Чёткие правила до начала движения защищают от эмоций при резких скачках графика.",
+                "chart_mode": "risk",
             },
             {
                 "badge": "Ключевые тезисы",
@@ -256,6 +264,7 @@ TIKTOK_RU_EDU_CARDS = [
                     "- Нет необходимости принимать решения в панике"
                 ),
                 "voiceover": "Когда уровень отмены и лимит риска известны заранее, волатильность не застаёт врасплох и не заставляет действовать на эмоциях.",
+                "chart_mode": "risk",
             },
             {
                 "badge": "Контроль риска",
@@ -277,6 +286,7 @@ TIKTOK_RU_EDU_CARDS = [
                 "headline": "Почему спокойные периоды на рынке — это норма",
                 "body": "Отсутствие ярких сетапов на графике — естественный результат работы строгих аналитических фильтров.",
                 "voiceover": "Почему спокойные периоды на рынке это норма. Отсутствие частых сигналов на графике — естественный результат работы строгих фильтров.",
+                "chart_mode": "chop",
             },
             {
                 "badge": "Ключевые тезисы",
@@ -287,6 +297,7 @@ TIKTOK_RU_EDU_CARDS = [
                     "- Терпение помогает дождаться более ясной картины"
                 ),
                 "voiceover": "Когда на графике много шума и нет чёткой структуры, строгие фильтры пропускают такие моменты, экономя внимание и нервы.",
+                "chart_mode": "chop",
             },
             {
                 "badge": "Контроль риска",
@@ -1049,7 +1060,7 @@ def publish_digest_to_x(digest_html_text):
 
 
 # =====================================================================
-# TIKTOK ISOLATED GENERATION & PUBLISHING (PER-SLIDE SYNCED RU VOICE)
+# TIKTOK ISOLATED GENERATION & PUBLISHING (PER-SLIDE SYNC + POINTER CHART)
 # =====================================================================
 
 def sanitize_canvas_text(raw_text):
@@ -1080,8 +1091,208 @@ def fit_text_to_box(draw, text, max_width, max_height, start_size=36, min_size=2
     return font, wrapped
 
 
+def build_demo_candles(mode="atr"):
+    """Generates clean, illustrative candle series tailored to each educational topic."""
+    if mode == "trend":
+        return [
+            (100, 103, 99, 102, 24), (102, 105, 101, 104, 28), (104, 104, 101, 102, 20),
+            (102, 107, 102, 106, 36), (106, 109, 105, 108, 42), (108, 108, 105, 106, 22),
+            (106, 112, 106, 111, 52), (111, 115, 110, 114, 58), (114, 114, 111, 112, 25),
+            (112, 118, 111, 117, 64), (117, 121, 116, 120, 70), (120, 120, 117, 118, 30),
+            (118, 124, 118, 123, 76), (123, 127, 122, 126, 82), (126, 128, 124, 127, 68),
+            (127, 131, 126, 130, 88),
+        ]
+    if mode == "volume":
+        return [
+            (108, 110, 107, 109, 22), (109, 110, 107, 108, 20), (108, 109, 106, 107, 18),
+            (107, 109, 106, 108, 21), (108, 109, 107, 108, 19), (108, 110, 107, 109, 24),
+            (109, 110, 108, 109, 20), (109, 110, 107, 108, 22), (108, 116, 108, 115, 95),
+            (115, 119, 114, 118, 86), (118, 121, 117, 120, 72), (120, 123, 119, 122, 65),
+            (122, 124, 120, 123, 54), (123, 126, 122, 125, 62), (125, 127, 123, 126, 58),
+            (126, 129, 125, 128, 66),
+        ]
+    if mode == "risk":
+        return [
+            (114, 116, 112, 115, 34), (115, 117, 113, 114, 30), (114, 115, 111, 112, 32),
+            (112, 114, 110, 113, 28), (113, 114, 110, 111, 35), (111, 113, 109, 112, 40),
+            (112, 118, 111, 117, 78), (117, 121, 116, 120, 84), (120, 123, 119, 122, 74),
+            (122, 125, 120, 124, 68), (124, 126, 122, 123, 45), (123, 127, 122, 126, 70),
+            (126, 129, 125, 128, 76), (128, 130, 126, 129, 64), (129, 132, 128, 131, 72),
+            (131, 133, 129, 132, 68),
+        ]
+    if mode == "chop":
+        return [
+            (112, 115, 109, 113, 28), (113, 116, 110, 111, 24), (111, 114, 108, 113, 26),
+            (113, 115, 109, 110, 22), (110, 114, 108, 113, 25), (113, 116, 110, 111, 21),
+            (111, 114, 108, 112, 23), (112, 115, 109, 110, 20), (110, 114, 108, 113, 24),
+            (113, 115, 109, 111, 19), (111, 114, 108, 112, 22), (112, 115, 109, 110, 21),
+            (110, 114, 108, 113, 25), (113, 115, 109, 111, 20), (111, 114, 108, 112, 23),
+            (112, 115, 109, 113, 24),
+        ]
+    # Default: "atr" — calm narrow candles transitioning into wide volatile range
+    return [
+        (106, 107.5, 105, 106.5, 24), (106.5, 108, 105.5, 107, 22), (107, 108.2, 106, 107.2, 25),
+        (107.2, 108.5, 106.2, 106.8, 21), (106.8, 108, 105.8, 107.4, 23), (107.4, 108.8, 106.4, 107.8, 26),
+        (107.8, 109, 106.8, 108.1, 24), (108.1, 109.2, 107, 108.4, 27), (108.4, 114, 107.5, 113, 68),
+        (113, 118, 110, 116.5, 76), (116.5, 121, 112, 114, 82), (114, 122, 111, 120.5, 88),
+        (120.5, 126, 116, 124, 92), (124, 128, 118, 121, 85), (121, 129, 119, 127.5, 90),
+        (127.5, 131, 122, 129, 86),
+    ]
+
+
+def draw_pointer_chart_widget(base_img, box, mode="atr", progress=0.5, real_chart_path=None):
+    """
+    Draws a high-contrast dark analytical chart widget inside `box = (x1, y1, x2, y2)`
+    with an animated glowing pointer/stylus highlighting the exact concept being explained.
+    """
+    x1, y1, x2, y2 = box
+    w = max(200, x2 - x1)
+    h = max(180, y2 - y1)
+
+    overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(overlay)
+
+    # Panel background & subtle grid
+    d.rounded_rectangle([0, 0, w - 1, h - 1], radius=24, fill=(13, 19, 32, 255), outline=(52, 69, 102, 255), width=2)
+
+    if real_chart_path and os.path.exists(real_chart_path):
+        c_img = Image.open(real_chart_path).convert("RGBA")
+        pad = 12
+        cw, ch = w - pad * 2, h - pad * 2
+        c_img = c_img.resize((cw, ch))
+        overlay.paste(c_img, (pad, pad))
+        # Animated pointer sweeps across price action & target zone
+        px = int(pad + cw * (0.28 + 0.56 * progress))
+        py = int(pad + ch * (0.58 - 0.24 * math.sin(progress * math.pi * 0.85)))
+        label_txt = "Структура и уровни"
+    else:
+        candles = build_demo_candles(mode)
+        n = len(candles)
+        pad_l, pad_r, pad_t, pad_b = 28, 28, 46, 26
+        price_top = pad_t
+        price_bot = int(h * 0.72)
+        vol_top = price_bot + 14
+        vol_bot = h - pad_b
+
+        for gy in (price_top, (price_top + price_bot) // 2, price_bot):
+            d.line([(pad_l, gy), (w - pad_r, gy)], fill=(30, 41, 64, 255), width=1)
+
+        all_hi = max(c[1] for c in candles)
+        all_lo = min(c[2] for c in candles)
+        span = max(1e-6, all_hi - all_lo)
+        max_vol = max(c[4] for c in candles)
+
+        def p_to_y(val):
+            return int(price_bot - ((val - all_lo) / span) * (price_bot - price_top))
+
+        step_x = (w - pad_l - pad_r) / n
+        candle_w = max(8, int(step_x * 0.54))
+
+        pts_mid = []
+        for i, (op, hi, lo, cl, vol) in enumerate(candles):
+            cx = int(pad_l + (i + 0.5) * step_x)
+            y_hi, y_lo = p_to_y(hi), p_to_y(lo)
+            y_op, y_cl = p_to_y(op), p_to_y(cl)
+            is_bull = cl >= op
+            col = (16, 214, 132, 255) if is_bull else (248, 81, 104, 255)
+            d.line([(cx, y_hi), (cx, y_lo)], fill=col, width=3)
+            top_b, bot_b = min(y_op, y_cl), max(y_op, y_cl)
+            if bot_b - top_b < 4:
+                bot_b = top_b + 4
+            d.rounded_rectangle([cx - candle_w // 2, top_b, cx + candle_w // 2, bot_b], radius=3, fill=col)
+
+            vh = int((vol / max_vol) * (vol_bot - vol_top))
+            v_col = (16, 214, 132, 135) if is_bull else (248, 81, 104, 135)
+            d.rounded_rectangle([cx - candle_w // 2, vol_bot - vh, cx + candle_w // 2, vol_bot], radius=2, fill=v_col)
+            pts_mid.append((cx, (y_op + y_cl) // 2, y_hi, y_lo))
+
+        # Mode-specific annotations & pointer trajectory
+        if mode == "atr":
+            # Highlight narrow ATR vs wide ATR corridor
+            left_band_t = min(p[2] for p in pts_mid[:7]) - 8
+            left_band_b = max(p[3] for p in pts_mid[:7]) + 8
+            right_band_t = min(p[2] for p in pts_mid[9:]) - 8
+            right_band_b = max(p[3] for p in pts_mid[9:]) + 8
+            d.rounded_rectangle(
+                [pts_mid[0][0] - 12, left_band_t, pts_mid[6][0] + 12, left_band_b],
+                radius=10, fill=(56, 189, 248, 28), outline=(56, 189, 248, 160), width=2,
+            )
+            d.rounded_rectangle(
+                [pts_mid[9][0] - 12, right_band_t, pts_mid[-1][0] + 12, right_band_b],
+                radius=10, fill=(250, 204, 21, 32), outline=(250, 204, 21, 190), width=2,
+            )
+            start_pt = (pts_mid[3][0], (left_band_t + left_band_b) // 2)
+            end_pt = (pts_mid[12][0], (right_band_t + right_band_b) // 2)
+            px = int(start_pt[0] + (end_pt[0] - start_pt[0]) * progress)
+            py = int(start_pt[1] + (end_pt[1] - start_pt[1]) * progress)
+            label_txt = "ATR: узкий и широкий диапазон"
+        elif mode == "trend":
+            # Smooth trend line along higher lows + pointer gliding upward
+            trend_pts = [(pts_mid[i][0], pts_mid[i][3] + 8) for i in range(0, n, 3)]
+            d.line(trend_pts, fill=(56, 189, 248, 220), width=4)
+            idx_f = min(n - 1, progress * (n - 1))
+            i0 = int(idx_f)
+            i1 = min(n - 1, i0 + 1)
+            frac = idx_f - i0
+            px = int(pts_mid[i0][0] + (pts_mid[i1][0] - pts_mid[i0][0]) * frac)
+            py = int(pts_mid[i0][1] + (pts_mid[i1][1] - pts_mid[i0][1]) * frac)
+            label_txt = "1H структура: направление тренда"
+        elif mode == "volume":
+            # Highlight spike bar & volume surge at index 8 -> follow-through
+            spike_x = pts_mid[8][0]
+            d.rounded_rectangle(
+                [spike_x - candle_w, price_top - 4, spike_x + candle_w, vol_bot + 4],
+                radius=10, fill=(56, 189, 248, 30), outline=(56, 189, 248, 200), width=2,
+            )
+            if progress < 0.55:
+                t = progress / 0.55
+                px = int(pts_mid[4][0] + (spike_x - pts_mid[4][0]) * t)
+                py = int(pts_mid[4][1] + ((vol_top + vol_bot) // 2 - pts_mid[4][1]) * t)
+            else:
+                t = (progress - 0.55) / 0.45
+                px = int(spike_x + (pts_mid[13][0] - spike_x) * t)
+                py = int(((vol_top + vol_bot) // 2) + (pts_mid[13][1] - (vol_top + vol_bot) // 2) * t)
+            label_txt = "Всплеск объёма + импульс"
+        elif mode == "risk":
+            # Horizontal invalidation line (SL) & safe upward move
+            sl_y = p_to_y(109.5)
+            d.line([(pad_l, sl_y), (w - pad_r, sl_y)], fill=(248, 81, 104, 230), width=3)
+            d.rounded_rectangle(
+                [pts_mid[5][0] - 10, sl_y - 14, pts_mid[-1][0] + 10, sl_y + 14],
+                radius=8, fill=(248, 81, 104, 34),
+            )
+            px = int(pts_mid[5][0] + (pts_mid[13][0] - pts_mid[5][0]) * progress)
+            py = int(sl_y - 12 * math.sin(progress * math.pi))
+            label_txt = "Граница отмены сценария"
+        else:
+            # Sideways chop box
+            box_t = min(p[2] for p in pts_mid) - 6
+            box_b = max(p[3] for p in pts_mid) + 6
+            d.rounded_rectangle(
+                [pad_l + 6, box_t, w - pad_r - 6, box_b],
+                radius=12, fill=(148, 163, 184, 24), outline=(148, 163, 184, 150), width=2,
+            )
+            px = int(pts_mid[2][0] + (pts_mid[13][0] - pts_mid[2][0]) * progress)
+            py = int((box_t + box_b) // 2 + 16 * math.sin(progress * math.pi * 2))
+            label_txt = "Боковик: фильтр пропускает шум"
+
+        f_lbl = load_font(21, bold=True)
+        d.text((pad_l, 12), label_txt, fill=(148, 197, 255, 255), font=f_lbl)
+
+    # Draw glowing stylus/pointer tip + trail line at (px, py)
+    tail_x = max(24, px - 58)
+    tail_y = max(24, py - 46)
+    d.line([(tail_x, tail_y), (px, py)], fill=(56, 189, 248, 210), width=5)
+    d.ellipse([px - 28, py - 28, px + 28, py + 28], fill=(56, 189, 248, 55))
+    d.ellipse([px - 16, py - 16, px + 16, py + 16], fill=(56, 189, 248, 130), outline=(255, 255, 255, 240), width=3)
+    d.ellipse([px - 6, py - 6, px + 6, py + 6], fill=(255, 255, 255, 255))
+
+    base_rgba = base_img.convert("RGBA")
+    base_rgba.alpha_composite(overlay, (x1, y1))
+    return base_rgba.convert("RGB")
+
+
 def draw_tiktok_frame(
-    draw,
     width,
     height,
     step_idx,
@@ -1090,8 +1301,10 @@ def draw_tiktok_frame(
     body_text,
     footer_text,
     chart_path=None,
+    chart_mode=None,
+    pointer_progress=0.5,
 ):
-    """Renders a TikTok-safe 1080x1920 frame respecting top/bottom/right UI safe zones."""
+    """Renders a full-height TikTok-safe 1080x1920 frame with optional animated pointer chart."""
     bg_color = (11, 15, 25)
     card_color = (20, 27, 42)
     accent = (56, 189, 248)
@@ -1100,13 +1313,15 @@ def draw_tiktok_frame(
     text_main = (244, 247, 252)
     text_sub = (182, 194, 216)
 
-    left_x = 56
-    right_x = width - 116
-    content_w = right_x - left_x
-    top_y = 135
-    bottom_y = height - 320
+    img = Image.new("RGB", (width, height), bg_color)
+    draw = ImageDraw.Draw(img)
 
-    draw.rectangle([0, 0, width, height], fill=bg_color)
+    left_x = 52
+    right_x = width - 112
+    content_w = right_x - left_x
+    top_y = 120
+    bottom_y = height - 245
+
     draw_progress_bar(draw, width, step_idx, 3, accent)
 
     draw.rounded_rectangle(
@@ -1117,9 +1332,9 @@ def draw_tiktok_frame(
         width=2,
     )
 
-    inner_x = left_x + 40
-    inner_w = content_w - 80
-    cur_y = top_y + 38
+    inner_x = left_x + 38
+    inner_w = content_w - 76
+    cur_y = top_y + 34
 
     f_badge = load_font(26, bold=True)
     badge_clean = sanitize_canvas_text(badge_text).upper()
@@ -1127,55 +1342,128 @@ def draw_tiktok_frame(
     badge_w = (b_box[2] - b_box[0]) + 36
     draw.rounded_rectangle([inner_x, cur_y, inner_x + badge_w, cur_y + 48], radius=14, fill=accent_soft)
     draw.text((inner_x + 18, cur_y + 11), badge_clean, fill=accent, font=f_badge)
-    cur_y += 74
+    cur_y += 70
 
     headline_clean = sanitize_canvas_text(headline)
     f_head, wrapped_head = fit_text_to_box(
-        draw, headline_clean, max_width=inner_w, max_height=200, start_size=46, min_size=30, bold=True, line_spacing=12
+        draw, headline_clean, max_width=inner_w, max_height=190, start_size=46, min_size=30, bold=True, line_spacing=12
     )
     draw.multiline_text((inner_x, cur_y), wrapped_head, fill=text_main, font=f_head, spacing=12)
     head_bbox = draw.multiline_textbbox((inner_x, cur_y), wrapped_head, font=f_head, spacing=12)
-    cur_y = head_bbox[3] + 28
+    cur_y = head_bbox[3] + 24
+
+    has_chart = bool(chart_mode) or (bool(chart_path) and os.path.exists(chart_path))
+    footer_zone_y = bottom_y - 72
 
     body_clean = sanitize_canvas_text(body_text)
-    if chart_path and os.path.exists(chart_path):
-        c_img = Image.open(chart_path).convert("RGB")
-        target_chart_h = 460
-        c_w = int(c_img.width * (target_chart_h / max(1, c_img.height)))
-        if c_w > inner_w:
-            c_w = inner_w
-            target_chart_h = int(c_img.height * (c_w / max(1, c_img.width)))
-        c_img = c_img.resize((c_w, target_chart_h))
-        chart_x = inner_x + (inner_w - c_w) // 2
-        draw.rounded_rectangle(
-            [chart_x - 4, cur_y - 4, chart_x + c_w + 4, cur_y + target_chart_h + 4],
-            radius=16,
-            outline=border_col,
-            width=2,
+    if has_chart:
+        # Place concise text above and fill remaining lower card space with interactive chart
+        f_body, wrapped_body = fit_text_to_box(
+            draw, body_clean, max_width=inner_w, max_height=340, start_size=32, min_size=24, bold=False, line_spacing=15
         )
-        draw._image.paste(c_img, (chart_x, cur_y))
-        cur_y += target_chart_h + 26
-
-    avail_body_h = max(180, (bottom_y - 95) - cur_y)
-    f_body, wrapped_body = fit_text_to_box(
-        draw, body_clean, max_width=inner_w, max_height=avail_body_h, start_size=34, min_size=24, bold=False, line_spacing=18
-    )
-    draw.multiline_text((inner_x, cur_y), wrapped_body, fill=text_sub, font=f_body, spacing=18)
+        draw.multiline_text((inner_x, cur_y), wrapped_body, fill=text_sub, font=f_body, spacing=15)
+        body_bbox = draw.multiline_textbbox((inner_x, cur_y), wrapped_body, font=f_body, spacing=15)
+        chart_top = body_bbox[3] + 24
+        chart_bot = footer_zone_y - 20
+        if chart_bot - chart_top >= 200:
+            img = draw_pointer_chart_widget(
+                img,
+                (inner_x, chart_top, inner_x + inner_w, chart_bot),
+                mode=chart_mode or "atr",
+                progress=pointer_progress,
+                real_chart_path=chart_path,
+            )
+            draw = ImageDraw.Draw(img)
+    else:
+        avail_body_h = max(220, (footer_zone_y - 20) - cur_y)
+        f_body, wrapped_body = fit_text_to_box(
+            draw, body_clean, max_width=inner_w, max_height=avail_body_h, start_size=36, min_size=26, bold=False, line_spacing=22
+        )
+        draw.multiline_text((inner_x, cur_y), wrapped_body, fill=text_sub, font=f_body, spacing=22)
 
     footer_clean = sanitize_canvas_text(footer_text)
     f_foot, wrapped_foot = fit_text_to_box(
-        draw, footer_clean, max_width=inner_w, max_height=70, start_size=22, min_size=19, bold=False, line_spacing=6
+        draw, footer_clean, max_width=inner_w, max_height=66, start_size=22, min_size=19, bold=False, line_spacing=6
     )
-    draw.multiline_text((inner_x, bottom_y - 72), wrapped_foot, fill=text_sub, font=f_foot, spacing=6)
+    draw.multiline_text((inner_x, footer_zone_y), wrapped_foot, fill=text_sub, font=f_foot, spacing=6)
+    return img
+
+
+def render_animated_slide_segment(spec, step_idx, seg_dur, fps, out_mp4, tmp_dir):
+    """Renders a single slide segment with smooth pointer motion (if chart present) or subtle zoom."""
+    W, H = 1080, 1920
+    has_chart = bool(spec.get("chart_mode")) or (
+        bool(spec.get("chart_path")) and os.path.exists(spec.get("chart_path"))
+    )
+
+    if has_chart:
+        # Render keyframe sequence at 10 fps and interpolate/encode smoothly to 30 fps
+        anim_fps = 10
+        n_frames = max(12, int(round(seg_dur * anim_fps)))
+        frames_dir = os.path.join(tmp_dir, f"frames_s{step_idx}")
+        os.makedirs(frames_dir, exist_ok=True)
+        for f_idx in range(n_frames):
+            prog = f_idx / max(1, n_frames - 1)
+            # Ease-in-out movement for natural stylus/pointer motion
+            eased = prog * prog * (3.0 - 2.0 * prog)
+            frame_img = draw_tiktok_frame(
+                W, H,
+                step_idx=step_idx,
+                badge_text=spec["badge"],
+                headline=spec["headline"],
+                body_text=spec["body"],
+                footer_text=spec["footer"],
+                chart_path=spec.get("chart_path"),
+                chart_mode=spec.get("chart_mode"),
+                pointer_progress=eased,
+            )
+            frame_img.save(os.path.join(frames_dir, f"f_{f_idx:04d}.png"))
+
+        cmd = [
+            "ffmpeg", "-y",
+            "-framerate", str(anim_fps),
+            "-i", os.path.join(frames_dir, "f_%04d.png"),
+            "-vf", f"fps={fps},format=yuv420p",
+            "-c:v", "libx264",
+            "-preset", "veryfast",
+            "-crf", "22",
+            "-t", str(seg_dur),
+            out_mp4,
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        return res.returncode == 0
+    else:
+        static_p = os.path.join(tmp_dir, f"static_s{step_idx}.png")
+        img = draw_tiktok_frame(
+            W, H,
+            step_idx=step_idx,
+            badge_text=spec["badge"],
+            headline=spec["headline"],
+            body_text=spec["body"],
+            footer_text=spec["footer"],
+        )
+        img.save(static_p)
+        total_f = int(round(seg_dur * fps))
+        cmd = [
+            "ffmpeg", "-y",
+            "-i", static_p,
+            "-vf",
+            f"scale=2160:3840,zoompan=z='min(zoom+0.0004,1.045)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={total_f}:s={W}x{H}:fps={fps},format=yuv420p",
+            "-c:v", "libx264",
+            "-preset", "veryfast",
+            "-crf", "22",
+            "-t", str(seg_dur),
+            out_mp4,
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        return res.returncode == 0
 
 
 def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
     """
-    Renders each of the 3 slides with its own voiceover clip, dynamically matching
-    each slide's duration to its spoken audio so voice and visuals stay 100% synced
-    and no sentence is ever cut off.
+    Renders each of the 3 slides with its own voiceover clip and animated pointer chart,
+    dynamically matching each slide's duration to its spoken audio.
     """
-    W, H = 1080, 1920
     fps = 30
     fade_dur = 0.35
     tmp_dir = tempfile.mkdtemp(prefix="tt_reel_")
@@ -1185,28 +1473,11 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
         while len(specs) < 3:
             specs.append(specs[-1])
 
-        slide_files = []
+        video_segs = []
         audio_files = []
         slide_durations = []
 
         for idx, spec in enumerate(specs):
-            img = Image.new("RGB", (W, H), (11, 15, 25))
-            drw = ImageDraw.Draw(img)
-            draw_tiktok_frame(
-                drw,
-                W,
-                H,
-                step_idx=idx,
-                badge_text=spec["badge"],
-                headline=spec["headline"],
-                body_text=spec["body"],
-                footer_text=spec["footer"],
-                chart_path=spec.get("chart_path"),
-            )
-            img_p = os.path.join(tmp_dir, f"slide_{idx + 1}.png")
-            img.save(img_p)
-            slide_files.append(img_p)
-
             vo_text = sanitize_canvas_text(spec.get("voiceover", ""))
             raw_mp3 = os.path.join(tmp_dir, f"raw_vo_{idx + 1}.mp3")
             seg_wav = os.path.join(tmp_dir, f"seg_vo_{idx + 1}.wav")
@@ -1217,7 +1488,6 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
 
             if has_vo:
                 spoken_dur = get_media_duration(raw_mp3, default_dur=3.8)
-                # Keep slide visible slightly longer than speech + crossfade overlap
                 seg_dur = round(max(3.2, spoken_dur + 0.55), 2)
                 subprocess.run(
                     [
@@ -1244,10 +1514,15 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
                     text=True,
                 )
 
+            seg_mp4 = os.path.join(tmp_dir, f"seg_v_{idx + 1}.mp4")
+            if not render_animated_slide_segment(spec, idx, seg_dur, fps, seg_mp4, tmp_dir):
+                print(f"TikTok slide {idx + 1} render error")
+                return False
+
+            video_segs.append(seg_mp4)
             audio_files.append(seg_wav)
             slide_durations.append(seg_dur)
 
-        # Concatenate per-slide audio segments with tiny crossfade matching video xfade
         merged_audio = os.path.join(tmp_dir, "merged_vo.wav")
         a_cmd = [
             "ffmpeg", "-y",
@@ -1266,33 +1541,18 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
             return False
 
         d0, d1, d2 = slide_durations
-        f0 = int(round(d0 * fps))
-        f1 = int(round(d1 * fps))
-        f2 = int(round(d2 * fps))
         off1 = round(d0 - fade_dur, 3)
         off2 = round(off1 + d1 - fade_dur, 3)
 
-        filter_complex = (
-            f"[0:v]scale=2160:3840,"
-            f"zoompan=z='min(zoom+0.00045,1.05)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={f0}:s={W}x{H}:fps={fps},"
-            f"setsar=1[v0];"
-            f"[1:v]scale=2160:3840,"
-            f"zoompan=z='min(zoom+0.00035,1.055)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={f1}:s={W}x{H}:fps={fps},"
-            f"setsar=1[v1];"
-            f"[2:v]scale=2160:3840,"
-            f"zoompan=z='min(zoom+0.00045,1.05)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={f2}:s={W}x{H}:fps={fps},"
-            f"setsar=1[v2];"
-            f"[v0][v1]xfade=transition=fade:duration={fade_dur}:offset={off1}[v01];"
-            f"[v01][v2]xfade=transition=fade:duration={fade_dur}:offset={off2},format=yuv420p[v]"
-        )
-
         v_cmd = [
             "ffmpeg", "-y",
-            "-i", slide_files[0],
-            "-i", slide_files[1],
-            "-i", slide_files[2],
+            "-i", video_segs[0],
+            "-i", video_segs[1],
+            "-i", video_segs[2],
             "-i", merged_audio,
-            "-filter_complex", filter_complex,
+            "-filter_complex",
+            f"[0:v][1:v]xfade=transition=fade:duration={fade_dur}:offset={off1}[v01];"
+            f"[v01][2:v]xfade=transition=fade:duration={fade_dur}:offset={off2},format=yuv420p[v]",
             "-map", "[v]",
             "-map", "3:a",
             "-c:v", "libx264",
@@ -1310,7 +1570,7 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
             print(f"TikTok ffmpeg error: {res.stderr}")
             return False
         total_dur = round(off2 + d2, 1)
-        print(f"TikTok reel rendered cleanly ({total_dur}s, per-slide synced).")
+        print(f"TikTok reel rendered cleanly ({total_dur}s, per-slide synced + pointer chart).")
         return os.path.exists(video_path) and os.path.getsize(video_path) > 0
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -1321,7 +1581,7 @@ def generate_educational_reel(
     video_path="tiktok_reel.mp4",
     caption_path="tiktok_caption.txt",
 ):
-    """Format A (RU): Calm educational framework with 1-to-1 per-slide voiceover sync."""
+    """Format A (RU): Calm educational framework with 1-to-1 per-slide voiceover sync & pointer chart."""
     disclaimer = "Учебный обзор рынка. Не является финансовой рекомендацией."
     slides = []
     for s in card_item["slides"]:
@@ -1331,6 +1591,7 @@ def generate_educational_reel(
             "body": s["body"],
             "voiceover": s["voiceover"],
             "footer": disclaimer,
+            "chart_mode": s.get("chart_mode"),
         })
 
     if not render_tiktok_video_isolated(slides, video_path=video_path):
@@ -1360,7 +1621,7 @@ def generate_market_structure_reel(
     video_path="tiktok_reel.mp4",
     caption_path="tiktok_caption.txt",
 ):
-    """Format B (RU): Real crypto chart breakdown with 1-to-1 per-slide voiceover sync."""
+    """Format B (RU): Real crypto chart breakdown with animated pointer & 1-to-1 voiceover sync."""
     clean_symbol = symbol.split("/")[0].upper()
     if clean_symbol not in MAJOR_CRYPTO_BASES:
         clean_symbol = "BTC"
@@ -1384,14 +1645,14 @@ def generate_market_structure_reel(
                     f"Смотрим на объёмы, индикаторы и структуру волатильности."
                 ),
                 "footer": disclaimer,
+                "chart_mode": "trend",
             },
             {
                 "badge": "Показатели графика",
                 "headline": f"{clean_symbol}: метрики и диапазон",
                 "body": (
                     f"- Объём к средней: x{vol_ratio:.1f}\n"
-                    f"- RSI (14): {rsi_val:.1f}\n"
-                    f"- ADX (14): {adx_txt}\n"
+                    f"- RSI (14): {rsi_val:.1f} | ADX (14): {adx_txt}\n"
                     f"- Опорный уровень: {fmt_price(entry)}"
                 ),
                 "voiceover": (
