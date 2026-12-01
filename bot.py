@@ -81,7 +81,10 @@ QUIET_CARD_INTERVAL_HOURS = 4
 DIGEST_STATE_FILE = ".last_digest_slot.txt"
 SIGNALS_STATE_FILE = ".active_signals.json"
 
-# Whitelist of 50 liquid crypto bases across signals, digests, and reports
+# True: allow only MAJOR_CRYPTO_BASES; False: all liquid crypto USDT perps minus EXCLUDED_BASES
+STRICT_CRYPTO_WHITELIST = False
+
+# Whitelist of liquid crypto bases across signals, digests, and reports
 MAJOR_CRYPTO_BASES = {
     "BTC", "ETH", "SOL", "BNB", "XRP", "ADA", "DOGE", "AVAX", "LINK", "DOT",
     "SUI", "APT", "NEAR", "FIL", "LTC", "BCH", "ETC", "ATOM", "UNI", "AAVE",
@@ -90,14 +93,20 @@ MAJOR_CRYPTO_BASES = {
     "LDO", "MKR", "COMP", "SNX", "DYDX", "GMX", "PENDLE", "ENA", "JUP", "PYTH",
 }
 
-# Excluded non-crypto, commodities, stocks, and low-cap/noisy tickers
+# Excluded non-crypto (stocks, equities, ETFs, commodities, FX) and non-tradable/noisy tickers
 EXCLUDED_BASES = {
-    "TQQQ", "SQQQ", "SPY", "QQQ", "IWM", "DIA",
+    # Equities / ETFs / stock-linked tickers seen on perps
+    "BE", "DRAM", "MU",
+    "TQQQ", "SQQQ", "SPY", "QQQ", "IWM", "DIA", "USO", "CRWV",
     "NVDA", "GOOGL", "GOOG", "INTC", "MRVL", "MSTR", "AAPL", "MSFT", "AMZN", "META",
     "TSLA", "AMD", "PLTR", "COIN", "HOOD", "NFLX", "BABA", "CRM", "ORCL",
-    "XAU", "XAG", "GOLD", "SILVER", "WTI", "BRENT", "OIL", "NATGAS",
-    "CRCL", "ANTHROPIC", "UNITREE", "LITE", "SPACEX", "OPENAI", "XAI",
+    # Commodities / metals / energy
+    "XAU", "XAG", "XPT", "XPD", "GOLD", "SILVER", "WTI", "BRENT", "OIL", "NATGAS",
+    # Private / pre-IPO / non-standard symbols
+    "CRCL", "ANTHROPIC", "UNITREE", "LITE", "SPACEX", "SPCX", "OPENAI", "XAI",
+    # Fiat currencies
     "EUR", "GBP", "JPY", "CHF", "CAD", "AUD",
+    # Low-cap / noisy tickers
     "BTW", "SNXX", "WLFI", "BZ",
 }
 
@@ -510,9 +519,11 @@ def is_valid_crypto_perp(symbol, market=None, require_major=False):
     if not symbol.endswith("/USDT:USDT"):
         return False
     base = symbol.split("/")[0].upper()
+    if not re.fullmatch(r"[A-Z0-9]{2,12}", base):
+        return False
     if base in EXCLUDED_BASES:
         return False
-    if require_major and base not in MAJOR_CRYPTO_BASES:
+    if (STRICT_CRYPTO_WHITELIST or require_major) and base not in MAJOR_CRYPTO_BASES:
         return False
     if market is not None:
         if market.get("active") is False:
@@ -2594,8 +2605,9 @@ def run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols):
     else:
         print("[WARN] ffmpeg not found")
 
+    mode_label = "STRICT_WHITELIST" if STRICT_CRYPTO_WHITELIST else "DYNAMIC_CRYPTO_PERP"
     print(f"[OK] TikTok voice: {TIKTOK_TTS_VOICE} | Windows: edu >= {TIKTOK_EDU_START_HOUR_UTC}:00 UTC, structure >= {TIKTOK_STRUCTURE_START_HOUR_UTC}:00 UTC")
-    print(f"[OK] Liquid crypto pairs >= ${MIN_24H_VOLUME:,}: {len(symbols)}, min TP1: {MIN_TP1_PCT}%")
+    print(f"[OK] Liquid crypto pairs ({mode_label}) >= ${MIN_24H_VOLUME:,}: {len(symbols)}, min TP1: {MIN_TP1_PCT}%")
     print(f"[OK] Exchange lists — Binance: {len(binance_coins)}, Bybit: {len(bybit_coins)}, MEXC: {len(mexc_coins)}")
     print("=== END DIAGNOSTICS ===")
 
