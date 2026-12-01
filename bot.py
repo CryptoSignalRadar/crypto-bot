@@ -422,32 +422,62 @@ def enrich_indicators(df):
     return out
 
 
-def detect_signal_direction(row):
+def evaluate_row_filters(row, drop_stats=None):
+    """Evaluates entry filters on a candle row and optionally records the first rejection reason."""
     vol_ma = row["vol_ma20"]
     atr = row["atr"]
-    if pd.isna(vol_ma) or pd.isna(atr) or pd.isna(row["rsi"]) or vol_ma == 0:
+    rsi_val = row["rsi"]
+    if pd.isna(vol_ma) or pd.isna(atr) or pd.isna(rsi_val) or float(vol_ma) <= 0:
+        if drop_stats is not None:
+            drop_stats["na_ind"] = drop_stats.get("na_ind", 0) + 1
         return None
 
     adx_val = row.get("adx", pd.NA)
     if REQUIRE_ADX_FILTER and pd.notna(adx_val) and float(adx_val) < MIN_ADX:
+        if drop_stats is not None:
+            drop_stats["low_adx"] = drop_stats.get("low_adx", 0) + 1
         return None
 
     vol_ratio = float(row["volume"]) / float(vol_ma)
     if vol_ratio < VOLUME_SPIKE_MULT:
+        if drop_stats is not None:
+            drop_stats["low_vol"] = drop_stats.get("low_vol", 0) + 1
         return None
 
     candle_range = float(row["high"]) - float(row["low"])
     if candle_range <= 0:
-        return None
-    body_ratio = abs(float(row["close"]) - float(row["open"])) / candle_range
-    if body_ratio < MIN_BODY_RATIO:
+        if drop_stats is not None:
+            drop_stats["zero_range"] = drop_stats.get("zero_range", 0) + 1
         return None
 
-    if row["close"] > row["open"] and 45 < row["rsi"] < 72:
-        return "LONG"
-    if row["close"] < row["open"] and 28 < row["rsi"] < 55:
-        return "SHORT"
+    body_ratio = abs(float(row["close"]) - float(row["open"])) / candle_range
+    if body_ratio < MIN_BODY_RATIO:
+        if drop_stats is not None:
+            drop_stats["small_body"] = drop_stats.get("small_body", 0) + 1
+        return None
+
+    rsi_f = float(rsi_val)
+    if row["close"] > row["open"]:
+        if 45 < rsi_f < 72:
+            return "LONG"
+        if drop_stats is not None:
+            drop_stats["rsi_range"] = drop_stats.get("rsi_range", 0) + 1
+        return None
+
+    if row["close"] < row["open"]:
+        if 28 < rsi_f < 55:
+            return "SHORT"
+        if drop_stats is not None:
+            drop_stats["rsi_range"] = drop_stats.get("rsi_range", 0) + 1
+        return None
+
+    if drop_stats is not None:
+        drop_stats["doji"] = drop_stats.get("doji", 0) + 1
     return None
+
+
+def detect_signal_direction(row):
+    return evaluate_row_filters(row, drop_stats=None)
 
 
 def get_htf_trend_state(symbol, cache=None):
@@ -2598,6 +2628,8 @@ def analyze_market():
         candidate_signals = []
         x_wins = []
         seen_symbols = set()
+        drop_stats = {}
+        vol_snapshots = []
 
         print(f"Scanning {len(symbols)} liquid crypto pairs...")
 
@@ -2612,8 +2644,9 @@ def analyze_market():
 
                 last = df.iloc[-2]
                 vol_ma = last["vol_ma20"]
-                if pd.notna(vol_ma) and vol_ma > 0:
+                if pd.notna(vol_ma) and float(vol_ma) > 0:
                     vol_ratio = float(last["volume"]) / float(vol_ma)
+                    vol_snapshots.append((symbol.split("/")[0], vol_ratio))
                     if vol_ratio >= RADAR_SPIKE_MULT and float(last["open"]) > 0:
                         chg_15m = ((float(last["close"]) - float(last["open"])) / float(last["open"])) * 100
                         radar_hits.append({
@@ -2625,12 +2658,13 @@ def analyze_market():
                 if symbol in seen_symbols:
                     continue
 
-                direction = detect_signal_direction(last)
+                direction = evaluate_row_filters(last, drop_stats=drop_stats)
                 if not direction:
                     continue
 
                 htf_dir, htf_text = get_htf_trend_state(symbol)
                 if REQUIRE_HTF_TREND and htf_dir in ("LONG", "SHORT") and htf_dir != direction:
+                    drop_stats["htf_mismatch"] = drop_stats.get("htf_mismatch", 0) + 1
                     continue
 
                 vol_ratio = float(last["volume"]) / float(last["vol_ma20"])
@@ -2638,6 +2672,7 @@ def analyze_market():
                 entry = float(last["close"])
                 sl, tp1, tp2, tp3 = calc_levels(entry, atr, direction)
                 if not has_valid_tp1_distance(entry, tp1):
+                    drop_stats["small_tp1"] = drop_stats.get("small_tp1", 0) + 1
                     continue
 
                 seen_symbols.add(symbol)
@@ -2650,6 +2685,14 @@ def analyze_market():
             except Exception as e:
                 print(f"Error processing {symbol}: {e}")
                 continue
+
+        if drop_stats:
+            stats_str = ", ".join(f"{k}={v}" for k, v in sorted(drop_stats.items()))
+            print(f"Filter drop breakdown: {stats_str}")
+        if vol_snapshots:
+            vol_snapshots.sort(key=lambda item: item[1], reverse=True)
+            top_vol_str = ", ".join(f"{sym}:x{vr:.2f}" for sym, vr in vol_snapshots[:5])
+            print(f"Top vol ratios (last closed 15m): {top_vol_str}")
 
         candidate_signals.sort(key=lambda item: item["vol_ratio"], reverse=True)
         for sig in candidate_signals[:MAX_SIGNALS_PER_RUN]:
