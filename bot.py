@@ -54,12 +54,12 @@ X_ACCESS_TOKEN_SECRET = (os.environ.get("X_ACCESS_TOKEN_SECRET") or "").strip()
 ENABLE_X_AUTO_POST = False
 X_VIDEO_MIN_PROFIT_PCT = 3.5
 
-# Voiceover settings: English for X, Russian voice for TikTok with fallback
+# Voiceover settings: English for X, energetic Russian voice for TikTok with fallback
 TTS_VOICE = "en-US-AndrewNeural"
 TTS_RATE = "-4%"
 TIKTOK_TTS_VOICE = (os.environ.get("TIKTOK_TTS_VOICE") or "ru-RU-SvetlanaNeural").strip()
 TIKTOK_TTS_FALLBACK_VOICE = "ru-RU-DmitryNeural"
-TIKTOK_TTS_RATE = (os.environ.get("TIKTOK_TTS_RATE") or "+6%").strip()
+TIKTOK_TTS_RATE = (os.environ.get("TIKTOK_TTS_RATE") or "+20%").strip()
 
 TIMEFRAME = "15m"
 HTF_TIMEFRAME = "1h"
@@ -110,7 +110,7 @@ EXCLUDED_BASES = {
     "BTW", "SNXX", "WLFI", "BZ",
 }
 
-# TikTok reels settings — scanner & chart focused, 15-20s fast rhythm
+# TikTok reels settings — scanner & chart focused, fast rhythm
 ENABLE_TIKTOK_REELS = True
 ENABLE_TIKTOK_AUTO_POST = True
 ENABLE_TIKTOK_DAILY_EDU_REEL = False
@@ -212,6 +212,23 @@ def clean_url(raw_url):
             return u
     except ValueError:
         return None
+    return None
+
+
+def build_signal_permalink(message_id):
+    if not message_id:
+        return None
+    msg_num = int(message_id)
+    ch = str(CHANNEL_ID or "").strip()
+    if ch.startswith("@"):
+        return f"https://t.me/{ch[1:]}/{msg_num}"
+    cleaned_tg = clean_url(TG_CHANNEL_URL)
+    if cleaned_tg:
+        base = cleaned_tg.rstrip("/")
+        if re.match(r"^https://t\.me/[A-Za-z0-9_]+$", base):
+            return f"{base}/{msg_num}"
+    if ch.startswith("-100") and ch[4:].isdigit():
+        return f"https://t.me/c/{ch[4:]}/{msg_num}"
     return None
 
 
@@ -646,7 +663,6 @@ def wrap_text_lines(draw, text, font, max_width):
 
 def _format_voiceover_for_tts(raw_text):
     txt = str(raw_text)
-    txt = re.sub(r"(?<=\d)\.(?=\d)", ",", txt)
     txt = re.sub(r"\s+", " ", txt).strip()
     return txt
 
@@ -718,7 +734,7 @@ def generate_voiceover_audio(
 
     last_err = None
     for v_name in voices_to_try:
-        for r_try in (use_rate, "+0%"):
+        for r_try in (use_rate, "+12%"):
             for attempt in range(2):
                 try:
                     if _run_tts_attempt(spoken_text, audio_path, v_name, r_try):
@@ -1119,7 +1135,7 @@ def publish_digest_to_x(digest_html_text):
 
 
 # =====================================================================
-# TIKTOK FAST SCANNER & REAL CHART REELS (15-20s, DENSE & SHARP)
+# TIKTOK FAST SCANNER & REAL CHART REELS (SYNCED & ENERGETIC)
 # =====================================================================
 
 def sanitize_canvas_text(raw_text):
@@ -1208,7 +1224,7 @@ def draw_fast_scanner_frame(
         sb = draw.textbbox((0, 0), stat_txt, font=f_stat)
         sw = sb[2] - sb[0]
         sh = sb[3] - sb[1]
-        shift_x = int((1.0 - progress) * 32)
+        shift_x = int((1.0 - progress) * 24)
         draw.text((left_x + shift_x, cur_y), stat_txt, fill=fg, font=f_stat)
         draw.rounded_rectangle(
             [left_x + shift_x, cur_y + sh + 12, left_x + shift_x + min(max_w, max(140, sw)), cur_y + sh + 20],
@@ -1235,7 +1251,7 @@ def draw_fast_scanner_frame(
         cw = max_w
         ch = min(avail_h, int(c_raw.height * (cw / max(1, c_raw.width))))
 
-        zoom = 1.0 + 0.05 * progress
+        zoom = 1.0 + 0.04 * progress
         crop_w = int(c_raw.width / zoom)
         crop_h = int(c_raw.height / zoom)
         max_ox = max(0, c_raw.width - crop_w)
@@ -1306,7 +1322,7 @@ def render_fast_segment(spec, step_idx, seg_dur, fps, out_mp4, tmp_dir):
 
 def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
     fps = 30
-    cut_dur = 0.08
+    cut_dur = 0.06
     tmp_dir = tempfile.mkdtemp(prefix="tt_fast_")
 
     try:
@@ -1328,21 +1344,25 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
             )
 
             if has_vo:
-                spoken_dur = get_media_duration(raw_mp3, default_dur=4.5)
-                seg_dur = round(max(4.4, min(7.6, spoken_dur + 0.55)), 2)
-                subprocess.run(
+                spoken_dur = get_media_duration(raw_mp3, default_dur=4.0)
+                seg_dur = round(max(3.6, spoken_dur + 0.35), 2)
+                a_prep = subprocess.run(
                     [
                         "ffmpeg", "-y",
                         "-i", raw_mp3,
-                        "-af", f"apad=whole_dur={seg_dur}",
+                        "-af", f"apad=pad_dur=0.45",
                         "-ar", "44100", "-ac", "2",
+                        "-t", str(seg_dur),
                         seg_wav,
                     ],
                     capture_output=True,
                     text=True,
                 )
+                if a_prep.returncode != 0:
+                    print(f"TikTok audio prep error slide {idx + 1}: {a_prep.stderr}")
+                    return False
             else:
-                seg_dur = 5.0
+                seg_dur = 4.2
                 subprocess.run(
                     [
                         "ffmpeg", "-y",
@@ -1463,8 +1483,8 @@ def generate_volume_spike_reel(
                     "Разбираем график и уровни",
                 ],
                 "voiceover": (
-                    f"Сканер отметил всплеск объёма икс {vol_ratio:.1f} по {clean_symbol} на 15 минутках. "
-                    f"RSI — {rsi_val:.1f}, ADX — {adx_txt}."
+                    f"{clean_symbol}, объём x{vol_ratio:.1f} на 15m! "
+                    f"RSI {rsi_val:.1f}, ADX {adx_txt}."
                 ),
                 "footer": disclaimer,
                 "is_bull": is_bull,
@@ -1479,8 +1499,8 @@ def generate_volume_spike_reel(
                     sanitize_canvas_text(htf_text)[:34],
                 ],
                 "voiceover": (
-                    f"Опорный уровень — {fmt_price(entry)}. Первая цель — {fmt_price(tp1)}. "
-                    f"Граница отмены — {fmt_price(sl)}."
+                    f"Вход {fmt_price(entry)}, цель {fmt_price(tp1)}, "
+                    f"стоп {fmt_price(sl)}."
                 ),
                 "footer": disclaimer,
                 "chart_path": tmp_chart,
@@ -1501,8 +1521,7 @@ def generate_volume_spike_reel(
                     "Не входим без границы стопа",
                 ],
                 "voiceover": (
-                    "Проверяем старший контекст, ждём закрепления и держим стоп. "
-                    "Учебный разбор, не совет."
+                    "Смотрим старший тренд и держим жёсткий стоп. Не совет."
                 ),
                 "footer": disclaimer,
                 "is_bull": is_bull,
@@ -1563,8 +1582,8 @@ def generate_market_structure_reel(
                     "Смотрим уровни на графике",
                 ],
                 "voiceover": (
-                    f"Разбор {clean_symbol} на 15 минутках: объём икс {vol_ratio:.1f}, "
-                    f"RSI — {rsi_val:.1f}, ADX — {adx_txt}."
+                    f"{clean_symbol} на 15m: объём x{vol_ratio:.1f}, "
+                    f"RSI {rsi_val:.1f}, ADX {adx_txt}!"
                 ),
                 "footer": disclaimer,
                 "is_bull": is_bull,
@@ -1579,8 +1598,8 @@ def generate_market_structure_reel(
                     f"SL отмена: {fmt_price(sl)}",
                 ],
                 "voiceover": (
-                    f"Опорная зона — {fmt_price(entry)}. Первая цель — {fmt_price(tp1)}. "
-                    f"Граница отмены — {fmt_price(sl)}."
+                    f"Зона {fmt_price(entry)}, цель {fmt_price(tp1)}, "
+                    f"отмена {fmt_price(sl)}."
                 ),
                 "footer": disclaimer,
                 "chart_path": tmp_chart,
@@ -1601,8 +1620,7 @@ def generate_market_structure_reel(
                     "Сохраняем разбор для практики",
                 ],
                 "voiceover": (
-                    "Не гонимся за свечой, смотрим тренд и держим риск под контролем. "
-                    "Учебный обзор."
+                    "Без FOMO: сверяем тренд и контролируем риск."
                 ),
                 "footer": disclaimer,
                 "is_bull": is_bull,
@@ -1713,7 +1731,7 @@ def dispatch_tiktok_draft(video_path="tiktok_reel.mp4", caption_path="tiktok_cap
 
     msg_text = (
         f"🎬 <b>ЧЕРНОВИК ДЛЯ TIKTOK ГОТОВ (RU)</b>\n\n"
-        f"<b>Режим:</b> {TIKTOK_PUBLISH_MODE} (сканер + график, 15–20с)\n\n"
+        f"<b>Режим:</b> {TIKTOK_PUBLISH_MODE} (сканер + график, синхронизировано)\n\n"
         f"<b>Описание:</b>\n<code>{tt_caption}</code>"
     )
 
@@ -1965,6 +1983,7 @@ def post_channel_message(text, reply_to_message_id=None):
         "chat_id": CHANNEL_ID,
         "text": text,
         "parse_mode": "HTML",
+        "disable_web_page_preview": True,
     }
     if reply_to_message_id:
         msg_id = int(reply_to_message_id)
@@ -1977,6 +1996,17 @@ def post_channel_message(text, reply_to_message_id=None):
 
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     return requests.post(url, json=body, timeout=20)
+
+
+def _format_signal_ref_line(clean_symbol, direction, entry, reply_to_message_id):
+    link = build_signal_permalink(reply_to_message_id)
+    if link:
+        return (
+            f"🔗 <b>Entry Signal:</b> <a href=\"{link}\">#{clean_symbol} {direction} @ {fmt_price(entry)}</a>"
+        )
+    if reply_to_message_id:
+        return f"🔗 <b>Entry Signal:</b> #{clean_symbol} {direction} (msg #{int(reply_to_message_id)})"
+    return f"🔗 <b>Entry Signal:</b> #{clean_symbol} {direction}"
 
 
 def send_tp_report(symbol, direction, entry, target_price, tp_num, reply_to_message_id=None):
@@ -1996,8 +2026,11 @@ def send_tp_report(symbol, direction, entry, target_price, tp_num, reply_to_mess
         status_line = "<b>Status:</b> Final target TP3 hit — move completed in full."
         advice = "All signal targets reached; trade closed in profit."
 
+    ref_line = _format_signal_ref_line(clean_symbol, direction, entry, reply_to_message_id)
+
     text = (
-        f"✅ <b>TRADE UPDATE: #{clean_symbol} ({direction})</b>\n\n"
+        f"✅ <b>TRADE UPDATE: #{clean_symbol} ({direction})</b>\n"
+        f"{ref_line}\n\n"
         f"📌 {status_line}\n"
         f"🎯 <b>TP{tp_num}:</b> <code>{fmt_price(target_price)}</code>\n"
         f"💰 <b>Entry:</b> <code>{fmt_price(entry)}</code>\n"
@@ -2015,9 +2048,11 @@ def send_tp_report(symbol, direction, entry, target_price, tp_num, reply_to_mess
 def send_sl_report(symbol, direction, entry, sl_price, reply_to_message_id=None):
     clean_symbol = symbol.split("/")[0]
     loss_pct = abs((sl_price - entry) / entry) * 100
+    ref_line = _format_signal_ref_line(clean_symbol, direction, entry, reply_to_message_id)
 
     text = (
-        f"🛑 <b>RISK UPDATE: #{clean_symbol} ({direction})</b>\n\n"
+        f"🛑 <b>RISK UPDATE: #{clean_symbol} ({direction})</b>\n"
+        f"{ref_line}\n\n"
         f"📌 <b>Status:</b> Stopped out at SL before TP1.\n"
         f"❌ <b>SL:</b> <code>{fmt_price(sl_price)}</code>\n"
         f"💰 <b>Entry:</b> <code>{fmt_price(entry)}</code>\n"
@@ -2316,28 +2351,34 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
     reports_sent = 0
     last_closed = df.iloc[-2]
     prev_closed = df.iloc[-3] if len(df) >= 3 else None
-    start_idx = max(21, len(df) - 50)
+    ts_to_idx = {int(ts): idx for idx, ts in enumerate(df["timestamp"])}
 
-    for i in range(start_idx, len(df) - 2):
-        row = df.iloc[i]
-        direction = detect_signal_direction(row)
-        if not direction:
+    for sig_key, sig_rec in list(signals_state.items()):
+        if not isinstance(sig_rec, dict) or sig_rec.get("symbol") != symbol:
             continue
 
-        entry = float(row["close"])
-        atr = float(row["atr"])
-        sl, tp1, tp2, tp3 = calc_levels(entry, atr, direction)
-        if not has_valid_tp1_distance(entry, tp1):
+        direction = sig_rec.get("direction")
+        candle_ts = int(sig_rec.get("candle_ts") or 0)
+        entry = float(sig_rec.get("entry") or 0)
+        tp1 = float(sig_rec.get("tp1") or 0)
+        tp2 = float(sig_rec.get("tp2") or 0)
+        tp3 = float(sig_rec.get("tp3") or 0)
+        sl = float(sig_rec.get("sl") or 0)
+
+        if direction not in ("LONG", "SHORT") or entry <= 0 or candle_ts not in ts_to_idx:
             continue
 
-        candle_ts = int(row["timestamp"])
-        sig_key = f"{symbol}:{direction}:{candle_ts}"
-        sig_rec = signals_state.get(sig_key, {})
+        sig_idx = ts_to_idx[candle_ts]
+        if sig_idx >= len(df) - 2:
+            continue
+
         reply_msg_id = sig_rec.get("message_id")
         reported_events = set(sig_rec.get("reported", []))
-        vol_ratio = float(row["volume"]) / float(row["vol_ma20"])
+        vol_ratio = float(sig_rec.get("vol_ratio") or 1.0)
+        rsi_val = float(sig_rec.get("rsi") or 50.0)
+        adx_val = sig_rec.get("adx", pd.NA)
 
-        sub = df.iloc[i + 1 : len(df) - 2]
+        sub = df.iloc[sig_idx + 1 : len(df) - 2]
         if direction == "LONG":
             sl_before = not sub.empty and (sub["low"].min() <= sl)
             hit_tp1_before = not sub.empty and (sub["high"].max() >= tp1)
@@ -2366,7 +2407,7 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
                         "symbol": symbol, "df": df, "direction": direction,
                         "entry": entry, "tp1": tp1, "tp2": tp2, "tp3": tp3, "sl": sl,
                         "tp_num": 3, "target_price": tp3, "profit_pct": profit_pct,
-                        "vol_ratio": vol_ratio, "rsi": float(row["rsi"]), "adx": row.get("adx", pd.NA),
+                        "vol_ratio": vol_ratio, "rsi": rsi_val, "adx": adx_val,
                     })
                     print(f"TP3 report sent: {symbol}")
             elif last_closed["high"] >= tp2 and not hit_tp2_before and "tp2" not in reported_events:
@@ -2379,7 +2420,7 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
                         "symbol": symbol, "df": df, "direction": direction,
                         "entry": entry, "tp1": tp1, "tp2": tp2, "tp3": tp3, "sl": sl,
                         "tp_num": 2, "target_price": tp2, "profit_pct": profit_pct,
-                        "vol_ratio": vol_ratio, "rsi": float(row["rsi"]), "adx": row.get("adx", pd.NA),
+                        "vol_ratio": vol_ratio, "rsi": rsi_val, "adx": adx_val,
                     })
                     print(f"TP2 report sent: {symbol}")
             elif last_closed["high"] >= tp1 and not hit_tp1_before and "tp1" not in reported_events:
@@ -2416,7 +2457,7 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
                         "symbol": symbol, "df": df, "direction": direction,
                         "entry": entry, "tp1": tp1, "tp2": tp2, "tp3": tp3, "sl": sl,
                         "tp_num": 3, "target_price": tp3, "profit_pct": profit_pct,
-                        "vol_ratio": vol_ratio, "rsi": float(row["rsi"]), "adx": row.get("adx", pd.NA),
+                        "vol_ratio": vol_ratio, "rsi": rsi_val, "adx": adx_val,
                     })
                     print(f"TP3 report sent: {symbol}")
             elif last_closed["low"] <= tp2 and not hit_tp2_before and "tp2" not in reported_events:
@@ -2429,7 +2470,7 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
                         "symbol": symbol, "df": df, "direction": direction,
                         "entry": entry, "tp1": tp1, "tp2": tp2, "tp3": tp3, "sl": sl,
                         "tp_num": 2, "target_price": tp2, "profit_pct": profit_pct,
-                        "vol_ratio": vol_ratio, "rsi": float(row["rsi"]), "adx": row.get("adx", pd.NA),
+                        "vol_ratio": vol_ratio, "rsi": rsi_val, "adx": adx_val,
                     })
                     print(f"TP2 report sent: {symbol}")
             elif last_closed["low"] <= tp1 and not hit_tp1_before and "tp1" not in reported_events:
@@ -2539,7 +2580,7 @@ def analyze_market():
 
         for symbol in symbols:
             try:
-                ohlcv = exchange.fetch_ohlcv(symbol, timeframe=TIMEFRAME, limit=110)
+                ohlcv = exchange.fetch_ohlcv(symbol, timeframe=TIMEFRAME, limit=180)
                 df = enrich_indicators(
                     pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"])
                 )
@@ -2613,8 +2654,20 @@ def analyze_market():
                 if msg_id is not None:
                     signals_sent += 1
                     sig_key = f"{sig['symbol']}:{sig['direction']}:{sig['candle_ts']}"
-                    existing = signals_state.get(sig_key, {})
+                    existing = signals_state.get(sig_key, {}) if isinstance(signals_state.get(sig_key), dict) else {}
+                    adx_num = float(sig["adx"]) if pd.notna(sig.get("adx")) else None
                     signals_state[sig_key] = {
+                        "symbol": sig["symbol"],
+                        "direction": sig["direction"],
+                        "candle_ts": int(sig["candle_ts"]),
+                        "entry": float(sig["entry"]),
+                        "tp1": float(sig["tp1"]),
+                        "tp2": float(sig["tp2"]),
+                        "tp3": float(sig["tp3"]),
+                        "sl": float(sig["sl"]),
+                        "vol_ratio": float(sig["vol_ratio"]),
+                        "rsi": float(sig["rsi"]),
+                        "adx": adx_num,
                         "message_id": msg_id,
                         "reported": existing.get("reported", []),
                     }
