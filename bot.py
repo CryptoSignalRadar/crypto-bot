@@ -43,7 +43,7 @@ X_API_KEY = (os.environ.get("X_API_KEY") or "").strip()
 X_API_SECRET = (os.environ.get("X_API_SECRET") or "").strip()
 X_ACCESS_TOKEN = (os.environ.get("X_ACCESS_TOKEN") or "").strip()
 X_ACCESS_TOKEN_SECRET = (os.environ.get("X_ACCESS_TOKEN_SECRET") or "").strip()
-ENABLE_X_AUTO_POST = True
+ENABLE_X_AUTO_POST = False
 X_VIDEO_MIN_PROFIT_PCT = 3.5  # Attach voiced breakdown video to X for TP3 or >= 3.5% wins
 
 # Voiceover settings: English for X, Russian female voice for TikTok with fallback
@@ -59,11 +59,11 @@ MIN_24H_VOLUME = 10_000_000
 MIN_TP1_PCT = 0.7  # Minimum TP1 distance (%) to cover fees and slippage
 
 # Tuned entry filters (~5-8 high-conviction setups per day)
-VOLUME_SPIKE_MULT = 3.6
-MIN_BODY_RATIO = 0.45
+VOLUME_SPIKE_MULT = 2.4
+MIN_BODY_RATIO = 0.42
 REQUIRE_HTF_TREND = True
 REQUIRE_ADX_FILTER = True
-MIN_ADX = 24.0
+MIN_ADX = 20.0
 MAX_SIGNALS_PER_RUN = 3
 
 # Activity radar — throttled and high-threshold
@@ -443,9 +443,9 @@ def detect_signal_direction(row):
     if body_ratio < MIN_BODY_RATIO:
         return None
 
-    if row["close"] > row["open"] and 48 < row["rsi"] < 65:
+    if row["close"] > row["open"] and 45 < row["rsi"] < 72:
         return "LONG"
-    if row["close"] < row["open"] and 35 < row["rsi"] < 52:
+    if row["close"] < row["open"] and 28 < row["rsi"] < 55:
         return "SHORT"
     return None
 
@@ -574,15 +574,26 @@ def build_compact_signal_buttons(clean_symbol, binance_coins, bybit_coins, mexc_
     return {"inline_keyboard": [row]} if row else None
 
 
+def estimate_usdt_volume(ticker_entry, market_entry=None):
+    last_px = float(ticker_entry.get("last") or 0)
+    base_vol = float(ticker_entry.get("baseVolume") or 0)
+    quote_vol = float(ticker_entry.get("quoteVolume") or 0)
+    contract_size = float((market_entry or {}).get("contractSize") or 1.0)
+    if base_vol > 0 and last_px > 0:
+        return base_vol * last_px
+    if quote_vol > 0 and contract_size > 1.0 and last_px > 0:
+        return quote_vol * contract_size * last_px
+    return quote_vol
+
+
 def get_top_symbols(tickers, markets=None):
     symbols = []
     markets = markets or {}
     for s, d in tickers.items():
-        if not is_valid_crypto_perp(s, markets.get(s), require_major=True):
+        mkt = markets.get(s)
+        if not is_valid_crypto_perp(s, mkt, require_major=False):
             continue
-        vol = float(d.get("quoteVolume") or 0)
-        if vol == 0:
-            vol = float(d.get("baseVolume") or 0) * float(d.get("last") or 0)
+        vol = estimate_usdt_volume(d, mkt)
         if vol >= MIN_24H_VOLUME:
             symbols.append(s)
     return symbols
@@ -1117,8 +1128,6 @@ def publish_digest_to_x(digest_html_text):
     if not (X_API_KEY and X_API_SECRET and X_ACCESS_TOKEN and X_ACCESS_TOKEN_SECRET):
         print("X API credentials not set — skipping X digest post.")
         return False
-
-    run_x_auth_probe()
 
     clean_txt = strip_html_tags(digest_html_text).strip()
     tg_link = clean_url(TG_CHANNEL_URL) or "https://t.me/CryptoSignalRadar2026"
@@ -2169,7 +2178,7 @@ def collect_period_tp_stats(symbols, lookback_bars=LOOKBACK_24H_BARS):
     htf_cache = {}
 
     for symbol in symbols:
-        if not is_valid_crypto_perp(symbol, require_major=True):
+        if not is_valid_crypto_perp(symbol, require_major=False):
             continue
         try:
             ohlcv = exchange.fetch_ohlcv(symbol, timeframe=TIMEFRAME, limit=fetch_limit)
@@ -2261,6 +2270,10 @@ def format_tp_line(label, hits, total):
 
 
 def send_scheduled_digests(tickers, symbols):
+    if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
+        print("Manual run (workflow_dispatch): skipping scheduled digest to avoid duplicates.")
+        return False, False
+
     now_utc = datetime.now(timezone.utc)
     is_morning = 8 <= now_utc.hour <= 10
     is_weekly = now_utc.weekday() == 6 and (18 <= now_utc.hour <= 20)
@@ -2368,7 +2381,7 @@ def send_scheduled_digests(tickers, symbols):
 
 
 def check_past_signals_tp(df, symbol, x_wins, signals_state):
-    if not is_valid_crypto_perp(symbol, require_major=True):
+    if not is_valid_crypto_perp(symbol, require_major=False):
         return 0
 
     reports_sent = 0
@@ -2552,7 +2565,7 @@ def run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols):
         print("[WARN] ffmpeg not found")
 
     print(f"[OK] TikTok voice: {TIKTOK_TTS_VOICE} | Windows: edu >= {TIKTOK_EDU_START_HOUR_UTC}:00 UTC, structure >= {TIKTOK_STRUCTURE_START_HOUR_UTC}:00 UTC")
-    print(f"[OK] Major crypto pairs >= ${MIN_24H_VOLUME:,}: {len(symbols)}, min TP1: {MIN_TP1_PCT}%")
+    print(f"[OK] Liquid crypto pairs >= ${MIN_24H_VOLUME:,}: {len(symbols)}, min TP1: {MIN_TP1_PCT}%")
     print(f"[OK] Exchange lists — Binance: {len(binance_coins)}, Bybit: {len(bybit_coins)}, MEXC: {len(mexc_coins)}")
     print("=== END DIAGNOSTICS ===")
 
@@ -2586,7 +2599,7 @@ def analyze_market():
         x_wins = []
         seen_symbols = set()
 
-        print(f"Scanning {len(symbols)} major crypto pairs...")
+        print(f"Scanning {len(symbols)} liquid crypto pairs...")
 
         for symbol in symbols:
             try:
