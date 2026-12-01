@@ -57,8 +57,36 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -f .active_signals.json .last_digest_slot.txt .last_radar_ts.txt .last_edu_reel_date.txt .last_tt_structure_date.txt || true
+
+          STATE_FILES=".active_signals.json .last_digest_slot.txt .last_radar_ts.txt .last_edu_reel_date.txt .last_tt_structure_date.txt"
+
+          # Backup runtime state files before rebasing onto latest remote HEAD
+          TMP_STATE_DIR=$(mktemp -d)
+          for f in $STATE_FILES; do
+            if [ -f "$f" ]; then
+              cp "$f" "$TMP_STATE_DIR/"
+            fi
+          done
+
+          git fetch origin main || true
+          git rebase origin/main || git rebase --abort || true
+
+          # Restore runtime state files generated during this run
+          for f in $STATE_FILES; do
+            if [ -f "$TMP_STATE_DIR/$f" ]; then
+              cp "$TMP_STATE_DIR/$f" "./$f"
+            fi
+          done
+          rm -rf "$TMP_STATE_DIR"
+
+          git add -f $STATE_FILES || true
           if ! git diff --staged --quiet; then
             git commit -m "chore: update bot state [skip ci]"
-            git push
+            if ! git push; then
+              git pull --rebase --autostash origin main || true
+              git push
+            fi
+            echo "State files persisted to remote."
+          else
+            echo "No state changes to persist."
           fi
