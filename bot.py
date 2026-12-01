@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import os
 import re
 import shutil
@@ -9,6 +10,9 @@ import time
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 
+os.environ.setdefault("MPLCONFIGDIR", "/tmp/mplconfig")
+logging.getLogger("matplotlib").setLevel(logging.ERROR)
+
 import ccxt
 import edge_tts
 import mplfinance as mpf
@@ -17,6 +21,11 @@ import pandas_ta as ta
 import requests
 import tweepy
 from PIL import Image, ImageDraw, ImageFont
+
+try:
+    from gtts import gTTS
+except Exception:
+    gTTS = None
 
 try:
     from requests_oauthlib import OAuth1
@@ -45,12 +54,12 @@ X_ACCESS_TOKEN_SECRET = (os.environ.get("X_ACCESS_TOKEN_SECRET") or "").strip()
 ENABLE_X_AUTO_POST = False
 X_VIDEO_MIN_PROFIT_PCT = 3.5
 
-# Voiceover settings: English for X, Russian female voice for TikTok with fallback
+# Voiceover settings: English for X, Russian voice for TikTok with fallback
 TTS_VOICE = "en-US-AndrewNeural"
 TTS_RATE = "-4%"
 TIKTOK_TTS_VOICE = (os.environ.get("TIKTOK_TTS_VOICE") or "ru-RU-SvetlanaNeural").strip()
 TIKTOK_TTS_FALLBACK_VOICE = "ru-RU-DmitryNeural"
-TIKTOK_TTS_RATE = (os.environ.get("TIKTOK_TTS_RATE") or "+10%").strip()
+TIKTOK_TTS_RATE = (os.environ.get("TIKTOK_TTS_RATE") or "+6%").strip()
 
 TIMEFRAME = "15m"
 HTF_TIMEFRAME = "1h"
@@ -508,7 +517,7 @@ def generate_chart(df, symbol, entry, tp1, tp2, tp3, sl, filename="chart.png"):
 
 
 def generate_scanner_dark_chart(df, symbol, entry, tp1, sl, filename="tt_scanner_chart.png"):
-    plot_df = df.tail(40).copy()
+    plot_df = df.tail(36).copy()
     plot_df.index = pd.to_datetime(plot_df["timestamp"], unit="ms")
 
     mc = mpf.make_marketcolors(
@@ -521,9 +530,9 @@ def generate_scanner_dark_chart(df, symbol, entry, tp1, sl, filename="tt_scanner
     style = mpf.make_mpf_style(
         base_mpf_style="nightclouds",
         marketcolors=mc,
-        facecolor="#0B0F19",
+        facecolor="#0A0F1A",
         edgecolor="#1E293B",
-        figcolor="#0B0F19",
+        figcolor="#0A0F1A",
         gridcolor="#162033",
         gridstyle="--",
         y_on_right=True,
@@ -534,7 +543,7 @@ def generate_scanner_dark_chart(df, symbol, entry, tp1, sl, filename="tt_scanner
         hlines=[entry, tp1, sl],
         colors=["#38BDF8", "#10E08C", "#FF4E68"],
         linestyle="--",
-        linewidths=1.3,
+        linewidths=1.35,
     )
 
     fig, axes = mpf.plot(
@@ -544,18 +553,19 @@ def generate_scanner_dark_chart(df, symbol, entry, tp1, sl, filename="tt_scanner
         style=style,
         hlines=hlines,
         returnfig=True,
-        figsize=(10, 6.2),
+        figsize=(10, 7.2),
     )
 
     ax_p = axes[0]
     x_end = len(plot_df) - 1
+    # Place level tags on right-side axis margin so candles stay unobstructed
     for val, lbl, col in [
         (entry, f"ENTRY {fmt_price(entry)}", "#38BDF8"),
         (tp1, f"TP1 {fmt_price(tp1)}", "#10E08C"),
         (sl, f"SL {fmt_price(sl)}", "#FF4E68"),
     ]:
         ax_p.text(
-            0.02,
+            0.985,
             val,
             f" {lbl} ",
             transform=ax_p.get_yaxis_transform(),
@@ -564,11 +574,12 @@ def generate_scanner_dark_chart(df, symbol, entry, tp1, sl, filename="tt_scanner
             fontsize=8.5,
             fontweight="bold",
             va="center",
-            ha="left",
+            ha="right",
+            zorder=7,
         )
-    ax_p.scatter([x_end], [float(plot_df["close"].iloc[-1])], color="#FACC15", s=38, zorder=6)
+    ax_p.scatter([x_end], [float(plot_df["close"].iloc[-1])], color="#FACC15", s=44, zorder=8)
 
-    fig.savefig(filename, dpi=180, bbox_inches="tight", facecolor="#0B0F19")
+    fig.savefig(filename, dpi=180, bbox_inches="tight", facecolor="#0A0F1A")
 
 
 def load_font(size, bold=False):
@@ -634,6 +645,14 @@ def wrap_text_lines(draw, text, font, max_width):
     return "\n".join(lines)
 
 
+def _format_voiceover_for_tts(raw_text):
+    txt = str(raw_text)
+    # Replace decimal dots between digits with commas so TTS pronounces decimals cleanly
+    txt = re.sub(r"(?<=\d)\.(?=\d)", ",", txt)
+    txt = re.sub(r"\s+", " ", txt).strip()
+    return txt
+
+
 async def _synthesize_tts_async(text, audio_path, voice, rate):
     communicate = edge_tts.Communicate(text=text, voice=voice, rate=rate)
     await communicate.save(audio_path)
@@ -644,6 +663,20 @@ def _run_tts_attempt(text, audio_path, voice, rate):
         os.remove(audio_path)
     asyncio.run(_synthesize_tts_async(text, audio_path, voice, rate))
     return os.path.exists(audio_path) and os.path.getsize(audio_path) > 0
+
+
+def _run_gtts_fallback(text, audio_path):
+    if gTTS is None:
+        return False
+    try:
+        if os.path.exists(audio_path):
+            os.remove(audio_path)
+        tts = gTTS(text=text, lang="ru", slow=False)
+        tts.save(audio_path)
+        return os.path.exists(audio_path) and os.path.getsize(audio_path) > 0
+    except Exception as e:
+        print(f"gTTS fallback error: {e}")
+        return False
 
 
 def get_media_duration(media_path, default_dur=4.0):
@@ -674,6 +707,10 @@ def generate_voiceover_audio(
     voice=None,
     rate=None,
 ):
+    spoken_text = _format_voiceover_for_tts(narration_text)
+    if not spoken_text:
+        return False
+
     primary_voice = (voice or TTS_VOICE or "en-US-AndrewNeural").strip()
     use_rate = (rate or TTS_RATE or "-3%").strip()
 
@@ -683,15 +720,20 @@ def generate_voiceover_audio(
 
     last_err = None
     for v_name in voices_to_try:
-        for attempt in range(2):
-            try:
-                if _run_tts_attempt(narration_text, audio_path, v_name, use_rate):
-                    if v_name != primary_voice:
-                        print(f"TTS succeeded via fallback voice: {v_name}")
-                    return True
-            except Exception as e:
-                last_err = e
-                time.sleep(0.8 * (attempt + 1))
+        for r_try in (use_rate, "+0%"):
+            for attempt in range(2):
+                try:
+                    if _run_tts_attempt(spoken_text, audio_path, v_name, r_try):
+                        if v_name != primary_voice:
+                            print(f"TTS succeeded via fallback voice: {v_name}")
+                        return True
+                except Exception as e:
+                    last_err = e
+                    time.sleep(1.0 * (attempt + 1))
+
+    if primary_voice.startswith("ru-RU") and _run_gtts_fallback(spoken_text, audio_path):
+        print("TTS succeeded via gTTS fallback.")
+        return True
 
     print(f"TTS voiceover fallback (silent audio): {last_err}")
     return False
@@ -1079,7 +1121,7 @@ def publish_digest_to_x(digest_html_text):
 
 
 # =====================================================================
-# TIKTOK FAST SCANNER & REAL CHART REELS (15-20s, BOLD MINIMALISM)
+# TIKTOK FAST SCANNER & REAL CHART REELS (15-20s, DENSE & SHARP)
 # =====================================================================
 
 def sanitize_canvas_text(raw_text):
@@ -1094,7 +1136,7 @@ def sanitize_canvas_text(raw_text):
     return txt.strip()
 
 
-def fit_text_to_box(draw, text, max_width, max_height, start_size=48, min_size=28, bold=True, line_spacing=10):
+def fit_text_to_box(draw, text, max_width, max_height, start_size=50, min_size=30, bold=True, line_spacing=10):
     for size in range(start_size, min_size - 1, -2):
         font = load_font(size, bold=bold)
         wrapped = wrap_text_lines(draw, text, font, max_width)
@@ -1106,8 +1148,24 @@ def fit_text_to_box(draw, text, max_width, max_height, start_size=48, min_size=2
     return font, wrapped
 
 
-def _draw_accent_bar(draw, x, y, w, h, color):
-    draw.rounded_rectangle([x, y, x + w, y + h], radius=4, fill=color)
+def _draw_metric_strip(draw, left_x, y, max_w, metrics, accent):
+    if not metrics:
+        return y
+    cols = len(metrics)
+    gap = 16
+    tile_w = (max_w - gap * (cols - 1)) // cols
+    tile_h = 132
+    f_lbl = load_font(20, bold=True)
+    f_val = load_font(34, bold=True)
+
+    for i, (lbl, val, col) in enumerate(metrics):
+        x1 = left_x + i * (tile_w + gap)
+        x2 = x1 + tile_w
+        draw.rounded_rectangle([x1, y, x2, y + tile_h], radius=16, fill=(15, 22, 36), outline=col, width=2)
+        draw.text((x1 + 16, y + 16), sanitize_canvas_text(lbl).upper(), fill=(148, 163, 184), font=f_lbl)
+        draw.text((x1 + 16, y + 58), sanitize_canvas_text(val), fill=col, font=f_val)
+
+    return y + tile_h + 24
 
 
 def draw_fast_scanner_frame(
@@ -1120,6 +1178,7 @@ def draw_fast_scanner_frame(
     bullets,
     footer_text,
     chart_path=None,
+    metrics=None,
     is_bull=True,
     progress=0.5,
 ):
@@ -1128,65 +1187,57 @@ def draw_fast_scanner_frame(
     cyan = (56, 189, 248)
     amber = (250, 204, 21)
     fg = (248, 250, 252)
-    muted = (156, 170, 194)
+    muted = (166, 180, 204)
 
     img = Image.new("RGB", (width, height), bg)
     draw = ImageDraw.Draw(img)
 
-    # Subtle ambient glow accent in top-right (borderless)
-    glow_r = int(260 + 40 * progress)
-    glow_layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    gd = ImageDraw.Draw(glow_layer)
-    gx, gy = width - 90, 150
     glow_col = accent if step_idx == 0 else (cyan if step_idx == 1 else amber)
-    gd.ellipse([gx - glow_r, gy - glow_r, gx + glow_r, gy + glow_r], fill=(glow_col[0], glow_col[1], glow_col[2], 24))
-    img = Image.alpha_composite(img.convert("RGBA"), glow_layer).convert("RGB")
-    draw = ImageDraw.Draw(img)
-
     draw_progress_bar(draw, width, step_idx, 3, glow_col)
 
-    # Safe horizontal bounds leaving space for TikTok right-side icons
-    left_x = 46
-    right_x = width - 94
+    left_x = 44
+    right_x = width - 92
     max_w = right_x - left_x
-    cur_y = 84
+    cur_y = 82
 
-    # Kicker + big bold stat on top
     f_kick = load_font(26, bold=True)
-    kick_txt = sanitize_canvas_text(kicker).upper()
-    draw.text((left_x, cur_y), kick_txt, fill=glow_col, font=f_kick)
+    draw.text((left_x, cur_y), sanitize_canvas_text(kicker).upper(), fill=glow_col, font=f_kick)
     cur_y += 42
 
     if big_stat:
-        f_stat = load_font(86, bold=True)
+        f_stat = load_font(92, bold=True)
         stat_txt = sanitize_canvas_text(big_stat)
         sb = draw.textbbox((0, 0), stat_txt, font=f_stat)
         sw = sb[2] - sb[0]
         sh = sb[3] - sb[1]
-        # Snap-in horizontal motion
-        shift_x = int((1.0 - progress) * 42)
+        shift_x = int((1.0 - progress) * 32)
         draw.text((left_x + shift_x, cur_y), stat_txt, fill=fg, font=f_stat)
-        _draw_accent_bar(draw, left_x + shift_x, cur_y + sh + 12, min(max_w, max(120, sw)), 7, glow_col)
-        cur_y += sh + 34
+        draw.rounded_rectangle(
+            [left_x + shift_x, cur_y + sh + 12, left_x + shift_x + min(max_w, max(140, sw)), cur_y + sh + 20],
+            radius=4,
+            fill=glow_col,
+        )
+        cur_y += sh + 36
 
-    # Punchy headline
     f_head, w_head = fit_text_to_box(
-        draw, sanitize_canvas_text(headline), max_w, 165, start_size=46, min_size=32, bold=True, line_spacing=8
+        draw, sanitize_canvas_text(headline), max_w, 150, start_size=48, min_size=34, bold=True, line_spacing=8
     )
     draw.multiline_text((left_x, cur_y), w_head, fill=fg, font=f_head, spacing=8)
     hb = draw.multiline_textbbox((left_x, cur_y), w_head, font=f_head, spacing=8)
-    cur_y = hb[3] + 24
+    cur_y = hb[3] + 22
+
+    if metrics:
+        cur_y = _draw_metric_strip(draw, left_x, cur_y, max_w, metrics, glow_col)
 
     bottom_limit = height - 210
 
     if chart_path and os.path.exists(chart_path):
         c_raw = Image.open(chart_path).convert("RGB")
-        avail_h = max(360, bottom_limit - cur_y - 165)
+        avail_h = max(460, bottom_limit - cur_y - 175)
         cw = max_w
         ch = min(avail_h, int(c_raw.height * (cw / max(1, c_raw.width))))
 
-        # Dynamic crop/pan across real chart
-        zoom = 1.0 + 0.06 * progress
+        zoom = 1.0 + 0.05 * progress
         crop_w = int(c_raw.width / zoom)
         crop_h = int(c_raw.height / zoom)
         max_ox = max(0, c_raw.width - crop_w)
@@ -1195,27 +1246,25 @@ def draw_fast_scanner_frame(
         cropped = c_raw.crop((ox, oy, ox + crop_w, oy + crop_h)).resize((cw, ch), Image.Resampling.LANCZOS)
 
         img.paste(cropped, (left_x, cur_y))
-        cur_y += ch + 24
+        cur_y += ch + 22
 
-    # Short fast lines appearing sequentially
     clean_items = [sanitize_canvas_text(b) for b in (bullets or []) if sanitize_canvas_text(b)]
     if clean_items:
         shown = max(1, min(len(clean_items), int(progress * len(clean_items)) + 1))
-        f_line = load_font(34, bold=True)
+        f_line = load_font(38, bold=True)
         for idx in range(shown):
-            if cur_y + 52 > bottom_limit:
+            if cur_y + 56 > bottom_limit:
                 break
             is_curr = (idx == shown - 1)
             col = amber if is_curr else muted
             prefix = "▸ " if is_curr else "· "
             w_item = wrap_text_lines(draw, prefix + clean_items[idx], f_line, max_w)
-            draw.multiline_text((left_x, cur_y), w_item, fill=col, font=f_line, spacing=6)
-            ib = draw.multiline_textbbox((left_x, cur_y), w_item, font=f_line, spacing=6)
-            cur_y = ib[3] + 14
+            draw.multiline_text((left_x, cur_y), w_item, fill=col, font=f_line, spacing=8)
+            ib = draw.multiline_textbbox((left_x, cur_y), w_item, font=f_line, spacing=8)
+            cur_y = ib[3] + 18
 
     f_foot = load_font(22, bold=False)
-    foot_txt = sanitize_canvas_text(footer_text)
-    draw.text((left_x, height - 190), foot_txt, fill=muted, font=f_foot)
+    draw.text((left_x, height - 190), sanitize_canvas_text(footer_text), fill=muted, font=f_foot)
     return img
 
 
@@ -1237,6 +1286,7 @@ def render_fast_segment(spec, step_idx, seg_dur, fps, out_mp4, tmp_dir):
             bullets=spec.get("bullets", []),
             footer_text=spec["footer"],
             chart_path=spec.get("chart_path"),
+            metrics=spec.get("metrics"),
             is_bull=spec.get("is_bull", True),
             progress=p,
         )
@@ -1281,12 +1331,12 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
 
             if has_vo:
                 spoken_dur = get_media_duration(raw_mp3, default_dur=4.5)
-                seg_dur = round(max(3.8, min(6.8, spoken_dur + 0.25)), 2)
+                seg_dur = round(max(4.0, min(6.6, spoken_dur + 0.25)), 2)
                 subprocess.run(
                     [
                         "ffmpeg", "-y",
                         "-i", raw_mp3,
-                        "-af", f"atempo=1.06,apad=whole_dur={seg_dur}",
+                        "-af", f"apad=whole_dur={seg_dur}",
                         "-ar", "44100", "-ac", "2",
                         "-t", str(seg_dur),
                         seg_wav,
@@ -1405,13 +1455,18 @@ def generate_volume_spike_reel(
                 "kicker": f"СКАНЕР • {TIMEFRAME} • {direction}",
                 "big_stat": f"VOL x{vol_ratio:.1f}",
                 "headline": f"#{clean_symbol}: всплеск объёма",
+                "metrics": [
+                    ("VOL", f"x{vol_ratio:.1f}", "#10E08C" if is_bull else "#FF4E68"),
+                    ("RSI", f"{rsi_val:.1f}", "#38BDF8"),
+                    ("ADX", adx_txt, "#FACC15"),
+                ],
                 "bullets": [
-                    f"Объём выше нормы в {vol_ratio:.1f}x",
-                    f"RSI {rsi_val:.1f} / ADX {adx_txt}",
-                    "Смотрим график и уровни",
+                    f"Активность в {vol_ratio:.1f}x выше нормы",
+                    "Фильтр объёма сработал на 15m",
+                    "Разбираем график и уровни",
                 ],
                 "voiceover": (
-                    f"Сканер зафиксировал объём икс {vol_ratio:.1f} по {clean_symbol} на пятнадцати минутках. "
+                    f"Сканер отметил всплеск объёма икс {vol_ratio:.1f} по {clean_symbol} на 15 минутках. "
                     f"RSI {rsi_val:.1f}, ADX {adx_txt}."
                 ),
                 "footer": disclaimer,
@@ -1420,15 +1475,15 @@ def generate_volume_spike_reel(
             {
                 "kicker": f"ГРАФИК #{clean_symbol}",
                 "big_stat": fmt_price(entry),
-                "headline": "Опорный уровень и цели",
+                "headline": "Уровни на графике",
                 "bullets": [
-                    f"TP1: {fmt_price(tp1)}",
-                    f"SL: {fmt_price(sl)}",
-                    sanitize_canvas_text(htf_text)[:36],
+                    f"TP1 цель: {fmt_price(tp1)}",
+                    f"SL отмена: {fmt_price(sl)}",
+                    sanitize_canvas_text(htf_text)[:34],
                 ],
                 "voiceover": (
-                    f"Опорная зона {fmt_price(entry)}, цель один {fmt_price(tp1)}, "
-                    f"отмена на {fmt_price(sl)}."
+                    f"Опорный уровень {fmt_price(entry)}, цель один {fmt_price(tp1)}, "
+                    f"граница отмены {fmt_price(sl)}."
                 ),
                 "footer": disclaimer,
                 "chart_path": tmp_chart,
@@ -1438,13 +1493,18 @@ def generate_volume_spike_reel(
                 "kicker": "РИСК-КОНТРОЛЬ",
                 "big_stat": "1–2%",
                 "headline": "Правила разбора импульса",
+                "metrics": [
+                    ("TF", TIMEFRAME, "#38BDF8"),
+                    ("RISK", "1–2%", "#10E08C"),
+                    ("STOP", "HARD", "#FF4E68"),
+                ],
                 "bullets": [
-                    "Сверяем 1H контекст",
+                    "Сверяем старший таймфрейм 1H",
                     "Ждём закрепления объёма",
-                    "Стоп задан заранее",
+                    "Не входим без границы стопа",
                 ],
                 "voiceover": (
-                    "Проверяем старший фон, ждём закрепления и держим стоп. "
+                    "Проверяем старший контекст, ждём закрепления и держим стоп. "
                     "Учебный разбор, не совет."
                 ),
                 "footer": disclaimer,
@@ -1495,13 +1555,18 @@ def generate_market_structure_reel(
                 "kicker": f"РАЗБОР ГРАФИКА • {TIMEFRAME}",
                 "big_stat": f"#{clean_symbol}",
                 "headline": "Импульс, объём и тренд",
+                "metrics": [
+                    ("VOL", f"x{vol_ratio:.1f}", "#10E08C" if is_bull else "#FF4E68"),
+                    ("RSI", f"{rsi_val:.1f}", "#38BDF8"),
+                    ("ADX", adx_txt, "#FACC15"),
+                ],
                 "bullets": [
                     f"Объём: x{vol_ratio:.1f} к средней",
-                    f"RSI: {rsi_val:.1f} | ADX: {adx_txt}",
-                    "Разбираем структуру на графике",
+                    "Оцениваем структуру импульса",
+                    "Смотрим уровни на графике",
                 ],
                 "voiceover": (
-                    f"Разбор {clean_symbol} на пятнадцати минутках: объём икс {vol_ratio:.1f}, "
+                    f"Разбор {clean_symbol} на 15 минутках: объём икс {vol_ratio:.1f}, "
                     f"RSI {rsi_val:.1f}, ADX {adx_txt}."
                 ),
                 "footer": disclaimer,
@@ -1513,11 +1578,11 @@ def generate_market_structure_reel(
                 "headline": "Ключевые точки на графике",
                 "bullets": [
                     f"Зона: {fmt_price(entry)}",
-                    f"TP1: {fmt_price(tp1)}",
-                    f"SL: {fmt_price(sl)}",
+                    f"TP1 цель: {fmt_price(tp1)}",
+                    f"SL отмена: {fmt_price(sl)}",
                 ],
                 "voiceover": (
-                    f"Зона {fmt_price(entry)}, ориентир TP1 {fmt_price(tp1)}, "
+                    f"Опорная зона {fmt_price(entry)}, цель один {fmt_price(tp1)}, "
                     f"граница отмены {fmt_price(sl)}."
                 ),
                 "footer": disclaimer,
@@ -1528,10 +1593,15 @@ def generate_market_structure_reel(
                 "kicker": "ДИСЦИПЛИНА",
                 "big_stat": "БЕЗ FOMO",
                 "headline": "Что важно перед входом",
+                "metrics": [
+                    ("1H", "CONTEXT", "#38BDF8"),
+                    ("NOISE", "FILTER", "#FACC15"),
+                    ("RISK", "STRICT", "#10E08C"),
+                ],
                 "bullets": [
                     "Не входим в пустой флэт",
-                    "Смотрим 1H направление",
-                    "Сохраняем разбор для себя",
+                    "Сверяем старший таймфрейм",
+                    "Сохраняем разбор для практики",
                 ],
                 "voiceover": (
                     "Не гонимся за свечой, смотрим тренд и держим риск под контролем. "
