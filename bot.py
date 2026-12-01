@@ -1,6 +1,5 @@
 import asyncio
 import json
-import math
 import os
 import re
 import shutil
@@ -51,7 +50,7 @@ TTS_VOICE = "en-US-AndrewNeural"
 TTS_RATE = "-4%"
 TIKTOK_TTS_VOICE = (os.environ.get("TIKTOK_TTS_VOICE") or "ru-RU-SvetlanaNeural").strip()
 TIKTOK_TTS_FALLBACK_VOICE = "ru-RU-DmitryNeural"
-TIKTOK_TTS_RATE = (os.environ.get("TIKTOK_TTS_RATE") or "+4%").strip()
+TIKTOK_TTS_RATE = (os.environ.get("TIKTOK_TTS_RATE") or "+10%").strip()
 
 TIMEFRAME = "15m"
 HTF_TIMEFRAME = "1h"
@@ -81,10 +80,8 @@ QUIET_CARD_INTERVAL_HOURS = 4
 DIGEST_STATE_FILE = ".last_digest_slot.txt"
 SIGNALS_STATE_FILE = ".active_signals.json"
 
-# True: allow only MAJOR_CRYPTO_BASES; False: all liquid crypto USDT perps minus EXCLUDED_BASES
 STRICT_CRYPTO_WHITELIST = False
 
-# Whitelist of liquid crypto bases across signals, digests, and reports
 MAJOR_CRYPTO_BASES = {
     "BTC", "ETH", "SOL", "BNB", "XRP", "ADA", "DOGE", "AVAX", "LINK", "DOT",
     "SUI", "APT", "NEAR", "FIL", "LTC", "BCH", "ETC", "ATOM", "UNI", "AAVE",
@@ -93,7 +90,6 @@ MAJOR_CRYPTO_BASES = {
     "LDO", "MKR", "COMP", "SNX", "DYDX", "GMX", "PENDLE", "ENA", "JUP", "PYTH",
 }
 
-# Excluded non-crypto (stocks, equities, ETFs, commodities, FX) and non-tradable/noisy tickers
 EXCLUDED_BASES = {
     "BE", "DRAM", "MU",
     "TQQQ", "SQQQ", "SPY", "QQQ", "IWM", "DIA", "USO", "CRWV",
@@ -105,18 +101,16 @@ EXCLUDED_BASES = {
     "BTW", "SNXX", "WLFI", "BZ",
 }
 
-# TikTok reels settings — wide UTC windows (>=) so delayed cron runs never miss a slot
+# TikTok reels settings — scanner & chart focused, 15-20s fast rhythm
 ENABLE_TIKTOK_REELS = True
 ENABLE_TIKTOK_AUTO_POST = True
-ENABLE_TIKTOK_DAILY_EDU_REEL = True
-ENABLE_TIKTOK_STRUCTURE_REEL = True
+ENABLE_TIKTOK_DAILY_EDU_REEL = False
 ENABLE_TIKTOK_VOLUME_REEL = True
-TIKTOK_EDU_START_HOUR_UTC = 11
-TIKTOK_VOLUME_START_HOUR_UTC = 14
-TIKTOK_STRUCTURE_START_HOUR_UTC = 16
-EDU_REEL_STATE_FILE = ".last_edu_reel_date.txt"
-TT_STRUCTURE_STATE_FILE = ".last_tt_structure_date.txt"
+ENABLE_TIKTOK_STRUCTURE_REEL = True
+TIKTOK_VOLUME_START_HOUR_UTC = 11
+TIKTOK_STRUCTURE_START_HOUR_UTC = 15
 TT_VOLUME_STATE_FILE = ".last_tt_volume_date.txt"
+TT_STRUCTURE_STATE_FILE = ".last_tt_structure_date.txt"
 
 EDUCATIONAL_CARDS = [
     (
@@ -154,204 +148,6 @@ EDUCATIONAL_CARDS = [
         "• Patience and strict <b>1–2%</b> risk limits keep drawdowns controlled.",
         "Why quiet market hours are part of risk control. Periods without alerts are a normal result of strict filtering, preserving focus and discipline until cleaner market conditions appear. Educational notes only.",
     ),
-]
-
-TIKTOK_RU_EDU_CARDS = [
-    {
-        "topic": "Почему уровни по ATR лучше фиксированных процентов",
-        "slides": [
-            {
-                "badge": "Обучение • 1/3",
-                "headline": "Почему уровни по ATR лучше фиксированных процентов",
-                "body": (
-                    "- У каждой монеты свой темп и волатильность\n"
-                    "- Одинаковый процент работает не на всех графиках\n"
-                    "- ATR помогает учитывать реальный диапазон"
-                ),
-                "voiceover": "Почему уровни по ATR лучше фиксированных процентов. Разбираем, как учитывать реальную волатильность каждой монеты.",
-                "chart_mode": "atr",
-            },
-            {
-                "badge": "Логика • 2/3",
-                "headline": "Как работает индикатор ATR",
-                "body": (
-                    "- ATR (14) оценивает средний диапазон последних свечей\n"
-                    "- Опорные зоны гибко подстраиваются под рынок\n"
-                    "- Видно сжатие диапазона и переход к импульсу"
-                ),
-                "voiceover": "У каждой монеты свой темп движения. Индикатор ATR оценивает средний диапазон колебаний, поэтому опорные зоны подстраиваются под текущий рынок.",
-                "chart_mode": "atr",
-            },
-            {
-                "badge": "Итог • 3/3",
-                "headline": "Адаптация важнее шаблонов",
-                "body": (
-                    "Сверяем волатильность перед оценкой дистанций\n"
-                    "Не применяем жёсткий процент в резкий импульс\n"
-                    "Сохраняем разбор для проверки логики\n"
-                    "Учебный обзор без торговых рекомендаций"
-                ),
-                "voiceover": "Адаптация к рынку снижает риск случайных ошибок. Сохраните разбор, чтобы вернуться к логике расчёта. Учебный обзор, не рекомендация.",
-                "chart_mode": "risk",
-            },
-        ],
-    },
-    {
-        "topic": "Зачем смотреть на старший таймфрейм 1H",
-        "slides": [
-            {
-                "badge": "Обучение • 1/3",
-                "headline": "Зачем смотреть на старший таймфрейм 1H",
-                "body": (
-                    "- Локальный импульс на 15m легко переоценить\n"
-                    "- Старший таймфрейм 1H задаёт общий контекст\n"
-                    "- Видно, куда направлен основной тренд"
-                ),
-                "voiceover": "Зачем проверять старший таймфрейм один час. Локальный импульс на пятнадцати минутах воспринимается иначе, когда видна общая структура.",
-                "chart_mode": "trend",
-            },
-            {
-                "badge": "Логика • 2/3",
-                "headline": "Что даёт проверка 1H",
-                "body": (
-                    "- Показывает основное направление движения рынка\n"
-                    "- Помогает отсеивать шум против тренда\n"
-                    "- Снижает число выводов по одной свече"
-                ),
-                "voiceover": "Часовой график показывает основное направление движения и помогает отсеивать краткосрочный рыночный шум против тренда.",
-                "chart_mode": "trend",
-            },
-            {
-                "badge": "Итог • 3/3",
-                "headline": "Сначала контекст, потом детали",
-                "body": (
-                    "Смотрим старшую структуру на 1H\n"
-                    "Оцениваем локальный импульс на 15m\n"
-                    "Заранее определяем границы отмены\n"
-                    "Сохраните разбор и напишите свой вопрос"
-                ),
-                "voiceover": "Сначала смотрим общий контекст, и только потом детали. Сохраните разбор и напишите в комментариях, какой график разобрать дальше. Учебный материал.",
-                "chart_mode": "risk",
-            },
-        ],
-    },
-    {
-        "topic": "Как объём, RSI и ADX помогают отсеивать шум",
-        "slides": [
-            {
-                "badge": "Обучение • 1/3",
-                "headline": "Как объём, RSI и ADX помогают отсеивать шум",
-                "body": (
-                    "- Одна резкая свеча ещё не доказывает силу\n"
-                    "- Нужна проверка объёмом и индикаторами\n"
-                    "- Разбираем три быстрых фильтра"
-                ),
-                "voiceover": "Как объём, RSI и ADX помогают отсеивать рыночный шум. Одной резкой свечи недостаточно, чтобы оценить силу импульса.",
-                "chart_mode": "volume",
-            },
-            {
-                "badge": "Логика • 2/3",
-                "headline": "Роль каждого индикатора",
-                "body": (
-                    "- Объём показывает реальный всплеск активности\n"
-                    "- RSI (14) помогает отследить перегрев движения\n"
-                    "- ADX (14) отделяет тренд от бокового шума"
-                ),
-                "voiceover": "Объём показывает активность участников, RSI отслеживает перегрев, а индикатор ADX помогает отличать тренд от обычного боковика.",
-                "chart_mode": "volume",
-            },
-            {
-                "badge": "Итог • 3/3",
-                "headline": "Фильтрация вместо спешки",
-                "body": (
-                    "Проверяем всплеск объёма к среднему\n"
-                    "Смотрим RSI и силу тренда по ADX\n"
-                    "Пропускаем размытый боковой шум\n"
-                    "Сохраните чек-лист для практики"
-                ),
-                "voiceover": "Сочетание фильтров снижает количество ложных оценок и помогает не торопиться в боковике. Сохраните разбор. Только образовательная аналитика.",
-                "chart_mode": "chop",
-            },
-        ],
-    },
-    {
-        "topic": "Зачем заранее задавать границы риска",
-        "slides": [
-            {
-                "badge": "Обучение • 1/3",
-                "headline": "Зачем заранее задавать границы риска",
-                "body": (
-                    "- Резкие свечи быстро провоцируют эмоции\n"
-                    "- Чёткий план до движения держит фокус\n"
-                    "- Важно заранее знать точку отмены"
-                ),
-                "voiceover": "Зачем заранее задавать границы риска. Чёткие правила до начала движения защищают от эмоций при резких скачках графика.",
-                "chart_mode": "risk",
-            },
-            {
-                "badge": "Логика • 2/3",
-                "headline": "Как работает планирование риска",
-                "body": (
-                    "- Заранее понятен уровень отмены сценария\n"
-                    "- Ограниченный риск снижает напряжение\n"
-                    "- Меньше решений на эмоциях при скачках"
-                ),
-                "voiceover": "Когда уровень отмены и лимит риска известны заранее, волатильность не застаёт врасплох и не заставляет действовать на эмоциях.",
-                "chart_mode": "risk",
-            },
-            {
-                "badge": "Итог • 3/3",
-                "headline": "Процесс важнее догадок",
-                "body": (
-                    "Фиксируем правила до появления импульса\n"
-                    "Соблюдаем лимит риска на сделку\n"
-                    "Не догоняем цену после промаха\n"
-                    "Сохраните пост, чтобы не терять правила"
-                ),
-                "voiceover": "Стабильность в аналитике строится на дисциплине и контроле риска, а не на попытках угадать рынок. Не финансовый совет.",
-                "chart_mode": "risk",
-            },
-        ],
-    },
-    {
-        "topic": "Почему спокойные периоды на рынке — это норма",
-        "slides": [
-            {
-                "badge": "Обучение • 1/3",
-                "headline": "Почему спокойные периоды на рынке — это норма",
-                "body": (
-                    "- Отсутствие сетапов — работа строгих фильтров\n"
-                    "- В боковике часто много случайного шума\n"
-                    "- Не каждый час подходит для импульса"
-                ),
-                "voiceover": "Почему спокойные периоды на рынке это норма. Отсутствие частых сигналов на графике — естественный результат работы строгих фильтров.",
-                "chart_mode": "chop",
-            },
-            {
-                "badge": "Логика • 2/3",
-                "headline": "На что обращать внимание",
-                "body": (
-                    "- В узком флэте слабый объём и пилы\n"
-                    "- Фильтры отсеивают нечёткую структуру\n"
-                    "- Экономим внимание для чистых моментов"
-                ),
-                "voiceover": "Когда на графике много шума и нет чёткой структуры, строгие фильтры пропускают такие моменты, экономя внимание и нервы.",
-                "chart_mode": "chop",
-            },
-            {
-                "badge": "Итог • 3/3",
-                "headline": "Терпение — часть дисциплины",
-                "body": (
-                    "Не ищем сделки там, где нет структуры\n"
-                    "Ждём подтверждения объёмом и трендом\n"
-                    "Бережём фокус и капитал в боковике\n"
-                    "Сохраните видео и подпишитесь"
-                ),
-                "voiceover": "Терпение и отказ от лишних действий в рыночном шуме — важная часть дисциплины. Сохраните видео. Материал носит учебный характер.",
-                "chart_mode": "chop",
-            },
-        ],
-    },
 ]
 
 exchange = ccxt.okx({"options": {"defaultType": "swap"}})
@@ -709,6 +505,70 @@ def generate_chart(df, symbol, entry, tp1, tp2, tp3, sl, filename="chart.png"):
         )
 
     fig.savefig(filename, dpi=150, bbox_inches="tight")
+
+
+def generate_scanner_dark_chart(df, symbol, entry, tp1, sl, filename="tt_scanner_chart.png"):
+    plot_df = df.tail(40).copy()
+    plot_df.index = pd.to_datetime(plot_df["timestamp"], unit="ms")
+
+    mc = mpf.make_marketcolors(
+        up="#10E08C",
+        down="#FF4E68",
+        edge="inherit",
+        wick="inherit",
+        volume={"up": "#10E08C", "down": "#FF4E68"},
+    )
+    style = mpf.make_mpf_style(
+        base_mpf_style="nightclouds",
+        marketcolors=mc,
+        facecolor="#0B0F19",
+        edgecolor="#1E293B",
+        figcolor="#0B0F19",
+        gridcolor="#162033",
+        gridstyle="--",
+        y_on_right=True,
+        rc={"axes.labelcolor": "#94A3B8", "xtick.color": "#64748B", "ytick.color": "#94A3B8"},
+    )
+
+    hlines = dict(
+        hlines=[entry, tp1, sl],
+        colors=["#38BDF8", "#10E08C", "#FF4E68"],
+        linestyle="--",
+        linewidths=1.3,
+    )
+
+    fig, axes = mpf.plot(
+        plot_df,
+        type="candle",
+        volume=True,
+        style=style,
+        hlines=hlines,
+        returnfig=True,
+        figsize=(10, 6.2),
+    )
+
+    ax_p = axes[0]
+    x_end = len(plot_df) - 1
+    for val, lbl, col in [
+        (entry, f"ENTRY {fmt_price(entry)}", "#38BDF8"),
+        (tp1, f"TP1 {fmt_price(tp1)}", "#10E08C"),
+        (sl, f"SL {fmt_price(sl)}", "#FF4E68"),
+    ]:
+        ax_p.text(
+            0.02,
+            val,
+            f" {lbl} ",
+            transform=ax_p.get_yaxis_transform(),
+            color="#070B12",
+            backgroundcolor=col,
+            fontsize=8.5,
+            fontweight="bold",
+            va="center",
+            ha="left",
+        )
+    ax_p.scatter([x_end], [float(plot_df["close"].iloc[-1])], color="#FACC15", s=38, zorder=6)
+
+    fig.savefig(filename, dpi=180, bbox_inches="tight", facecolor="#0B0F19")
 
 
 def load_font(size, bold=False):
@@ -1219,7 +1079,7 @@ def publish_digest_to_x(digest_html_text):
 
 
 # =====================================================================
-# TIKTOK ISOLATED GENERATION & PUBLISHING (STEP-BY-STEP + POINTER CHART)
+# TIKTOK FAST SCANNER & REAL CHART REELS (15-20s, BOLD MINIMALISM)
 # =====================================================================
 
 def sanitize_canvas_text(raw_text):
@@ -1234,374 +1094,158 @@ def sanitize_canvas_text(raw_text):
     return txt.strip()
 
 
-def fit_text_to_box(draw, text, max_width, max_height, start_size=36, min_size=24, bold=False, line_spacing=16):
+def fit_text_to_box(draw, text, max_width, max_height, start_size=48, min_size=28, bold=True, line_spacing=10):
     for size in range(start_size, min_size - 1, -2):
         font = load_font(size, bold=bold)
         wrapped = wrap_text_lines(draw, text, font, max_width)
         bbox = draw.multiline_textbbox((0, 0), wrapped, font=font, spacing=line_spacing)
-        w = bbox[2] - bbox[0]
-        h = bbox[3] - bbox[1]
-        if w <= max_width and h <= max_height:
+        if (bbox[2] - bbox[0]) <= max_width and (bbox[3] - bbox[1]) <= max_height:
             return font, wrapped
     font = load_font(min_size, bold=bold)
     wrapped = wrap_text_lines(draw, text, font, max_width)
     return font, wrapped
 
 
-def build_demo_candles(mode="atr"):
-    if mode == "trend":
-        return [
-            (100, 103, 99, 102, 24), (102, 105, 101, 104, 28), (104, 104, 101, 102, 20),
-            (102, 107, 102, 106, 36), (106, 109, 105, 108, 42), (108, 108, 105, 106, 22),
-            (106, 112, 106, 111, 52), (111, 115, 110, 114, 58), (114, 114, 111, 112, 25),
-            (112, 118, 111, 117, 64), (117, 121, 116, 120, 70), (120, 120, 117, 118, 30),
-            (118, 124, 118, 123, 76), (123, 127, 122, 126, 82), (126, 128, 124, 127, 68),
-            (127, 131, 126, 130, 88),
-        ]
-    if mode == "volume":
-        return [
-            (108, 110, 107, 109, 22), (109, 110, 107, 108, 20), (108, 109, 106, 107, 18),
-            (107, 109, 106, 108, 21), (108, 109, 107, 108, 19), (108, 110, 107, 109, 24),
-            (109, 110, 108, 109, 20), (109, 110, 107, 108, 22), (108, 116, 108, 115, 95),
-            (115, 119, 114, 118, 86), (118, 121, 117, 120, 72), (120, 123, 119, 122, 65),
-            (122, 124, 120, 123, 54), (123, 126, 122, 125, 62), (125, 127, 123, 126, 58),
-            (126, 129, 125, 128, 66),
-        ]
-    if mode == "risk":
-        return [
-            (114, 116, 112, 115, 34), (115, 117, 113, 114, 30), (114, 115, 111, 112, 32),
-            (112, 114, 110, 113, 28), (113, 114, 110, 111, 35), (111, 113, 109, 112, 40),
-            (112, 118, 111, 117, 78), (117, 121, 116, 120, 84), (120, 123, 119, 122, 74),
-            (122, 125, 120, 124, 68), (124, 126, 122, 123, 45), (123, 127, 122, 126, 70),
-            (126, 129, 125, 128, 76), (128, 130, 126, 129, 64), (129, 132, 128, 131, 72),
-            (131, 133, 129, 132, 68),
-        ]
-    if mode == "chop":
-        return [
-            (112, 115, 109, 113, 28), (113, 116, 110, 111, 24), (111, 114, 108, 113, 26),
-            (113, 115, 109, 110, 22), (110, 114, 108, 113, 25), (113, 116, 110, 111, 21),
-            (111, 114, 108, 112, 23), (112, 115, 109, 110, 20), (110, 114, 108, 113, 24),
-            (113, 115, 109, 111, 19), (111, 114, 108, 112, 22), (112, 115, 109, 110, 21),
-            (110, 114, 108, 113, 25), (113, 115, 109, 111, 20), (111, 114, 108, 112, 23),
-            (112, 115, 109, 113, 24),
-        ]
-    return [
-        (106, 107.5, 105, 106.5, 24), (106.5, 108, 105.5, 107, 22), (107, 108.2, 106, 107.2, 25),
-        (107.2, 108.5, 106.2, 106.8, 21), (106.8, 108, 105.8, 107.4, 23), (107.4, 108.8, 106.4, 107.8, 26),
-        (107.8, 109, 106.8, 108.1, 24), (108.1, 109.2, 107, 108.4, 27), (108.4, 114, 107.5, 113, 68),
-        (113, 118, 110, 116.5, 76), (116.5, 121, 112, 114, 82), (114, 122, 111, 120.5, 88),
-        (120.5, 126, 116, 124, 92), (124, 128, 118, 121, 85), (121, 129, 119, 127.5, 90),
-        (127.5, 131, 122, 129, 86),
-    ]
+def _draw_accent_bar(draw, x, y, w, h, color):
+    draw.rounded_rectangle([x, y, x + w, y + h], radius=4, fill=color)
 
 
-def draw_dynamic_chart_panel(box, mode="atr", progress=0.5, real_chart_path=None):
-    x1, y1, x2, y2 = box
-    w = max(360, x2 - x1)
-    h = max(300, y2 - y1)
-
-    panel = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    d = ImageDraw.Draw(panel)
-
-    d.rounded_rectangle(
-        [0, 0, w - 1, h - 1],
-        radius=28,
-        fill=(9, 14, 24, 255),
-        outline=(56, 189, 248, 130),
-        width=2,
-    )
-
-    if real_chart_path and os.path.exists(real_chart_path):
-        c_img = Image.open(real_chart_path).convert("RGBA")
-        pad = 12
-        cw, ch = w - pad * 2, h - pad * 2
-        c_img = c_img.resize((cw, ch))
-        panel.paste(c_img, (pad, pad))
-
-        scan_x = int(pad + cw * (0.15 + 0.72 * progress))
-        d.line([(scan_x, pad), (scan_x, h - pad)], fill=(56, 189, 248, 190), width=3)
-        px = scan_x
-        py = int(pad + ch * (0.56 - 0.24 * math.sin(progress * math.pi)))
-    else:
-        candles = build_demo_candles(mode)
-        n = len(candles)
-        pad_l, pad_r, pad_t, pad_b = 28, 28, 60, 24
-        price_top = pad_t
-        price_bot = int(h * 0.72)
-        vol_top = price_bot + 16
-        vol_bot = h - pad_b
-
-        for k in range(4):
-            gy = int(price_top + (price_bot - price_top) * (k / 3))
-            d.line([(pad_l, gy), (w - pad_r, gy)], fill=(28, 39, 62, 255), width=1)
-
-        all_hi = max(c[1] for c in candles)
-        all_lo = min(c[2] for c in candles)
-        span = max(1e-6, all_hi - all_lo)
-        max_vol = max(c[4] for c in candles)
-
-        def p_to_y(val):
-            return int(price_bot - ((val - all_lo) / span) * (price_bot - price_top))
-
-        step_x = (w - pad_l - pad_r) / n
-        candle_w = max(12, int(step_x * 0.6))
-        visible_count = max(4, min(n, int(math.ceil(progress * n))))
-        pts_mid = []
-
-        for i in range(visible_count):
-            op, hi, lo, cl, vol = candles[i]
-            cx = int(pad_l + (i + 0.5) * step_x)
-            y_hi, y_lo = p_to_y(hi), p_to_y(lo)
-            y_op, y_cl = p_to_y(op), p_to_y(cl)
-            is_bull = cl >= op
-            col = (16, 224, 140, 255) if is_bull else (255, 78, 104, 255)
-
-            d.line([(cx, y_hi), (cx, y_lo)], fill=col, width=4)
-            top_b, bot_b = min(y_op, y_cl), max(y_op, y_cl)
-            if bot_b - top_b < 5:
-                bot_b = top_b + 5
-            d.rounded_rectangle([cx - candle_w // 2, top_b, cx + candle_w // 2, bot_b], radius=4, fill=col)
-
-            vh = int((vol / max_vol) * (vol_bot - vol_top))
-            v_col = (16, 224, 140, 165) if is_bull else (255, 78, 104, 165)
-            d.rounded_rectangle([cx - candle_w // 2, vol_bot - vh, cx + candle_w // 2, vol_bot], radius=3, fill=v_col)
-
-            pts_mid.append((cx, (y_op + y_cl) // 2, y_hi, y_lo))
-
-        if len(pts_mid) >= 2:
-            d.line([(p[0], p[1]) for p in pts_mid], fill=(56, 189, 248, 220), width=4)
-
-        if mode == "risk":
-            sl_y = p_to_y(109.5)
-            d.line([(pad_l, sl_y), (w - pad_r, sl_y)], fill=(255, 78, 104, 245), width=4)
-            d.rounded_rectangle([pad_l, sl_y - 16, w - pad_r, sl_y + 16], radius=8, fill=(255, 78, 104, 35))
-
-        last_pt = pts_mid[-1]
-        px, py = last_pt[0], last_pt[1]
-
-        tag_map = {
-            "atr": "ATR • ДИНАМИКА ВОЛАТИЛЬНОСТИ",
-            "trend": "1H • НАПРАВЛЕНИЕ И СТРУКТУРА",
-            "volume": "ОБЪЁМ • ИМПУЛЬС В РЫНКЕ",
-            "risk": "РИСК • УРОВЕНЬ ОТМЕНЫ",
-            "chop": "ФЛЭТ • ФИЛЬТР ШУМА",
-        }
-        f_tag = load_font(22, bold=True)
-        d.text((pad_l, 16), tag_map.get(mode, "РАЗБОР ГРАФИКА"), fill=(125, 211, 252, 255), font=f_tag)
-
-    halo_r = int(24 + 8 * math.sin(progress * math.pi * 4))
-    d.ellipse([px - halo_r, py - halo_r, px + halo_r, py + halo_r], fill=(56, 189, 248, 70))
-    d.ellipse([px - 15, py - 15, px + 15, py + 15], fill=(56, 189, 248, 180), outline=(255, 255, 255, 255), width=3)
-    d.ellipse([px - 6, py - 6, px + 6, py + 6], fill=(255, 255, 255, 255))
-
-    return panel
-
-
-def _draw_step_card(draw, box, icon_text, title_text, sub_text="", accent=(56, 189, 248), active=True):
-    x1, y1, x2, y2 = box
-    fill_col = (24, 33, 52) if active else (15, 20, 32)
-    outline_col = accent if active else (42, 54, 78)
-    draw.rounded_rectangle([x1, y1, x2, y2], radius=22, fill=fill_col, outline=outline_col, width=2)
-
-    badge_w = 52
-    bx1, by1 = x1 + 16, y1 + (y2 - y1 - 52) // 2
-    draw.rounded_rectangle([bx1, by1, bx1 + badge_w, by1 + 52], radius=14, fill=accent)
-    f_ico = load_font(25, bold=True)
-    draw.text((bx1 + 14, by1 + 10), icon_text, fill=(10, 14, 24), font=f_ico)
-
-    tx = bx1 + badge_w + 18
-    f_title = load_font(27, bold=True)
-    title_clean = sanitize_canvas_text(title_text)
-    max_tw = max(120, x2 - tx - 16)
-    t_wrapped = wrap_text_lines(draw, title_clean, f_title, max_tw)
-
-    if sub_text:
-        f_sub = load_font(20, bold=False)
-        s_wrapped = wrap_text_lines(draw, sanitize_canvas_text(sub_text), f_sub, max_tw)
-        draw.multiline_text((tx, y1 + 14), t_wrapped, fill=(248, 250, 252), font=f_title, spacing=4)
-        draw.multiline_text((tx, y1 + 48), s_wrapped, fill=(168, 182, 206), font=f_sub, spacing=2)
-    else:
-        tb = draw.multiline_textbbox((0, 0), t_wrapped, font=f_title, spacing=4)
-        ty = y1 + ((y2 - y1) - (tb[3] - tb[1])) // 2 - 2
-        draw.multiline_text((tx, ty), t_wrapped, fill=(248, 250, 252), font=f_title, spacing=4)
-
-
-def draw_tiktok_frame(
+def draw_fast_scanner_frame(
     width,
     height,
     step_idx,
-    badge_text,
+    kicker,
+    big_stat,
     headline,
-    body_text,
+    bullets,
     footer_text,
     chart_path=None,
-    chart_mode=None,
-    pointer_progress=0.5,
+    is_bull=True,
+    progress=0.5,
 ):
-    bg_color = (8, 11, 19)
-    card_color = (16, 22, 36)
-    accent = (56, 189, 248)
-    accent_green = (16, 224, 140)
-    accent_red = (255, 78, 104)
-    accent_amber = (250, 204, 21)
-    border_col = (48, 64, 96)
-    text_main = (248, 250, 252)
-    text_sub = (188, 200, 222)
+    bg = (7, 10, 18)
+    accent = (16, 224, 140) if is_bull else (255, 78, 104)
+    cyan = (56, 189, 248)
+    amber = (250, 204, 21)
+    fg = (248, 250, 252)
+    muted = (156, 170, 194)
 
-    img = Image.new("RGB", (width, height), bg_color)
+    img = Image.new("RGB", (width, height), bg)
     draw = ImageDraw.Draw(img)
 
-    left_x = 36
-    right_x = width - 84
-    content_w = right_x - left_x
-    top_y = 84
-    bottom_y = height - 180
+    # Subtle ambient glow accent in top-right (borderless)
+    glow_r = int(260 + 40 * progress)
+    glow_layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(glow_layer)
+    gx, gy = width - 90, 150
+    glow_col = accent if step_idx == 0 else (cyan if step_idx == 1 else amber)
+    gd.ellipse([gx - glow_r, gy - glow_r, gx + glow_r, gy + glow_r], fill=(glow_col[0], glow_col[1], glow_col[2], 24))
+    img = Image.alpha_composite(img.convert("RGBA"), glow_layer).convert("RGB")
+    draw = ImageDraw.Draw(img)
 
-    draw_progress_bar(draw, width, step_idx, 3, accent)
+    draw_progress_bar(draw, width, step_idx, 3, glow_col)
 
-    draw.rounded_rectangle(
-        [left_x, top_y, right_x, bottom_y],
-        radius=34,
-        fill=card_color,
-        outline=border_col,
-        width=2,
+    # Safe horizontal bounds leaving space for TikTok right-side icons
+    left_x = 46
+    right_x = width - 94
+    max_w = right_x - left_x
+    cur_y = 84
+
+    # Kicker + big bold stat on top
+    f_kick = load_font(26, bold=True)
+    kick_txt = sanitize_canvas_text(kicker).upper()
+    draw.text((left_x, cur_y), kick_txt, fill=glow_col, font=f_kick)
+    cur_y += 42
+
+    if big_stat:
+        f_stat = load_font(86, bold=True)
+        stat_txt = sanitize_canvas_text(big_stat)
+        sb = draw.textbbox((0, 0), stat_txt, font=f_stat)
+        sw = sb[2] - sb[0]
+        sh = sb[3] - sb[1]
+        # Snap-in horizontal motion
+        shift_x = int((1.0 - progress) * 42)
+        draw.text((left_x + shift_x, cur_y), stat_txt, fill=fg, font=f_stat)
+        _draw_accent_bar(draw, left_x + shift_x, cur_y + sh + 12, min(max_w, max(120, sw)), 7, glow_col)
+        cur_y += sh + 34
+
+    # Punchy headline
+    f_head, w_head = fit_text_to_box(
+        draw, sanitize_canvas_text(headline), max_w, 165, start_size=46, min_size=32, bold=True, line_spacing=8
     )
+    draw.multiline_text((left_x, cur_y), w_head, fill=fg, font=f_head, spacing=8)
+    hb = draw.multiline_textbbox((left_x, cur_y), w_head, font=f_head, spacing=8)
+    cur_y = hb[3] + 24
 
-    inner_x = left_x + 28
-    inner_w = content_w - 56
-    cur_y = top_y + 26
+    bottom_limit = height - 210
 
-    f_badge = load_font(24, bold=True)
-    badge_clean = sanitize_canvas_text(badge_text).upper()
-    b_box = draw.textbbox((0, 0), badge_clean, font=f_badge)
-    badge_w = (b_box[2] - b_box[0]) + 28
-    draw.rounded_rectangle([inner_x, cur_y, inner_x + badge_w, cur_y + 42], radius=12, fill=(22, 46, 76))
-    draw.text((inner_x + 14, cur_y + 8), badge_clean, fill=accent, font=f_badge)
+    if chart_path and os.path.exists(chart_path):
+        c_raw = Image.open(chart_path).convert("RGB")
+        avail_h = max(360, bottom_limit - cur_y - 165)
+        cw = max_w
+        ch = min(avail_h, int(c_raw.height * (cw / max(1, c_raw.width))))
 
-    if pointer_progress >= 0.45:
-        stamp_txt = "ВАЖНО" if step_idx == 0 else ("МЕТРИКИ" if step_idx == 1 else "ПРАВИЛО")
-        stamp_col = accent_amber if step_idx == 0 else (accent_green if step_idx == 1 else accent_red)
-        f_st = load_font(22, bold=True)
-        sb = draw.textbbox((0, 0), stamp_txt, font=f_st)
-        sw = (sb[2] - sb[0]) + 24
-        draw.rounded_rectangle([inner_x + inner_w - sw, cur_y, inner_x + inner_w, cur_y + 42], radius=12, fill=stamp_col)
-        draw.text((inner_x + inner_w - sw + 12, cur_y + 9), stamp_txt, fill=(10, 14, 24), font=f_st)
+        # Dynamic crop/pan across real chart
+        zoom = 1.0 + 0.06 * progress
+        crop_w = int(c_raw.width / zoom)
+        crop_h = int(c_raw.height / zoom)
+        max_ox = max(0, c_raw.width - crop_w)
+        ox = int(max_ox * progress)
+        oy = max(0, (c_raw.height - crop_h) // 2)
+        cropped = c_raw.crop((ox, oy, ox + crop_w, oy + crop_h)).resize((cw, ch), Image.Resampling.LANCZOS)
 
-    cur_y += 58
+        img.paste(cropped, (left_x, cur_y))
+        cur_y += ch + 24
 
-    headline_clean = sanitize_canvas_text(headline)
-    f_head, wrapped_head = fit_text_to_box(
-        draw, headline_clean, max_width=inner_w, max_height=150, start_size=44, min_size=30, bold=True, line_spacing=8
-    )
-    draw.multiline_text((inner_x, cur_y), wrapped_head, fill=text_main, font=f_head, spacing=8)
-    head_bbox = draw.multiline_textbbox((inner_x, cur_y), wrapped_head, font=f_head, spacing=8)
-    cur_y = head_bbox[3] + 18
+    # Short fast lines appearing sequentially
+    clean_items = [sanitize_canvas_text(b) for b in (bullets or []) if sanitize_canvas_text(b)]
+    if clean_items:
+        shown = max(1, min(len(clean_items), int(progress * len(clean_items)) + 1))
+        f_line = load_font(34, bold=True)
+        for idx in range(shown):
+            if cur_y + 52 > bottom_limit:
+                break
+            is_curr = (idx == shown - 1)
+            col = amber if is_curr else muted
+            prefix = "▸ " if is_curr else "· "
+            w_item = wrap_text_lines(draw, prefix + clean_items[idx], f_line, max_w)
+            draw.multiline_text((left_x, cur_y), w_item, fill=col, font=f_line, spacing=6)
+            ib = draw.multiline_textbbox((left_x, cur_y), w_item, font=f_line, spacing=6)
+            cur_y = ib[3] + 14
 
-    footer_zone_y = bottom_y - 52
-    avail_h = footer_zone_y - cur_y - 16
-
-    raw_lines = [
-        re.sub(r"^[-•*]\s*", "", ln).strip()
-        for ln in sanitize_canvas_text(body_text).splitlines()
-        if ln.strip()
-    ]
-
-    if step_idx == 2 and len(raw_lines) >= 2:
-        card_gap = 14
-        cards_area_h = int(avail_h * 0.58)
-        c_h = max(72, min(104, (cards_area_h - card_gap * (len(raw_lines) - 1)) // len(raw_lines)))
-        icons = ["1", "2", "3", "!"]
-        cols = [accent, accent_green, accent_amber, accent_red]
-        for idx, line in enumerate(raw_lines[:4]):
-            reveal_threshold = idx / max(1, len(raw_lines)) * 0.75
-            if pointer_progress < reveal_threshold:
-                continue
-            cy1 = cur_y + idx * (c_h + card_gap)
-            _draw_step_card(
-                draw,
-                (inner_x, cy1, inner_x + inner_w, cy1 + c_h),
-                icons[idx % len(icons)],
-                line,
-                accent=cols[idx % len(cols)],
-                active=True,
-            )
-        chain_bottom = cur_y + min(len(raw_lines), 4) * (c_h + card_gap) + 8
-        if footer_zone_y - chain_bottom >= 240:
-            chart_panel = draw_dynamic_chart_panel(
-                (inner_x, chain_bottom, inner_x + inner_w, footer_zone_y - 14),
-                mode=chart_mode or "risk",
-                progress=pointer_progress,
-                real_chart_path=chart_path,
-            )
-            base_rgba = img.convert("RGBA")
-            base_rgba.alpha_composite(chart_panel, (inner_x, chain_bottom))
-            img = base_rgba.convert("RGB")
-            draw = ImageDraw.Draw(img)
-    else:
-        shown_count = max(1, min(len(raw_lines), int(math.ceil(pointer_progress * (len(raw_lines) + 0.25))))) if raw_lines else 0
-        if raw_lines:
-            f_b = load_font(29, bold=False)
-            f_b_hi = load_font(30, bold=True)
-            by = cur_y
-            for idx in range(shown_count):
-                is_latest = (idx == shown_count - 1)
-                use_f = f_b_hi if is_latest else f_b
-                col = accent_amber if is_latest else text_sub
-                prefix = "> " if is_latest else "• "
-                wrapped_item = wrap_text_lines(draw, prefix + raw_lines[idx], use_f, inner_w)
-                draw.multiline_text((inner_x, by), wrapped_item, fill=col, font=use_f, spacing=6)
-                bb = draw.multiline_textbbox((inner_x, by), wrapped_item, font=use_f, spacing=6)
-                by = bb[3] + 10
-            cur_y = by + 12
-
-        if footer_zone_y - cur_y >= 280:
-            effective_mode = chart_mode or ("volume" if step_idx == 1 else "atr")
-            chart_panel = draw_dynamic_chart_panel(
-                (inner_x, cur_y, inner_x + inner_w, footer_zone_y - 14),
-                mode=effective_mode,
-                progress=pointer_progress,
-                real_chart_path=chart_path,
-            )
-            base_rgba = img.convert("RGBA")
-            base_rgba.alpha_composite(chart_panel, (inner_x, cur_y))
-            img = base_rgba.convert("RGB")
-            draw = ImageDraw.Draw(img)
-
-    footer_clean = sanitize_canvas_text(footer_text)
-    f_foot, wrapped_foot = fit_text_to_box(
-        draw, footer_clean, max_width=inner_w, max_height=46, start_size=20, min_size=18, bold=False, line_spacing=4
-    )
-    draw.multiline_text((inner_x, footer_zone_y), wrapped_foot, fill=text_sub, font=f_foot, spacing=4)
+    f_foot = load_font(22, bold=False)
+    foot_txt = sanitize_canvas_text(footer_text)
+    draw.text((left_x, height - 190), foot_txt, fill=muted, font=f_foot)
     return img
 
 
-def render_animated_slide_segment(spec, step_idx, seg_dur, fps, out_mp4, tmp_dir):
+def render_fast_segment(spec, step_idx, seg_dur, fps, out_mp4, tmp_dir):
     W, H = 1080, 1920
-    anim_fps = 12
-    n_frames = max(14, int(round(seg_dur * anim_fps)))
-    frames_dir = os.path.join(tmp_dir, f"frames_s{step_idx}")
-    os.makedirs(frames_dir, exist_ok=True)
+    anim_fps = 15
+    n_frames = max(12, int(round(seg_dur * anim_fps)))
+    f_dir = os.path.join(tmp_dir, f"fast_s{step_idx}")
+    os.makedirs(f_dir, exist_ok=True)
 
-    for f_idx in range(n_frames):
-        prog = f_idx / max(1, n_frames - 1)
-        eased = prog * prog * (3.0 - 2.0 * prog)
-        frame_img = draw_tiktok_frame(
+    for i in range(n_frames):
+        p = i / max(1, n_frames - 1)
+        frame = draw_fast_scanner_frame(
             W, H,
             step_idx=step_idx,
-            badge_text=spec["badge"],
+            kicker=spec["kicker"],
+            big_stat=spec.get("big_stat", ""),
             headline=spec["headline"],
-            body_text=spec["body"],
+            bullets=spec.get("bullets", []),
             footer_text=spec["footer"],
             chart_path=spec.get("chart_path"),
-            chart_mode=spec.get("chart_mode"),
-            pointer_progress=eased,
+            is_bull=spec.get("is_bull", True),
+            progress=p,
         )
-        frame_img.save(os.path.join(frames_dir, f"f_{f_idx:04d}.png"))
+        frame.save(os.path.join(f_dir, f"f_{i:04d}.png"))
 
     cmd = [
         "ffmpeg", "-y",
         "-framerate", str(anim_fps),
-        "-i", os.path.join(frames_dir, "f_%04d.png"),
+        "-i", os.path.join(f_dir, "f_%04d.png"),
         "-vf", f"fps={fps},format=yuv420p",
         "-c:v", "libx264",
         "-preset", "veryfast",
@@ -1609,14 +1253,13 @@ def render_animated_slide_segment(spec, step_idx, seg_dur, fps, out_mp4, tmp_dir
         "-t", str(seg_dur),
         out_mp4,
     ]
-    res = subprocess.run(cmd, capture_output=True, text=True)
-    return res.returncode == 0
+    return subprocess.run(cmd, capture_output=True, text=True).returncode == 0
 
 
 def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
     fps = 30
-    fade_dur = 0.22
-    tmp_dir = tempfile.mkdtemp(prefix="tt_reel_")
+    cut_dur = 0.08
+    tmp_dir = tempfile.mkdtemp(prefix="tt_fast_")
 
     try:
         specs = list(slides_spec[:3])
@@ -1625,25 +1268,25 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
 
         video_segs = []
         audio_files = []
-        slide_durations = []
+        durations = []
 
         for idx, spec in enumerate(specs):
             vo_text = sanitize_canvas_text(spec.get("voiceover", ""))
-            raw_mp3 = os.path.join(tmp_dir, f"raw_vo_{idx + 1}.mp3")
-            seg_wav = os.path.join(tmp_dir, f"seg_vo_{idx + 1}.wav")
+            raw_mp3 = os.path.join(tmp_dir, f"vo_{idx + 1}.mp3")
+            seg_wav = os.path.join(tmp_dir, f"seg_{idx + 1}.wav")
 
             has_vo = bool(vo_text) and generate_voiceover_audio(
                 vo_text, raw_mp3, voice=TIKTOK_TTS_VOICE, rate=TIKTOK_TTS_RATE
             )
 
             if has_vo:
-                spoken_dur = get_media_duration(raw_mp3, default_dur=3.6)
-                seg_dur = round(max(3.0, spoken_dur + 0.45), 2)
+                spoken_dur = get_media_duration(raw_mp3, default_dur=4.5)
+                seg_dur = round(max(3.8, min(6.8, spoken_dur + 0.25)), 2)
                 subprocess.run(
                     [
                         "ffmpeg", "-y",
                         "-i", raw_mp3,
-                        "-af", f"apad=whole_dur={seg_dur}",
+                        "-af", f"atempo=1.06,apad=whole_dur={seg_dur}",
                         "-ar", "44100", "-ac", "2",
                         "-t", str(seg_dur),
                         seg_wav,
@@ -1652,7 +1295,7 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
                     text=True,
                 )
             else:
-                seg_dur = 3.8
+                seg_dur = 5.0
                 subprocess.run(
                     [
                         "ffmpeg", "-y",
@@ -1664,184 +1307,72 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
                     text=True,
                 )
 
-            seg_mp4 = os.path.join(tmp_dir, f"seg_v_{idx + 1}.mp4")
-            if not render_animated_slide_segment(spec, idx, seg_dur, fps, seg_mp4, tmp_dir):
-                print(f"TikTok slide {idx + 1} render error")
+            seg_mp4 = os.path.join(tmp_dir, f"vid_{idx + 1}.mp4")
+            if not render_fast_segment(spec, idx, seg_dur, fps, seg_mp4, tmp_dir):
+                print(f"TikTok fast slide {idx + 1} error")
                 return False
 
             video_segs.append(seg_mp4)
             audio_files.append(seg_wav)
-            slide_durations.append(seg_dur)
+            durations.append(seg_dur)
 
-        merged_audio = os.path.join(tmp_dir, "merged_vo.wav")
-        a_cmd = [
-            "ffmpeg", "-y",
-            "-i", audio_files[0],
-            "-i", audio_files[1],
-            "-i", audio_files[2],
-            "-filter_complex",
-            f"[0:a][1:a]acrossfade=d={fade_dur}:c1=tri:c2=tri[a01];"
-            f"[a01][2:a]acrossfade=d={fade_dur}:c1=tri:c2=tri[aout]",
-            "-map", "[aout]",
-            merged_audio,
-        ]
-        a_res = subprocess.run(a_cmd, capture_output=True, text=True)
+        merged_audio = os.path.join(tmp_dir, "merged.wav")
+        a_res = subprocess.run(
+            [
+                "ffmpeg", "-y",
+                "-i", audio_files[0],
+                "-i", audio_files[1],
+                "-i", audio_files[2],
+                "-filter_complex",
+                f"[0:a][1:a]acrossfade=d={cut_dur}:c1=tri:c2=tri[a01];"
+                f"[a01][2:a]acrossfade=d={cut_dur}:c1=tri:c2=tri[aout]",
+                "-map", "[aout]",
+                merged_audio,
+            ],
+            capture_output=True,
+            text=True,
+        )
         if a_res.returncode != 0:
-            print(f"TikTok audio merge error: {a_res.stderr}")
+            print(f"TikTok audio concat error: {a_res.stderr}")
             return False
 
-        d0, d1, d2 = slide_durations
-        off1 = round(d0 - fade_dur, 3)
-        off2 = round(off1 + d1 - fade_dur, 3)
+        d0, d1, d2 = durations
+        off1 = round(d0 - cut_dur, 3)
+        off2 = round(off1 + d1 - cut_dur, 3)
 
-        v_cmd = [
-            "ffmpeg", "-y",
-            "-i", video_segs[0],
-            "-i", video_segs[1],
-            "-i", video_segs[2],
-            "-i", merged_audio,
-            "-filter_complex",
-            f"[0:v][1:v]xfade=transition=fade:duration={fade_dur}:offset={off1}[v01];"
-            f"[v01][2:v]xfade=transition=fade:duration={fade_dur}:offset={off2},format=yuv420p[v]",
-            "-map", "[v]",
-            "-map", "3:a",
-            "-c:v", "libx264",
-            "-preset", "veryfast",
-            "-crf", "22",
-            "-pix_fmt", "yuv420p",
-            "-c:a", "aac",
-            "-b:a", "128k",
-            "-shortest",
-            video_path,
-        ]
-
-        res = subprocess.run(v_cmd, capture_output=True, text=True)
-        if res.returncode != 0:
-            print(f"TikTok ffmpeg error: {res.stderr}")
+        v_res = subprocess.run(
+            [
+                "ffmpeg", "-y",
+                "-i", video_segs[0],
+                "-i", video_segs[1],
+                "-i", video_segs[2],
+                "-i", merged_audio,
+                "-filter_complex",
+                f"[0:v][1:v]xfade=transition=fade:duration={cut_dur}:offset={off1}[v01];"
+                f"[v01][2:v]xfade=transition=fade:duration={cut_dur}:offset={off2},format=yuv420p[v]",
+                "-map", "[v]",
+                "-map", "3:a",
+                "-c:v", "libx264",
+                "-preset", "veryfast",
+                "-crf", "22",
+                "-pix_fmt", "yuv420p",
+                "-c:a", "aac",
+                "-b:a", "128k",
+                "-shortest",
+                video_path,
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if v_res.returncode != 0:
+            print(f"TikTok ffmpeg error: {v_res.stderr}")
             return False
+
         total_dur = round(off2 + d2, 1)
-        print(f"TikTok reel rendered cleanly ({total_dur}s, step-by-step + pointer chart).")
+        print(f"TikTok fast reel rendered ({total_dur}s, scanner + real chart).")
         return os.path.exists(video_path) and os.path.getsize(video_path) > 0
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
-
-
-def generate_educational_reel(
-    card_item,
-    video_path="tiktok_reel.mp4",
-    caption_path="tiktok_caption.txt",
-):
-    disclaimer = "Учебный обзор рынка. Не является финансовой рекомендацией."
-    slides = []
-    for s in card_item["slides"]:
-        slides.append({
-            "badge": s["badge"],
-            "headline": s["headline"],
-            "body": s["body"],
-            "voiceover": s["voiceover"],
-            "footer": disclaimer,
-            "chart_mode": s.get("chart_mode"),
-        })
-
-    if not render_tiktok_video_isolated(slides, video_path=video_path):
-        return False
-
-    short_topic = sanitize_canvas_text(card_item["topic"])[:65].rstrip(".")
-    caption_text = (
-        f"{short_topic}. Сохраните разбор. "
-        f"#анализграфика #теханализ #рискменеджмент #криптообучение"
-    )[:150]
-    with open(caption_path, "w", encoding="utf-8") as f:
-        f.write(caption_text)
-    return True
-
-
-def generate_market_structure_reel(
-    symbol,
-    df,
-    entry,
-    tp1,
-    tp2,
-    tp3,
-    sl,
-    rsi_val,
-    adx_val,
-    vol_ratio,
-    video_path="tiktok_reel.mp4",
-    caption_path="tiktok_caption.txt",
-):
-    clean_symbol = symbol.split("/")[0].upper()
-    if clean_symbol not in MAJOR_CRYPTO_BASES:
-        clean_symbol = "BTC"
-
-    tmp_chart = "tt_structure_chart.png"
-    try:
-        generate_chart(df, f"{clean_symbol}/USDT:USDT", entry, tp1, tp2, tp3, sl, filename=tmp_chart)
-        adx_txt = f"{float(adx_val):.1f}" if pd.notna(adx_val) else "н/д"
-        disclaimer = "Учебный разбор структуры графика. Не финансовый совет."
-
-        slides = [
-            {
-                "badge": f"Разбор • {TIMEFRAME} • 1/3",
-                "headline": f"{clean_symbol}: структура и волатильность",
-                "body": (
-                    "- Смотрим объёмы и силу движения\n"
-                    "- Оцениваем темп волатильности\n"
-                    "- Сверяем опорную зону на графике"
-                ),
-                "voiceover": (
-                    f"Учебный разбор графика {clean_symbol} на пятнадцатиминутном таймфрейме. "
-                    f"Смотрим на объёмы, индикаторы и структуру волатильности."
-                ),
-                "footer": disclaimer,
-                "chart_mode": "trend",
-            },
-            {
-                "badge": "Метрики • 2/3",
-                "headline": f"{clean_symbol}: показатели и диапазон",
-                "body": (
-                    f"- Объём к средней: x{vol_ratio:.1f}\n"
-                    f"- RSI (14): {rsi_val:.1f} | ADX (14): {adx_txt}\n"
-                    f"- Опорный уровень: {fmt_price(entry)}"
-                ),
-                "voiceover": (
-                    f"Объём составил {vol_ratio:.1f} к среднему значению, "
-                    f"индекс RSI на уровне {rsi_val:.1f}, а ADX равен {adx_txt}."
-                ),
-                "footer": disclaimer,
-                "chart_path": tmp_chart,
-            },
-            {
-                "badge": "Риск • 3/3",
-                "headline": "Зачем нужна структура и лимиты",
-                "body": (
-                    "Проверяем старший контекст до входа\n"
-                    "Оцениваем импульс без лишней спешки\n"
-                    "Заранее задаём границу отмены\n"
-                    "Сохраните разбор для сверки"
-                ),
-                "voiceover": (
-                    "Оценка контекста и заранее заданные границы риска удерживают от эмоций. "
-                    "Сохраните разбор. Только образовательный обзор, не рекомендация."
-                ),
-                "footer": disclaimer,
-                "chart_mode": "risk",
-            },
-        ]
-
-        if not render_tiktok_video_isolated(slides, video_path=video_path):
-            return False
-
-        caption_text = (
-            f"{clean_symbol} ({TIMEFRAME}): разбор структуры и индикаторов. Сохраните разбор. "
-            f"#криптовалюты #теханализ #разборграфика #обучение"
-        )[:150]
-        with open(caption_path, "w", encoding="utf-8") as f:
-            f.write(caption_text)
-        return True
-    finally:
-        if os.path.exists(tmp_chart):
-            os.remove(tmp_chart)
 
 
 def generate_volume_spike_reel(
@@ -1861,60 +1392,63 @@ def generate_volume_spike_reel(
     caption_path="tiktok_caption.txt",
 ):
     clean_symbol = symbol.split("/")[0].upper()
+    is_bull = direction == "LONG"
     adx_txt = f"{float(adx_val):.1f}" if pd.notna(adx_val) else "н/д"
-    dir_ru = "рост / LONG" if direction == "LONG" else "снижение / SHORT"
-    disclaimer = "Учебный разбор рыночной активности. Не финансовый совет."
+    disclaimer = "Учебный разбор сканера. Не финансовый совет."
 
-    tmp_chart = "tt_vol_chart.png"
+    tmp_chart = "tt_scanner_vol.png"
     try:
-        generate_chart(df, symbol, entry, tp1, tp2, tp3, sl, filename=tmp_chart)
+        generate_scanner_dark_chart(df, symbol, entry, tp1, sl, filename=tmp_chart)
 
         slides = [
             {
-                "badge": f"Объём x{vol_ratio:.1f} • {TIMEFRAME} • 1/3",
-                "headline": f"#{clean_symbol}: всплеск объёма x{vol_ratio:.1f}",
-                "body": (
-                    f"- Активность выше среднего в {vol_ratio:.1f} раза\n"
-                    f"- Направление свечи: {dir_ru}\n"
-                    f"- Смотрим структуру и метрики"
-                ),
+                "kicker": f"СКАНЕР • {TIMEFRAME} • {direction}",
+                "big_stat": f"VOL x{vol_ratio:.1f}",
+                "headline": f"#{clean_symbol}: всплеск объёма",
+                "bullets": [
+                    f"Объём выше нормы в {vol_ratio:.1f}x",
+                    f"RSI {rsi_val:.1f} / ADX {adx_txt}",
+                    "Смотрим график и уровни",
+                ],
                 "voiceover": (
-                    f"В сканере отмечен всплеск объёма по {clean_symbol} в {vol_ratio:.1f} раза "
-                    f"относительно среднего на таймфрейме 15 минут. Разбираем структуру движения."
+                    f"Сканер зафиксировал объём икс {vol_ratio:.1f} по {clean_symbol} на пятнадцати минутках. "
+                    f"RSI {rsi_val:.1f}, ADX {adx_txt}."
                 ),
                 "footer": disclaimer,
-                "chart_mode": "volume",
+                "is_bull": is_bull,
             },
             {
-                "badge": "График и метрики • 2/3",
-                "headline": f"#{clean_symbol}: индикаторы на графике",
-                "body": (
-                    f"- RSI (14): {rsi_val:.1f} | ADX (14): {adx_txt}\n"
-                    f"- Контекст: {sanitize_canvas_text(htf_text)}\n"
-                    f"- Опорный уровень: {fmt_price(entry)}"
-                ),
+                "kicker": f"ГРАФИК #{clean_symbol}",
+                "big_stat": fmt_price(entry),
+                "headline": "Опорный уровень и цели",
+                "bullets": [
+                    f"TP1: {fmt_price(tp1)}",
+                    f"SL: {fmt_price(sl)}",
+                    sanitize_canvas_text(htf_text)[:36],
+                ],
                 "voiceover": (
-                    f"Индекс RSI на уровне {rsi_val:.1f}, ADX равен {adx_txt}, "
-                    f"опорный уровень {fmt_price(entry)}. Проверяем согласованность с общим фоном."
+                    f"Опорная зона {fmt_price(entry)}, цель один {fmt_price(tp1)}, "
+                    f"отмена на {fmt_price(sl)}."
                 ),
                 "footer": disclaimer,
                 "chart_path": tmp_chart,
+                "is_bull": is_bull,
             },
             {
-                "badge": "Разбор риска • 3/3",
-                "headline": "Как оценивать такие импульсы",
-                "body": (
-                    "Сверяем младший график с 1H\n"
-                    "Смотрим реакцию цены после всплеска\n"
-                    "Заранее задаём уровень отмены\n"
-                    "Соблюдаем лимит риска"
-                ),
+                "kicker": "РИСК-КОНТРОЛЬ",
+                "big_stat": "1–2%",
+                "headline": "Правила разбора импульса",
+                "bullets": [
+                    "Сверяем 1H контекст",
+                    "Ждём закрепления объёма",
+                    "Стоп задан заранее",
+                ],
                 "voiceover": (
-                    "Даже сильный всплеск объёма требует проверки старшего контекста и чёткой границы риска. "
-                    "Сохраните разбор. Материал носит учебный характер."
+                    "Проверяем старший фон, ждём закрепления и держим стоп. "
+                    "Учебный разбор, не совет."
                 ),
                 "footer": disclaimer,
-                "chart_mode": "risk",
+                "is_bull": is_bull,
             },
         ]
 
@@ -1922,8 +1456,98 @@ def generate_volume_spike_reel(
             return False
 
         caption_text = (
-            f"#{clean_symbol} объём x{vol_ratio:.1f} ({TIMEFRAME}): разбор графика и индикаторов. "
-            f"#криптовалюты #теханализ #объемы #разборграфика"
+            f"#{clean_symbol} VOL x{vol_ratio:.1f} ({TIMEFRAME}): живой график и уровни. "
+            f"#крипта #сканер #теханализ #объемы"
+        )[:150]
+        with open(caption_path, "w", encoding="utf-8") as f:
+            f.write(caption_text)
+        return True
+    finally:
+        if os.path.exists(tmp_chart):
+            os.remove(tmp_chart)
+
+
+def generate_market_structure_reel(
+    symbol,
+    df,
+    entry,
+    tp1,
+    tp2,
+    tp3,
+    sl,
+    rsi_val,
+    adx_val,
+    vol_ratio,
+    video_path="tiktok_reel.mp4",
+    caption_path="tiktok_caption.txt",
+):
+    clean_symbol = symbol.split("/")[0].upper()
+    is_bull = float(df["close"].iloc[-2]) >= float(df["open"].iloc[-2])
+    adx_txt = f"{float(adx_val):.1f}" if pd.notna(adx_val) else "н/д"
+    disclaimer = "Учебный разбор графика. Не финансовый совет."
+
+    tmp_chart = "tt_scanner_struct.png"
+    try:
+        generate_scanner_dark_chart(df, symbol, entry, tp1, sl, filename=tmp_chart)
+
+        slides = [
+            {
+                "kicker": f"РАЗБОР ГРАФИКА • {TIMEFRAME}",
+                "big_stat": f"#{clean_symbol}",
+                "headline": "Импульс, объём и тренд",
+                "bullets": [
+                    f"Объём: x{vol_ratio:.1f} к средней",
+                    f"RSI: {rsi_val:.1f} | ADX: {adx_txt}",
+                    "Разбираем структуру на графике",
+                ],
+                "voiceover": (
+                    f"Разбор {clean_symbol} на пятнадцати минутках: объём икс {vol_ratio:.1f}, "
+                    f"RSI {rsi_val:.1f}, ADX {adx_txt}."
+                ),
+                "footer": disclaimer,
+                "is_bull": is_bull,
+            },
+            {
+                "kicker": f"УРОВНИ #{clean_symbol}",
+                "big_stat": fmt_price(entry),
+                "headline": "Ключевые точки на графике",
+                "bullets": [
+                    f"Зона: {fmt_price(entry)}",
+                    f"TP1: {fmt_price(tp1)}",
+                    f"SL: {fmt_price(sl)}",
+                ],
+                "voiceover": (
+                    f"Зона {fmt_price(entry)}, ориентир TP1 {fmt_price(tp1)}, "
+                    f"граница отмены {fmt_price(sl)}."
+                ),
+                "footer": disclaimer,
+                "chart_path": tmp_chart,
+                "is_bull": is_bull,
+            },
+            {
+                "kicker": "ДИСЦИПЛИНА",
+                "big_stat": "БЕЗ FOMO",
+                "headline": "Что важно перед входом",
+                "bullets": [
+                    "Не входим в пустой флэт",
+                    "Смотрим 1H направление",
+                    "Сохраняем разбор для себя",
+                ],
+                "voiceover": (
+                    "Не гонимся за свечой, смотрим тренд и держим риск под контролем. "
+                    "Учебный обзор."
+                ),
+                "footer": disclaimer,
+                "is_bull": is_bull,
+            },
+        ]
+
+        if not render_tiktok_video_isolated(slides, video_path=video_path):
+            return False
+
+        caption_text = (
+            f"#{clean_symbol} ({TIMEFRAME}): разбор графика, объёма и уровней. "
+            f"#криптовалюты #график #теханализ #трейдинг"
         )[:150]
         with open(caption_path, "w", encoding="utf-8") as f:
             f.write(caption_text)
@@ -2022,7 +1646,7 @@ def dispatch_tiktok_draft(video_path="tiktok_reel.mp4", caption_path="tiktok_cap
 
     msg_text = (
         f"🎬 <b>ЧЕРНОВИК ДЛЯ TIKTOK ГОТОВ (RU)</b>\n\n"
-        f"<b>Режим:</b> {TIKTOK_PUBLISH_MODE} (озвучка RU + пошаговая графика)\n\n"
+        f"<b>Режим:</b> {TIKTOK_PUBLISH_MODE} (сканер + график, 15–20с)\n\n"
         f"<b>Описание:</b>\n<code>{tt_caption}</code>"
     )
 
@@ -2046,7 +1670,7 @@ def dispatch_tiktok_draft(video_path="tiktok_reel.mp4", caption_path="tiktok_cap
 
 
 def _cleanup_tiktok_artifacts(video_path="tiktok_reel.mp4", caption_path="tiktok_caption.txt"):
-    for p in (video_path, caption_path, "tt_structure_chart.png", "tt_vol_chart.png"):
+    for p in (video_path, caption_path, "tt_scanner_vol.png", "tt_scanner_struct.png"):
         if os.path.exists(p):
             try:
                 os.remove(p)
@@ -2062,10 +1686,6 @@ def maybe_generate_tiktok_reels(symbols, candidate_signals=None):
     now_utc = datetime.now(timezone.utc)
     today_str = now_utc.strftime("%Y-%m-%d")
 
-    already_edu = (
-        os.path.exists(EDU_REEL_STATE_FILE)
-        and open(EDU_REEL_STATE_FILE, encoding="utf-8").read().strip() == today_str
-    )
     already_vol = (
         os.path.exists(TT_VOLUME_STATE_FILE)
         and open(TT_VOLUME_STATE_FILE, encoding="utf-8").read().strip() == today_str
@@ -2074,24 +1694,6 @@ def maybe_generate_tiktok_reels(symbols, candidate_signals=None):
         os.path.exists(TT_STRUCTURE_STATE_FILE)
         and open(TT_STRUCTURE_STATE_FILE, encoding="utf-8").read().strip() == today_str
     )
-
-    if (
-        ENABLE_TIKTOK_DAILY_EDU_REEL
-        and TIKTOK_RU_EDU_CARDS
-        and not already_edu
-        and now_utc.hour >= TIKTOK_EDU_START_HOUR_UTC
-    ):
-        day_idx = now_utc.timetuple().tm_yday % len(TIKTOK_RU_EDU_CARDS)
-        card_item = TIKTOK_RU_EDU_CARDS[day_idx]
-        try:
-            if generate_educational_reel(card_item):
-                with open(EDU_REEL_STATE_FILE, "w", encoding="utf-8") as f:
-                    f.write(today_str)
-                if not publish_to_tiktok():
-                    dispatch_tiktok_draft()
-                created += 1
-        finally:
-            _cleanup_tiktok_artifacts()
 
     if (
         ENABLE_TIKTOK_VOLUME_REEL
@@ -2106,9 +1708,9 @@ def maybe_generate_tiktok_reels(symbols, candidate_signals=None):
             best_ratio = 0.0
             best_df = None
             best_last = None
-            for sym in symbols[:25]:
+            for sym in symbols[:35]:
                 try:
-                    ohlcv = exchange.fetch_ohlcv(sym, timeframe=TIMEFRAME, limit=70)
+                    ohlcv = exchange.fetch_ohlcv(sym, timeframe=TIMEFRAME, limit=75)
                     if len(ohlcv) < 35:
                         continue
                     df_c = enrich_indicators(
@@ -2182,7 +1784,7 @@ def maybe_generate_tiktok_reels(symbols, candidate_signals=None):
         pool = major_list if major_list else symbols
         pick_sym = pool[now_utc.timetuple().tm_yday % len(pool)]
         try:
-            ohlcv = exchange.fetch_ohlcv(pick_sym, timeframe=TIMEFRAME, limit=80)
+            ohlcv = exchange.fetch_ohlcv(pick_sym, timeframe=TIMEFRAME, limit=85)
             if len(ohlcv) >= 35:
                 df = enrich_indicators(
                     pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"])
@@ -2821,8 +2423,7 @@ def run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols):
     mode_label = "STRICT_WHITELIST" if STRICT_CRYPTO_WHITELIST else "DYNAMIC_CRYPTO_PERP"
     print(
         f"[OK] TikTok voice: {TIKTOK_TTS_VOICE} | mode: {TIKTOK_PUBLISH_MODE} | "
-        f"Windows: edu >= {TIKTOK_EDU_START_HOUR_UTC}:00 UTC, "
-        f"volume >= {TIKTOK_VOLUME_START_HOUR_UTC}:00 UTC, "
+        f"Windows: volume >= {TIKTOK_VOLUME_START_HOUR_UTC}:00 UTC, "
         f"structure >= {TIKTOK_STRUCTURE_START_HOUR_UTC}:00 UTC"
     )
     print(f"[OK] Liquid crypto pairs ({mode_label}) >= ${MIN_24H_VOLUME:,}: {len(symbols)}, min TP1: {MIN_TP1_PCT}%")
