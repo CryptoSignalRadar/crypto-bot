@@ -847,6 +847,18 @@ def _format_x_error(exc):
         if status is not None:
             parts.append(f"status={status}")
         try:
+            headers = getattr(resp, "headers", None)
+            if headers:
+                interesting = {}
+                for k, v in headers.items():
+                    kl = str(k).lower()
+                    if kl.startswith("x-") or kl in ("www-authenticate", "content-type"):
+                        interesting[str(k)] = str(v)
+                if interesting:
+                    parts.append(f"headers={interesting}")
+        except Exception:
+            pass
+        try:
             body_txt = (resp.text or "").strip()
             if body_txt:
                 parts.append(f"body={body_txt[:600]}")
