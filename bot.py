@@ -839,6 +839,28 @@ def render_animated_slides_to_mp4(
 # X (TWITTER) GENERATION & PUBLISHING (ENGLISH VOICEOVER, PRESERVED)
 # =====================================================================
 
+def _format_x_error(exc):
+    parts = [str(exc)]
+    resp = getattr(exc, "response", None)
+    if resp is not None:
+        status = getattr(resp, "status_code", None)
+        if status is not None:
+            parts.append(f"status={status}")
+        try:
+            body_txt = (resp.text or "").strip()
+            if body_txt:
+                parts.append(f"body={body_txt[:600]}")
+        except Exception:
+            pass
+    api_codes = getattr(exc, "api_codes", None)
+    api_messages = getattr(exc, "api_messages", None)
+    if api_codes:
+        parts.append(f"codes={api_codes}")
+    if api_messages:
+        parts.append(f"messages={api_messages}")
+    return " | ".join(parts)
+
+
 def generate_x_deal_video(deal_info, video_path="x_deal_reel.mp4"):
     """Builds a voiced vertical chart-breakdown video for X (Twitter) on strong TP2/TP3 wins."""
     clean_symbol = deal_info["symbol"].split("/")[0]
@@ -1029,7 +1051,7 @@ def publish_tp_win_to_x(win_info):
         print(f"Posted TP{tp_num} {media_kind} tweet for ${clean_symbol} (tweet_id={tweet_id}).")
         return True
     except Exception as e:
-        print(f"X publish error for ${clean_symbol} TP{tp_num}: {e}")
+        print(f"X publish error for ${clean_symbol} TP{tp_num}: {_format_x_error(e)}")
         return False
 
 
@@ -1063,7 +1085,7 @@ def publish_digest_to_x(digest_html_text):
         print(f"Posted digest to X (tweet_id={tweet_id}).")
         return True
     except Exception as e:
-        print(f"X digest publish error: {e}")
+        print(f"X digest publish error: {_format_x_error(e)}")
         return False
 
 
