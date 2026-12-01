@@ -1202,6 +1202,7 @@ def draw_fast_scanner_frame(
     amber = (250, 204, 21)
     fg = (248, 250, 252)
     muted = (166, 180, 204)
+    panel = (14, 20, 34)
 
     img = Image.new("RGB", (width, height), bg)
     draw = ImageDraw.Draw(img)
@@ -1224,7 +1225,7 @@ def draw_fast_scanner_frame(
         sb = draw.textbbox((0, 0), stat_txt, font=f_stat)
         sw = sb[2] - sb[0]
         sh = sb[3] - sb[1]
-        shift_x = int((1.0 - progress) * 24)
+        shift_x = int((1.0 - progress) * 20)
         draw.text((left_x + shift_x, cur_y), stat_txt, fill=fg, font=f_stat)
         draw.rounded_rectangle(
             [left_x + shift_x, cur_y + sh + 12, left_x + shift_x + min(max_w, max(140, sw)), cur_y + sh + 20],
@@ -1264,18 +1265,24 @@ def draw_fast_scanner_frame(
 
     clean_items = [sanitize_canvas_text(b) for b in (bullets or []) if sanitize_canvas_text(b)]
     if clean_items:
-        shown = max(1, min(len(clean_items), int(progress * len(clean_items)) + 1))
-        f_line = load_font(38, bold=True)
+        shown = max(1, min(len(clean_items), int(progress * len(clean_items) * 2.2) + 1))
+        card_top = cur_y
+        card_bot = min(bottom_limit, card_top + len(clean_items) * 76 + 24)
+        if card_bot - card_top >= 90:
+            draw.rounded_rectangle([left_x, card_top, right_x, card_bot], radius=20, fill=panel, outline=(36, 48, 72), width=2)
+            cur_y = card_top + 18
+
+        f_line = load_font(36, bold=True)
         for idx in range(shown):
-            if cur_y + 56 > bottom_limit:
+            if cur_y + 52 > bottom_limit:
                 break
             is_curr = (idx == shown - 1)
-            col = amber if is_curr else muted
-            prefix = "▸ " if is_curr else "· "
-            w_item = wrap_text_lines(draw, prefix + clean_items[idx], f_line, max_w)
-            draw.multiline_text((left_x, cur_y), w_item, fill=col, font=f_line, spacing=8)
-            ib = draw.multiline_textbbox((left_x, cur_y), w_item, font=f_line, spacing=8)
-            cur_y = ib[3] + 18
+            col = amber if is_curr else fg
+            prefix = "▸ " if is_curr else "• "
+            w_item = wrap_text_lines(draw, prefix + clean_items[idx], f_line, max_w - 36)
+            draw.multiline_text((left_x + 18, cur_y), w_item, fill=col, font=f_line, spacing=6)
+            ib = draw.multiline_textbbox((left_x + 18, cur_y), w_item, font=f_line, spacing=6)
+            cur_y = ib[3] + 14
 
     f_foot = load_font(22, bold=False)
     draw.text((left_x, height - 190), sanitize_canvas_text(footer_text), fill=muted, font=f_foot)
@@ -1350,7 +1357,7 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
                     [
                         "ffmpeg", "-y",
                         "-i", raw_mp3,
-                        "-af", f"apad=pad_dur=0.45",
+                        "-af", "apad=pad_dur=0.45",
                         "-ar", "44100", "-ac", "2",
                         "-t", str(seg_dur),
                         seg_wav,
@@ -1463,6 +1470,18 @@ def generate_volume_spike_reel(
     adx_txt = f"{float(adx_val):.1f}" if pd.notna(adx_val) else "н/д"
     disclaimer = "Учебный разбор сканера. Не финансовый совет."
 
+    htf_clean = sanitize_canvas_text(htf_text).lower()
+    if is_bull and "bearish" in htf_clean:
+        ctx_line = "1H медвежий (контр-импульс)"
+    elif (not is_bull) and "bullish" in htf_clean:
+        ctx_line = "1H бычий (откат/контр-импульс)"
+    elif is_bull and "bullish" in htf_clean:
+        ctx_line = "1H бычий (по тренду)"
+    elif (not is_bull) and "bearish" in htf_clean:
+        ctx_line = "1H медвежий (по тренду)"
+    else:
+        ctx_line = "Сверяем контекст 1H"
+
     tmp_chart = "tt_scanner_vol.png"
     try:
         generate_scanner_dark_chart(df, symbol, entry, tp1, sl, filename=tmp_chart)
@@ -1478,12 +1497,12 @@ def generate_volume_spike_reel(
                     ("ADX", adx_txt, "#FACC15"),
                 ],
                 "bullets": [
-                    f"Активность в {vol_ratio:.1f}x выше нормы",
-                    "Фильтр объёма сработал на 15m",
-                    "Разбираем график и уровни",
+                    f"Объём в {vol_ratio:.1f}x выше среднего",
+                    f"Направление импульса: {direction}",
+                    ctx_line,
                 ],
                 "voiceover": (
-                    f"{clean_symbol}, объём x{vol_ratio:.1f} на 15m! "
+                    f"Тикер {clean_symbol}, объём икс {vol_ratio:.1f} на 15 минутках. "
                     f"RSI {rsi_val:.1f}, ADX {adx_txt}."
                 ),
                 "footer": disclaimer,
@@ -1494,13 +1513,13 @@ def generate_volume_spike_reel(
                 "big_stat": fmt_price(entry),
                 "headline": "Уровни на графике",
                 "bullets": [
+                    f"Вход: {fmt_price(entry)}",
                     f"TP1 цель: {fmt_price(tp1)}",
                     f"SL отмена: {fmt_price(sl)}",
-                    sanitize_canvas_text(htf_text)[:34],
                 ],
                 "voiceover": (
-                    f"Вход {fmt_price(entry)}, цель {fmt_price(tp1)}, "
-                    f"стоп {fmt_price(sl)}."
+                    f"Вход {fmt_price(entry)}. Цель {fmt_price(tp1)}. "
+                    f"Стоп {fmt_price(sl)}."
                 ),
                 "footer": disclaimer,
                 "chart_path": tmp_chart,
@@ -1516,12 +1535,13 @@ def generate_volume_spike_reel(
                     ("STOP", "HARD", "#FF4E68"),
                 ],
                 "bullets": [
-                    "Сверяем старший таймфрейм 1H",
-                    "Ждём закрепления объёма",
-                    "Не входим без границы стопа",
+                    "Оцениваем контекст 1H перед входом",
+                    "Ждём подтверждения объёмом",
+                    "Риск на сделку строго 1–2%",
                 ],
                 "voiceover": (
-                    "Смотрим старший тренд и держим жёсткий стоп. Не совет."
+                    "Проверяем старший таймфрейм, ждём закрепления и держим жёсткий стоп. "
+                    "Не финансовый совет."
                 ),
                 "footer": disclaimer,
                 "is_bull": is_bull,
@@ -1532,7 +1552,7 @@ def generate_volume_spike_reel(
             return False
 
         caption_text = (
-            f"#{clean_symbol} VOL x{vol_ratio:.1f} ({TIMEFRAME}): живой график и уровни. "
+            f"#{clean_symbol} VOL x{vol_ratio:.1f} ({TIMEFRAME}): график и уровни. "
             f"#крипта #сканер #теханализ #объемы"
         )[:150]
         with open(caption_path, "w", encoding="utf-8") as f:
@@ -1582,8 +1602,8 @@ def generate_market_structure_reel(
                     "Смотрим уровни на графике",
                 ],
                 "voiceover": (
-                    f"{clean_symbol} на 15m: объём x{vol_ratio:.1f}, "
-                    f"RSI {rsi_val:.1f}, ADX {adx_txt}!"
+                    f"Тикер {clean_symbol} на 15 минутках: объём икс {vol_ratio:.1f}, "
+                    f"RSI {rsi_val:.1f}, ADX {adx_txt}."
                 ),
                 "footer": disclaimer,
                 "is_bull": is_bull,
@@ -1598,8 +1618,8 @@ def generate_market_structure_reel(
                     f"SL отмена: {fmt_price(sl)}",
                 ],
                 "voiceover": (
-                    f"Зона {fmt_price(entry)}, цель {fmt_price(tp1)}, "
-                    f"отмена {fmt_price(sl)}."
+                    f"Зона {fmt_price(entry)}. Цель {fmt_price(tp1)}. "
+                    f"Отмена {fmt_price(sl)}."
                 ),
                 "footer": disclaimer,
                 "chart_path": tmp_chart,
@@ -1620,7 +1640,8 @@ def generate_market_structure_reel(
                     "Сохраняем разбор для практики",
                 ],
                 "voiceover": (
-                    "Без FOMO: сверяем тренд и контролируем риск."
+                    "Без FOMO: сверяем тренд и держим риск под контролем. "
+                    "Не финансовый совет."
                 ),
                 "footer": disclaimer,
                 "is_bull": is_bull,
