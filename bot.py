@@ -65,6 +65,7 @@ TIMEFRAME = "15m"
 HTF_TIMEFRAME = "1h"
 MIN_24H_VOLUME = 10_000_000
 MIN_TP1_PCT = 0.7
+FEE_BUFFER_PCT = 0.12
 
 # Tuned entry filters (~5-8 high-conviction setups per day)
 VOLUME_SPIKE_MULT = 2.4
@@ -82,11 +83,13 @@ RADAR_STATE_FILE = ".last_radar_ts.txt"
 
 LOOKBACK_24H_BARS = 96
 LOOKBACK_7D_BARS = 672
+LOOKBACK_30D_BARS = 2880
 
 ENABLE_QUIET_CONTENT = False
 QUIET_CARD_INTERVAL_HOURS = 4
 
 DIGEST_STATE_FILE = ".last_digest_slot.txt"
+DIGEST_HISTORY_FILE = ".digest_history.json"
 SIGNALS_STATE_FILE = ".active_signals.json"
 
 STRICT_CRYPTO_WHITELIST = False
@@ -100,7 +103,8 @@ MAJOR_CRYPTO_BASES = {
 }
 
 EXCLUDED_BASES = {
-    "BE", "DRAM", "MU",
+    "BE", "DRAM", "MU", "MUU",
+    "SOXS", "SOXL", "AAOI", "SNDK", "SKHYNIX", "NBIS", "CBRS",
     "TQQQ", "SQQQ", "SPY", "QQQ", "IWM", "DIA", "USO", "CRWV",
     "NVDA", "GOOGL", "GOOG", "INTC", "MRVL", "MSTR", "AAPL", "MSFT", "AMZN", "META",
     "TSLA", "AMD", "PLTR", "COIN", "HOOD", "NFLX", "BABA", "CRM", "ORCL",
@@ -233,16 +237,17 @@ def build_signal_permalink(message_id):
 
 
 def calc_levels(entry, atr, direction):
+    fee_mult = 1.0 + (FEE_BUFFER_PCT / 100.0)
     if direction == "LONG":
-        sl = round(entry - (atr * 2.2), 6)
-        tp1 = round(entry + (atr * 1.5), 6)
-        tp2 = round(entry + (atr * 2.8), 6)
-        tp3 = round(entry + (atr * 4.2), 6)
+        sl = round(entry - (atr * 1.8), 6)
+        tp1 = round(entry + (atr * 1.6) * fee_mult, 6)
+        tp2 = round(entry + (atr * 2.8) * fee_mult, 6)
+        tp3 = round(entry + (atr * 4.2) * fee_mult, 6)
     else:
-        sl = round(entry + (atr * 2.2), 6)
-        tp1 = round(entry - (atr * 1.5), 6)
-        tp2 = round(entry - (atr * 2.8), 6)
-        tp3 = round(entry - (atr * 4.2), 6)
+        sl = round(entry + (atr * 1.8), 6)
+        tp1 = round(entry - (atr * 1.6) * fee_mult, 6)
+        tp2 = round(entry - (atr * 2.8) * fee_mult, 6)
+        tp3 = round(entry - (atr * 4.2) * fee_mult, 6)
     return sl, tp1, tp2, tp3
 
 
@@ -260,7 +265,7 @@ def has_valid_tp1_distance(entry, tp1):
 
 def calc_rr(entry, sl, target):
     risk = abs(entry - sl)
-    reward = abs(target - entry)
+    reward = max(0.0, abs(target - entry) - abs(entry) * (FEE_BUFFER_PCT / 100.0) * 2.0)
     if risk <= 0:
         return 0.0
     return reward / risk
@@ -835,7 +840,7 @@ def render_animated_slides_to_mp4(
 
 
 # =====================================================================
-# X (TWITTER) GENERATION & PUBLISHING (ENGLISH VOICEOVER, PRESERVED)
+# X (TWITTER) GENERATION & PUBLISHING + DRAFT DISPATCH TO TG
 # =====================================================================
 
 def _format_x_error(exc):
@@ -872,41 +877,32 @@ def _format_x_error(exc):
     return " | ".join(parts)
 
 
-def run_x_auth_probe():
-    if not (X_API_KEY and X_API_SECRET and X_ACCESS_TOKEN and X_ACCESS_TOKEN_SECRET):
-        print("X auth probe: credentials missing.")
-        return
-
-    if OAuth1 is not None:
-        try:
-            auth = OAuth1(
-                X_API_KEY,
-                client_secret=X_API_SECRET,
-                resource_owner_key=X_ACCESS_TOKEN,
-                resource_owner_secret=X_ACCESS_TOKEN_SECRET,
-            )
-            r = requests.get("https://api.x.com/2/users/me", auth=auth, timeout=15)
-            hdrs = {
-                str(k): str(v)
-                for k, v in (r.headers or {}).items()
-                if str(k).lower().startswith("x-") or str(k).lower() in ("www-authenticate", "content-type")
-            }
-            print(f"X auth probe (GET /2/users/me): status={r.status_code} | headers={hdrs} | body={(r.text or '').strip()[:400]}")
-            return
-        except Exception as e:
-            print(f"X auth probe requests error: {_format_x_error(e)}")
-
+def dispatch_x_draft_to_telegram(tweet_text, context_label="X POST"):
+    if not TIKTOK_DRAFT_CHAT_ID:
+        return False
+    msg_text = (
+        f"𝕏 <b>ЧЕРНОВИК ПОСТА ДЛЯ X ({context_label})</b>\n\n"
+        f"<code>{tweet_text}</code>"
+    )
+    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     try:
-        client = tweepy.Client(
-            consumer_key=X_API_KEY,
-            consumer_secret=X_API_SECRET,
-            access_token=X_ACCESS_TOKEN,
-            access_token_secret=X_ACCESS_TOKEN_SECRET,
+        r = requests.post(
+            url,
+            json={
+                "chat_id": TIKTOK_DRAFT_CHAT_ID,
+                "text": msg_text,
+                "parse_mode": "HTML",
+                "disable_web_page_preview": True,
+            },
+            timeout=20,
         )
-        me = client.get_me()
-        print(f"X auth probe (tweepy get_me): data={getattr(me, 'data', None)}")
+        if not r.ok:
+            print(f"X draft send error: {r.status_code} {r.text}")
+            return False
+        return True
     except Exception as e:
-        print(f"X auth probe tweepy error: {_format_x_error(e)}")
+        print(f"X draft send exception: {e}")
+        return False
 
 
 def generate_x_deal_video(deal_info, video_path="x_deal_reel.mp4"):
@@ -1037,10 +1033,7 @@ def generate_x_deal_video(deal_info, video_path="x_deal_reel.mp4"):
 
 def publish_tp_win_to_x(win_info):
     tp_num = win_info["tp_num"]
-    if not ENABLE_X_AUTO_POST or tp_num < 2:
-        return False
-    if not (X_API_KEY and X_API_SECRET and X_ACCESS_TOKEN and X_ACCESS_TOKEN_SECRET):
-        print("X API credentials not set — skipping X post.")
+    if tp_num < 2:
         return False
 
     symbol = win_info["symbol"]
@@ -1061,6 +1054,14 @@ def publish_tp_win_to_x(win_info):
         f"Real-time alerts & full logs: {tg_link}\n"
         f"#Crypto #Trading #CryptoTrading"
     )[:280]
+
+    dispatch_x_draft_to_telegram(tweet_text, context_label=f"${clean_symbol} TP{tp_num}")
+
+    if not ENABLE_X_AUTO_POST:
+        return False
+    if not (X_API_KEY and X_API_SECRET and X_ACCESS_TOKEN and X_ACCESS_TOKEN_SECRET):
+        print("X API credentials not set — skipping X post.")
+        return False
 
     use_video = (tp_num >= 3) or (profit_pct >= X_VIDEO_MIN_PROFIT_PCT)
 
@@ -1102,21 +1103,23 @@ def publish_tp_win_to_x(win_info):
 
 
 def publish_digest_to_x(digest_html_text):
-    if not ENABLE_X_AUTO_POST:
-        return False
-    if not (X_API_KEY and X_API_SECRET and X_ACCESS_TOKEN and X_ACCESS_TOKEN_SECRET):
-        print("X API credentials not set — skipping X digest post.")
-        return False
-
     clean_txt = strip_html_tags(digest_html_text).strip()
     tg_link = clean_url(TG_CHANNEL_URL) or "https://t.me/CryptoSignalRadar2026"
     footer = f"\n\nLive alerts & logs: {tg_link}\n#Crypto #Trading #Bitcoin"
 
     max_body_len = 280 - len(footer)
-    if len(clean_txt) > max_body_len:
-        clean_txt = clean_txt[: max_body_len - 1].rstrip() + "…"
+    body_part = clean_txt
+    if len(body_part) > max_body_len:
+        body_part = body_part[: max_body_len - 1].rstrip() + "…"
 
-    tweet_text = clean_txt + footer
+    tweet_text = body_part + footer
+    dispatch_x_draft_to_telegram(tweet_text, context_label="DIGEST")
+
+    if not ENABLE_X_AUTO_POST:
+        return False
+    if not (X_API_KEY and X_API_SECRET and X_ACCESS_TOKEN and X_ACCESS_TOKEN_SECRET):
+        print("X API credentials not set — skipping X digest post.")
+        return False
 
     try:
         client = tweepy.Client(
@@ -1135,7 +1138,7 @@ def publish_digest_to_x(digest_html_text):
 
 
 # =====================================================================
-# TIKTOK FAST SCANNER & REAL CHART REELS (SYNCED & ENERGETIC)
+# TIKTOK FAST SCANNER & REAL CHART REELS (PRESERVED PRESENTATION)
 # =====================================================================
 
 def sanitize_canvas_text(raw_text):
@@ -1202,7 +1205,6 @@ def draw_fast_scanner_frame(
     amber = (250, 204, 21)
     fg = (248, 250, 252)
     muted = (166, 180, 204)
-    panel = (14, 20, 34)
 
     img = Image.new("RGB", (width, height), bg)
     draw = ImageDraw.Draw(img)
@@ -1225,7 +1227,7 @@ def draw_fast_scanner_frame(
         sb = draw.textbbox((0, 0), stat_txt, font=f_stat)
         sw = sb[2] - sb[0]
         sh = sb[3] - sb[1]
-        shift_x = int((1.0 - progress) * 20)
+        shift_x = int((1.0 - progress) * 24)
         draw.text((left_x + shift_x, cur_y), stat_txt, fill=fg, font=f_stat)
         draw.rounded_rectangle(
             [left_x + shift_x, cur_y + sh + 12, left_x + shift_x + min(max_w, max(140, sw)), cur_y + sh + 20],
@@ -1265,24 +1267,18 @@ def draw_fast_scanner_frame(
 
     clean_items = [sanitize_canvas_text(b) for b in (bullets or []) if sanitize_canvas_text(b)]
     if clean_items:
-        shown = max(1, min(len(clean_items), int(progress * len(clean_items) * 2.2) + 1))
-        card_top = cur_y
-        card_bot = min(bottom_limit, card_top + len(clean_items) * 76 + 24)
-        if card_bot - card_top >= 90:
-            draw.rounded_rectangle([left_x, card_top, right_x, card_bot], radius=20, fill=panel, outline=(36, 48, 72), width=2)
-            cur_y = card_top + 18
-
-        f_line = load_font(36, bold=True)
+        shown = max(1, min(len(clean_items), int(progress * len(clean_items)) + 1))
+        f_line = load_font(38, bold=True)
         for idx in range(shown):
-            if cur_y + 52 > bottom_limit:
+            if cur_y + 56 > bottom_limit:
                 break
             is_curr = (idx == shown - 1)
-            col = amber if is_curr else fg
-            prefix = "▸ " if is_curr else "• "
-            w_item = wrap_text_lines(draw, prefix + clean_items[idx], f_line, max_w - 36)
-            draw.multiline_text((left_x + 18, cur_y), w_item, fill=col, font=f_line, spacing=6)
-            ib = draw.multiline_textbbox((left_x + 18, cur_y), w_item, font=f_line, spacing=6)
-            cur_y = ib[3] + 14
+            col = amber if is_curr else muted
+            prefix = "▸ " if is_curr else "· "
+            w_item = wrap_text_lines(draw, prefix + clean_items[idx], f_line, max_w)
+            draw.multiline_text((left_x, cur_y), w_item, fill=col, font=f_line, spacing=8)
+            ib = draw.multiline_textbbox((left_x, cur_y), w_item, font=f_line, spacing=8)
+            cur_y = ib[3] + 18
 
     f_foot = load_font(22, bold=False)
     draw.text((left_x, height - 190), sanitize_canvas_text(footer_text), fill=muted, font=f_foot)
@@ -1470,18 +1466,6 @@ def generate_volume_spike_reel(
     adx_txt = f"{float(adx_val):.1f}" if pd.notna(adx_val) else "н/д"
     disclaimer = "Учебный разбор сканера. Не финансовый совет."
 
-    htf_clean = sanitize_canvas_text(htf_text).lower()
-    if is_bull and "bearish" in htf_clean:
-        ctx_line = "1H медвежий (контр-импульс)"
-    elif (not is_bull) and "bullish" in htf_clean:
-        ctx_line = "1H бычий (откат/контр-импульс)"
-    elif is_bull and "bullish" in htf_clean:
-        ctx_line = "1H бычий (по тренду)"
-    elif (not is_bull) and "bearish" in htf_clean:
-        ctx_line = "1H медвежий (по тренду)"
-    else:
-        ctx_line = "Сверяем контекст 1H"
-
     tmp_chart = "tt_scanner_vol.png"
     try:
         generate_scanner_dark_chart(df, symbol, entry, tp1, sl, filename=tmp_chart)
@@ -1497,12 +1481,12 @@ def generate_volume_spike_reel(
                     ("ADX", adx_txt, "#FACC15"),
                 ],
                 "bullets": [
-                    f"Объём в {vol_ratio:.1f}x выше среднего",
-                    f"Направление импульса: {direction}",
-                    ctx_line,
+                    f"Активность в {vol_ratio:.1f}x выше нормы",
+                    "Фильтр объёма сработал на 15m",
+                    "Разбираем график и уровни",
                 ],
                 "voiceover": (
-                    f"Тикер {clean_symbol}, объём икс {vol_ratio:.1f} на 15 минутках. "
+                    f"{clean_symbol}, объём x{vol_ratio:.1f} на 15m! "
                     f"RSI {rsi_val:.1f}, ADX {adx_txt}."
                 ),
                 "footer": disclaimer,
@@ -1513,13 +1497,13 @@ def generate_volume_spike_reel(
                 "big_stat": fmt_price(entry),
                 "headline": "Уровни на графике",
                 "bullets": [
-                    f"Вход: {fmt_price(entry)}",
                     f"TP1 цель: {fmt_price(tp1)}",
                     f"SL отмена: {fmt_price(sl)}",
+                    sanitize_canvas_text(htf_text)[:34],
                 ],
                 "voiceover": (
-                    f"Вход {fmt_price(entry)}. Цель {fmt_price(tp1)}. "
-                    f"Стоп {fmt_price(sl)}."
+                    f"Вход {fmt_price(entry)}, цель {fmt_price(tp1)}, "
+                    f"стоп {fmt_price(sl)}."
                 ),
                 "footer": disclaimer,
                 "chart_path": tmp_chart,
@@ -1535,13 +1519,12 @@ def generate_volume_spike_reel(
                     ("STOP", "HARD", "#FF4E68"),
                 ],
                 "bullets": [
-                    "Оцениваем контекст 1H перед входом",
-                    "Ждём подтверждения объёмом",
-                    "Риск на сделку строго 1–2%",
+                    "Сверяем старший таймфрейм 1H",
+                    "Ждём закрепления объёма",
+                    "Не входим без границы стопа",
                 ],
                 "voiceover": (
-                    "Проверяем старший таймфрейм, ждём закрепления и держим жёсткий стоп. "
-                    "Не финансовый совет."
+                    "Смотрим старший тренд и держим жёсткий стоп. Не совет."
                 ),
                 "footer": disclaimer,
                 "is_bull": is_bull,
@@ -1552,7 +1535,7 @@ def generate_volume_spike_reel(
             return False
 
         caption_text = (
-            f"#{clean_symbol} VOL x{vol_ratio:.1f} ({TIMEFRAME}): график и уровни. "
+            f"#{clean_symbol} VOL x{vol_ratio:.1f} ({TIMEFRAME}): живой график и уровни. "
             f"#крипта #сканер #теханализ #объемы"
         )[:150]
         with open(caption_path, "w", encoding="utf-8") as f:
@@ -1602,8 +1585,8 @@ def generate_market_structure_reel(
                     "Смотрим уровни на графике",
                 ],
                 "voiceover": (
-                    f"Тикер {clean_symbol} на 15 минутках: объём икс {vol_ratio:.1f}, "
-                    f"RSI {rsi_val:.1f}, ADX {adx_txt}."
+                    f"{clean_symbol} на 15m: объём x{vol_ratio:.1f}, "
+                    f"RSI {rsi_val:.1f}, ADX {adx_txt}!"
                 ),
                 "footer": disclaimer,
                 "is_bull": is_bull,
@@ -1618,8 +1601,8 @@ def generate_market_structure_reel(
                     f"SL отмена: {fmt_price(sl)}",
                 ],
                 "voiceover": (
-                    f"Зона {fmt_price(entry)}. Цель {fmt_price(tp1)}. "
-                    f"Отмена {fmt_price(sl)}."
+                    f"Зона {fmt_price(entry)}, цель {fmt_price(tp1)}, "
+                    f"отмена {fmt_price(sl)}."
                 ),
                 "footer": disclaimer,
                 "chart_path": tmp_chart,
@@ -1640,8 +1623,7 @@ def generate_market_structure_reel(
                     "Сохраняем разбор для практики",
                 ],
                 "voiceover": (
-                    "Без FOMO: сверяем тренд и держим риск под контролем. "
-                    "Не финансовый совет."
+                    "Без FOMO: сверяем тренд и контролируем риск."
                 ),
                 "footer": disclaimer,
                 "is_bull": is_bull,
@@ -1788,6 +1770,11 @@ def maybe_generate_tiktok_reels(symbols, candidate_signals=None):
     if not ENABLE_TIKTOK_REELS:
         return 0
 
+    crypto_symbols = [s for s in (symbols or []) if is_valid_crypto_perp(s, require_major=False)]
+    crypto_candidates = [
+        c for c in (candidate_signals or []) if is_valid_crypto_perp(str(c.get("symbol") or ""), require_major=False)
+    ]
+
     created = 0
     now_utc = datetime.now(timezone.utc)
     today_str = now_utc.strftime("%Y-%m-%d")
@@ -1807,14 +1794,14 @@ def maybe_generate_tiktok_reels(symbols, candidate_signals=None):
         and now_utc.hour >= TIKTOK_VOLUME_START_HOUR_UTC
     ):
         top_sig = None
-        if candidate_signals:
-            top_sig = max(candidate_signals, key=lambda item: float(item.get("vol_ratio") or 0))
-        elif symbols:
+        if crypto_candidates:
+            top_sig = max(crypto_candidates, key=lambda item: float(item.get("vol_ratio") or 0))
+        elif crypto_symbols:
             best_sym = None
             best_ratio = 0.0
             best_df = None
             best_last = None
-            for sym in symbols[:35]:
+            for sym in crypto_symbols[:35]:
                 try:
                     ohlcv = exchange.fetch_ohlcv(sym, timeframe=TIMEFRAME, limit=75)
                     if len(ohlcv) < 35:
@@ -1888,12 +1875,12 @@ def maybe_generate_tiktok_reels(symbols, candidate_signals=None):
 
     if (
         ENABLE_TIKTOK_STRUCTURE_REEL
-        and symbols
+        and crypto_symbols
         and not already_struct
         and now_utc.hour >= TIKTOK_STRUCTURE_START_HOUR_UTC
     ):
-        major_list = [s for s in symbols if s.split("/")[0] in ("BTC", "ETH", "SOL", "BNB", "XRP", "AVAX", "LINK", "SUI")]
-        pool = major_list if major_list else symbols
+        major_list = [s for s in crypto_symbols if s.split("/")[0] in ("BTC", "ETH", "SOL", "BNB", "XRP", "AVAX", "LINK", "SUI")]
+        pool = major_list if major_list else crypto_symbols
         pick_sym = pool[now_utc.timetuple().tm_yday % len(pool)]
         try:
             ohlcv = exchange.fetch_ohlcv(pick_sym, timeframe=TIMEFRAME, limit=85)
@@ -1935,6 +1922,17 @@ def maybe_generate_tiktok_reels(symbols, candidate_signals=None):
 # TELEGRAM SIGNALS, REPORTS, RADAR & DIGESTS
 # =====================================================================
 
+def find_prior_signals_for_symbol(signals_state, symbol, exclude_key=None):
+    matches = []
+    for k, rec in (signals_state or {}).items():
+        if k == exclude_key or not isinstance(rec, dict):
+            continue
+        if rec.get("symbol") == symbol and rec.get("message_id"):
+            matches.append(rec)
+    matches.sort(key=lambda r: int(r.get("published_at") or r.get("candle_ts") or 0))
+    return matches
+
+
 def send_telegram_signal(
     symbol,
     direction,
@@ -1950,6 +1948,7 @@ def send_telegram_signal(
     binance_coins,
     bybit_coins,
     mexc_coins,
+    prior_signals=None,
 ):
     clean_symbol = symbol.split("/")[0]
     emoji = "🟢" if direction == "LONG" else "🔴"
@@ -1965,17 +1964,32 @@ def send_telegram_signal(
 
     adx_txt = f"{float(adx_val):.1f}" if pd.notna(adx_val) else "n/a"
 
+    reentry_block = ""
+    reply_to_id = None
+    if prior_signals:
+        first_sig = prior_signals[0]
+        first_msg_id = first_sig.get("message_id")
+        if first_msg_id:
+            reply_to_id = int(first_msg_id)
+        first_link = build_signal_permalink(first_msg_id)
+        if first_link:
+            ref_txt = f"<a href=\"{first_link}\">initial #{clean_symbol} signal @ {fmt_price(first_sig.get('entry') or entry)}</a>"
+        else:
+            ref_txt = f"initial #{clean_symbol} signal (msg #{first_msg_id})"
+        reentry_block = f"♻️ <i>Asset shows a re-entry opportunity — ref: {ref_txt}</i>\n"
+
     caption = (
         f"{emoji} <b>SIGNAL: #{clean_symbol} ({direction})</b>\n"
-        f"🧭 <i>{htf_text} (1H + ADX filter)</i>\n\n"
+        f"🧭 <i>{htf_text} (1H + ADX filter)</i>\n"
+        f"{reentry_block}\n"
         f"📊 <b>Volume spike:</b> x{vol_ratio:.1f} vs MA20\n"
         f"📈 <b>RSI (14):</b> {rsi_val:.1f} | <b>ADX (14):</b> {adx_txt}\n\n"
         f"💰 <b>Entry:</b> <code>{fmt_price(entry)}</code>\n"
-        f"🎯 <b>TP1:</b> <code>{fmt_price(tp1)}</code> (<code>{pct_tp1:+.2f}%</code> | R:R 1:{rr1:.1f})\n"
-        f"🎯 <b>TP2:</b> <code>{fmt_price(tp2)}</code> (<code>{pct_tp2:+.2f}%</code> | R:R 1:{rr2:.1f})\n"
-        f"🎯 <b>TP3:</b> <code>{fmt_price(tp3)}</code> (<code>{pct_tp3:+.2f}%</code> | R:R 1:{rr3:.1f})\n"
+        f"🎯 <b>TP1:</b> <code>{fmt_price(tp1)}</code> (<code>{pct_tp1:+.2f}%</code> | net R:R 1:{rr1:.1f})\n"
+        f"🎯 <b>TP2:</b> <code>{fmt_price(tp2)}</code> (<code>{pct_tp2:+.2f}%</code> | net R:R 1:{rr2:.1f})\n"
+        f"🎯 <b>TP3:</b> <code>{fmt_price(tp3)}</code> (<code>{pct_tp3:+.2f}%</code> | net R:R 1:{rr3:.1f})\n"
         f"🛑 <b>SL:</b> <code>{fmt_price(sl)}</code> (<code>{pct_sl:+.2f}%</code>)\n\n"
-        f"<i>⚠️ Not financial advice. Risk 1–2% per trade.</i>"
+        f"<i>⚠️ Not financial advice (est. fee buffer {FEE_BUFFER_PCT:.2f}%/side). Risk 1–2% per trade.</i>"
     )
 
     reply_markup = build_compact_signal_buttons(clean_symbol, binance_coins, bybit_coins, mexc_coins)
@@ -1987,6 +2001,9 @@ def send_telegram_signal(
             "caption": caption,
             "parse_mode": "HTML",
         }
+        if reply_to_id:
+            payload["reply_to_message_id"] = reply_to_id
+            payload["allow_sending_without_reply"] = True
         if reply_markup:
             payload["reply_markup"] = json.dumps(reply_markup)
         r = requests.post(url, data=payload, files={"photo": photo}, timeout=20)
@@ -2019,18 +2036,29 @@ def post_channel_message(text, reply_to_message_id=None):
     return requests.post(url, json=body, timeout=20)
 
 
-def _format_signal_ref_line(clean_symbol, direction, entry, reply_to_message_id):
-    link = build_signal_permalink(reply_to_message_id)
+def _format_signal_ref_line(clean_symbol, direction, entry, primary_msg_id, related_msg_ids=None):
+    related = [int(m) for m in (related_msg_ids or []) if m]
+    if len(related) > 1:
+        links = []
+        for idx, mid in enumerate(related, start=1):
+            lnk = build_signal_permalink(mid)
+            if lnk:
+                links.append(f"<a href=\"{lnk}\">#{idx} (msg #{mid})</a>")
+            else:
+                links.append(f"#{idx} (msg #{mid})")
+        return f"🔗 <b>Signals ({clean_symbol} {direction}):</b> " + " • ".join(links)
+
+    link = build_signal_permalink(primary_msg_id)
     if link:
         return (
             f"🔗 <b>Entry Signal:</b> <a href=\"{link}\">#{clean_symbol} {direction} @ {fmt_price(entry)}</a>"
         )
-    if reply_to_message_id:
-        return f"🔗 <b>Entry Signal:</b> #{clean_symbol} {direction} (msg #{int(reply_to_message_id)})"
+    if primary_msg_id:
+        return f"🔗 <b>Entry Signal:</b> #{clean_symbol} {direction} (msg #{int(primary_msg_id)})"
     return f"🔗 <b>Entry Signal:</b> #{clean_symbol} {direction}"
 
 
-def send_tp_report(symbol, direction, entry, target_price, tp_num, reply_to_message_id=None):
+def send_tp_report(symbol, direction, entry, target_price, tp_num, reply_to_message_id=None, related_msg_ids=None):
     clean_symbol = symbol.split("/")[0]
     if direction == "LONG":
         profit_pct = ((target_price - entry) / entry) * 100
@@ -2047,7 +2075,9 @@ def send_tp_report(symbol, direction, entry, target_price, tp_num, reply_to_mess
         status_line = "<b>Status:</b> Final target TP3 hit — move completed in full."
         advice = "All signal targets reached; trade closed in profit."
 
-    ref_line = _format_signal_ref_line(clean_symbol, direction, entry, reply_to_message_id)
+    related = [int(m) for m in (related_msg_ids or []) if m]
+    use_reply = reply_to_message_id if len(related) <= 1 else None
+    ref_line = _format_signal_ref_line(clean_symbol, direction, entry, reply_to_message_id, related)
 
     text = (
         f"✅ <b>TRADE UPDATE: #{clean_symbol} ({direction})</b>\n"
@@ -2059,17 +2089,19 @@ def send_tp_report(symbol, direction, entry, target_price, tp_num, reply_to_mess
         f"<i>{advice}</i>"
     )
 
-    r = post_channel_message(text, reply_to_message_id=reply_to_message_id)
+    r = post_channel_message(text, reply_to_message_id=use_reply)
     if not r.ok:
         print(f"TP{tp_num} report error {symbol}: {r.status_code} {r.text}")
         return False
     return True
 
 
-def send_sl_report(symbol, direction, entry, sl_price, reply_to_message_id=None):
+def send_sl_report(symbol, direction, entry, sl_price, reply_to_message_id=None, related_msg_ids=None):
     clean_symbol = symbol.split("/")[0]
     loss_pct = abs((sl_price - entry) / entry) * 100
-    ref_line = _format_signal_ref_line(clean_symbol, direction, entry, reply_to_message_id)
+    related = [int(m) for m in (related_msg_ids or []) if m]
+    use_reply = reply_to_message_id if len(related) <= 1 else None
+    ref_line = _format_signal_ref_line(clean_symbol, direction, entry, reply_to_message_id, related)
 
     text = (
         f"🛑 <b>RISK UPDATE: #{clean_symbol} ({direction})</b>\n"
@@ -2081,7 +2113,7 @@ def send_sl_report(symbol, direction, entry, sl_price, reply_to_message_id=None)
         f"<i>Hard stops and 1–2% risk caps protect capital for the next setup.</i>"
     )
 
-    r = post_channel_message(text, reply_to_message_id=reply_to_message_id)
+    r = post_channel_message(text, reply_to_message_id=use_reply)
     if not r.ok:
         print(f"SL report error {symbol}: {r.status_code} {r.text}")
         return False
@@ -2089,7 +2121,11 @@ def send_sl_report(symbol, direction, entry, sl_price, reply_to_message_id=None)
 
 
 def send_market_radar(radar_hits):
-    if len(radar_hits) < RADAR_MIN_COINS:
+    crypto_hits = [
+        h for h in (radar_hits or [])
+        if is_valid_crypto_perp(f"{str(h.get('sym') or '').upper()}/USDT:USDT", require_major=False)
+    ]
+    if len(crypto_hits) < RADAR_MIN_COINS:
         return False
 
     now_ts = datetime.now(timezone.utc).timestamp()
@@ -2102,8 +2138,8 @@ def send_market_radar(radar_hits):
         except Exception:
             pass
 
-    radar_hits.sort(key=lambda x: x["vol_ratio"], reverse=True)
-    top_items = radar_hits[:6]
+    crypto_hits.sort(key=lambda x: x["vol_ratio"], reverse=True)
+    top_items = crypto_hits[:6]
 
     lines = []
     for item in top_items:
@@ -2115,7 +2151,7 @@ def send_market_radar(radar_hits):
 
     text = (
         f"📡 <b>MARKET ACTIVITY RADAR ({TIMEFRAME})</b>\n\n"
-        f"Volume spike (from x{RADAR_SPIKE_MULT:.1f}) across <b>{len(radar_hits)}</b> major pairs:\n\n"
+        f"Volume spike (from x{RADAR_SPIKE_MULT:.1f}) across <b>{len(crypto_hits)}</b> crypto pairs:\n\n"
         + "\n".join(lines)
         + "\n\n<i>Watching for follow-through and clean signal triggers.</i>"
     )
@@ -2131,7 +2167,7 @@ def send_market_radar(radar_hits):
     except Exception as e:
         print(f"Failed to save radar timestamp: {e}")
 
-    print(f"Market radar sent for {len(radar_hits)} pairs.")
+    print(f"Market radar sent for {len(crypto_hits)} pairs.")
     return True
 
 
@@ -2152,94 +2188,39 @@ def send_quiet_educational_card(tickers):
     return r.ok
 
 
-def collect_period_tp_stats(symbols, lookback_bars=LOOKBACK_24H_BARS):
-    total_signals = 0
+def collect_published_signal_stats(signals_state, window_hours):
+    now_ts = datetime.now(timezone.utc).timestamp()
+    cutoff_ts = now_ts - (window_hours * 3600.0)
+
+    total = 0
     tp1_hits = 0
     tp2_hits = 0
     tp3_hits = 0
     sl_hits = 0
 
-    fetch_limit = max(140, lookback_bars + 45)
-    htf_cache = {}
-
-    for symbol in symbols:
-        if not is_valid_crypto_perp(symbol, require_major=False):
+    for rec in (signals_state or {}).values():
+        if not isinstance(rec, dict):
             continue
-        try:
-            ohlcv = exchange.fetch_ohlcv(symbol, timeframe=TIMEFRAME, limit=fetch_limit)
-            if len(ohlcv) < 35:
-                continue
-            df = enrich_indicators(
-                pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"])
-            )
-
-            htf_dir = None
-            if REQUIRE_HTF_TREND:
-                htf_dir, _ = get_htf_trend_state(symbol, cache=htf_cache)
-
-            last_closed_idx = len(df) - 2
-            start_idx = max(21, last_closed_idx - lookback_bars)
-
-            for i in range(start_idx, last_closed_idx):
-                row = df.iloc[i]
-                direction = detect_signal_direction(row)
-                if not direction:
-                    continue
-
-                if REQUIRE_HTF_TREND and htf_dir in ("LONG", "SHORT") and htf_dir != direction:
-                    continue
-
-                entry = float(row["close"])
-                atr = float(row["atr"])
-                sl, tp1, tp2, tp3 = calc_levels(entry, atr, direction)
-                if not has_valid_tp1_distance(entry, tp1):
-                    continue
-
-                after = df.iloc[i + 1 : len(df) - 1]
-                if after.empty:
-                    continue
-
-                total_signals += 1
-
-                if direction == "LONG":
-                    sl_idx = after.index[after["low"] <= sl].tolist()
-                    first_sl_pos = sl_idx[0] if sl_idx else None
-
-                    hit1 = after.index[after["high"] >= tp1].tolist()
-                    if hit1 and (first_sl_pos is None or hit1[0] < first_sl_pos):
-                        tp1_hits += 1
-                    elif first_sl_pos is not None:
-                        sl_hits += 1
-
-                    hit2 = after.index[after["high"] >= tp2].tolist()
-                    if hit2 and (first_sl_pos is None or hit2[0] < first_sl_pos):
-                        tp2_hits += 1
-
-                    hit3 = after.index[after["high"] >= tp3].tolist()
-                    if hit3 and (first_sl_pos is None or hit3[0] < first_sl_pos):
-                        tp3_hits += 1
-                else:
-                    sl_idx = after.index[after["high"] >= sl].tolist()
-                    first_sl_pos = sl_idx[0] if sl_idx else None
-
-                    hit1 = after.index[after["low"] <= tp1].tolist()
-                    if hit1 and (first_sl_pos is None or hit1[0] < first_sl_pos):
-                        tp1_hits += 1
-                    elif first_sl_pos is not None:
-                        sl_hits += 1
-
-                    hit2 = after.index[after["low"] <= tp2].tolist()
-                    if hit2 and (first_sl_pos is None or hit2[0] < first_sl_pos):
-                        tp2_hits += 1
-
-                    hit3 = after.index[after["low"] <= tp3].tolist()
-                    if hit3 and (first_sl_pos is None or hit3[0] < first_sl_pos):
-                        tp3_hits += 1
-        except Exception:
+        sym = str(rec.get("symbol") or "")
+        if not is_valid_crypto_perp(sym, require_major=False):
             continue
+        pub_ts = float(rec.get("published_at") or (float(rec.get("candle_ts") or 0) / 1000.0))
+        if pub_ts < cutoff_ts:
+            continue
+
+        total += 1
+        reported = set(rec.get("reported") or [])
+        if "tp1" in reported:
+            tp1_hits += 1
+        if "tp2" in reported:
+            tp2_hits += 1
+        if "tp3" in reported:
+            tp3_hits += 1
+        if "sl" in reported and "tp1" not in reported:
+            sl_hits += 1
 
     return {
-        "total": total_signals,
+        "total": total,
         "tp1": tp1_hits,
         "tp2": tp2_hits,
         "tp3": tp3_hits,
@@ -2254,15 +2235,54 @@ def format_tp_line(label, hits, total):
     return f"• <b>{label}:</b> {pct:.1f}% ({hits}/{total})"
 
 
-def send_scheduled_digests(tickers, symbols):
+def _should_skip_duplicate_digest(slot_key, now_ts):
+    if os.path.exists(DIGEST_STATE_FILE):
+        try:
+            with open(DIGEST_STATE_FILE, "r", encoding="utf-8") as f:
+                if f.read().strip() == slot_key:
+                    return True
+        except Exception:
+            pass
+
+    history = load_json_state(DIGEST_HISTORY_FILE, {})
+    prev = history.get(slot_key)
+    if isinstance(prev, dict) and prev.get("sent"):
+        return True
+    if isinstance(prev, (int, float)) and (now_ts - float(prev)) < 18 * 3600:
+        return True
+    return False
+
+
+def _mark_digest_sent(slot_key, now_ts):
+    try:
+        with open(DIGEST_STATE_FILE, "w", encoding="utf-8") as f:
+            f.write(slot_key)
+    except Exception as e:
+        print(f"Failed to save digest marker: {e}")
+
+    history = load_json_state(DIGEST_HISTORY_FILE, {})
+    history[slot_key] = {"sent": True, "ts": now_ts}
+    cutoff = now_ts - (45 * 86400)
+    pruned = {
+        k: v for k, v in history.items()
+        if (isinstance(v, dict) and float(v.get("ts") or now_ts) >= cutoff)
+        or (isinstance(v, (int, float)) and float(v) >= cutoff)
+    }
+    save_json_state(DIGEST_HISTORY_FILE, pruned)
+
+
+def send_scheduled_digests(tickers, symbols, signals_state=None):
     if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
         print("Manual run (workflow_dispatch): skipping scheduled digest to avoid duplicates.")
         return False, False
 
     now_utc = datetime.now(timezone.utc)
-    is_morning = 8 <= now_utc.hour <= 10
-    is_weekly = now_utc.weekday() == 6 and (18 <= now_utc.hour <= 20)
-    is_evening = (now_utc.weekday() != 6) and (19 <= now_utc.hour <= 21)
+    now_ts = now_utc.timestamp()
+
+    # UTC windows with generous trailing hours to tolerate delayed free cron runs
+    is_morning = 8 <= now_utc.hour <= 12
+    is_weekly = now_utc.weekday() == 6 and (18 <= now_utc.hour <= 23)
+    is_evening = (now_utc.weekday() != 6) and (19 <= now_utc.hour <= 23)
 
     if not (is_morning or is_evening or is_weekly):
         return False, False
@@ -2275,14 +2295,9 @@ def send_scheduled_digests(tickers, symbols):
     else:
         slot_key = f"{date_str}-morning"
 
-    if os.path.exists(DIGEST_STATE_FILE):
-        try:
-            with open(DIGEST_STATE_FILE, "r", encoding="utf-8") as f:
-                if f.read().strip() == slot_key:
-                    print(f"Digest already sent for slot {slot_key} (UTC {now_utc.strftime('%H:%M')}).")
-                    return False, False
-        except Exception:
-            pass
+    if _should_skip_duplicate_digest(slot_key, now_ts):
+        print(f"Digest already sent for slot {slot_key} (UTC {now_utc.strftime('%H:%M')}).")
+        return False, False
 
     btc = tickers.get("BTC/USDT:USDT", {})
     eth = tickers.get("ETH/USDT:USDT", {})
@@ -2320,27 +2335,28 @@ def send_scheduled_digests(tickers, symbols):
     gainers_txt = "\n".join([f"🟢 <b>#{sym}</b>: {chg:+.1f}%" for sym, chg, _ in top_gainers]) or "—"
     losers_txt = "\n".join([f"🔴 <b>#{sym}</b>: {chg:+.1f}%" for sym, chg, _ in top_losers]) or "—"
 
+    state_ref = signals_state or {}
+    s_24h = collect_published_signal_stats(state_ref, 24)
+    s_7d = collect_published_signal_stats(state_ref, 24 * 7)
+    s_30d = collect_published_signal_stats(state_ref, 24 * 30)
+
     if is_weekly:
-        stats = collect_period_tp_stats(symbols, lookback_bars=LOOKBACK_7D_BARS)
-        total = stats["total"]
         tp_stats_txt = (
-            f"📊 <b>7d Performance ({TIMEFRAME}, {total} setups):</b>\n"
-            f"{format_tp_line('TP1 Hit', stats['tp1'], total)}\n"
-            f"{format_tp_line('TP2 Hit', stats['tp2'], total)}\n"
-            f"{format_tp_line('TP3 Hit', stats['tp3'], total)}\n"
-            f"{format_tp_line('Stopped (SL)', stats['sl'], total)}"
+            f"📊 <b>Published Signals Stats ({TIMEFRAME}):</b>\n"
+            f"• <b>24h ({s_24h['total']} sig):</b> TP1 {s_24h['tp1']} | TP2 {s_24h['tp2']} | TP3 {s_24h['tp3']} | SL {s_24h['sl']}\n"
+            f"• <b>7d ({s_7d['total']} sig):</b> TP1 {s_7d['tp1']} | TP2 {s_7d['tp2']} | TP3 {s_7d['tp3']} | SL {s_7d['sl']}\n"
+            f"• <b>30d ({s_30d['total']} sig):</b> TP1 {s_30d['tp1']} | TP2 {s_30d['tp2']} | TP3 {s_30d['tp3']} | SL {s_30d['sl']}"
         )
-        header = "🗓️ <b>WEEKLY MARKET & STATS SUMMARY</b>"
+        header = "🗓️ <b>WEEKLY SUMMARY (UTC)</b>"
     else:
-        stats = collect_period_tp_stats(symbols, lookback_bars=LOOKBACK_24H_BARS)
-        total = stats["total"]
         tp_stats_txt = (
-            f"🎯 <b>24h Target Hit Rate ({TIMEFRAME}):</b>\n"
-            f"{format_tp_line('TP1', stats['tp1'], total)}\n"
-            f"{format_tp_line('TP2', stats['tp2'], total)}\n"
-            f"{format_tp_line('TP3', stats['tp3'], total)}"
+            f"🎯 <b>Published Signals (24h, {s_24h['total']} sig):</b>\n"
+            f"{format_tp_line('TP1 Hit', s_24h['tp1'], s_24h['total'])}\n"
+            f"{format_tp_line('TP2 Hit', s_24h['tp2'], s_24h['total'])}\n"
+            f"{format_tp_line('TP3 Hit', s_24h['tp3'], s_24h['total'])}\n"
+            f"<i>7d: {s_7d['total']} sig (TP1 {s_7d['tp1']}) • 30d: {s_30d['total']} sig (TP1 {s_30d['tp1']})</i>"
         )
-        header = "🌆 <b>EVENING MARKET WRAP</b>" if is_evening else "☀️ <b>MORNING MARKET BRIEF</b>"
+        header = "🌆 <b>MARKET WRAP (UTC)</b>" if is_evening else "☀️ <b>MARKET BRIEF (UTC)</b>"
 
     text = (
         f"{header}\n\n"
@@ -2357,11 +2373,7 @@ def send_scheduled_digests(tickers, symbols):
     x_ok = False
     if r.ok:
         x_ok = publish_digest_to_x(text)
-        try:
-            with open(DIGEST_STATE_FILE, "w", encoding="utf-8") as f:
-                f.write(slot_key)
-        except Exception as e:
-            print(f"Failed to save digest marker: {e}")
+        _mark_digest_sent(slot_key, now_ts)
     return r.ok, x_ok
 
 
@@ -2374,8 +2386,17 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
     prev_closed = df.iloc[-3] if len(df) >= 3 else None
     ts_to_idx = {int(ts): idx for idx, ts in enumerate(df["timestamp"])}
 
+    symbol_msg_ids = [
+        int(rec.get("message_id"))
+        for rec in (signals_state or {}).values()
+        if isinstance(rec, dict) and rec.get("symbol") == symbol and rec.get("message_id")
+    ]
+    symbol_msg_ids = sorted(set(symbol_msg_ids))
+
     for sig_key, sig_rec in list(signals_state.items()):
         if not isinstance(sig_rec, dict) or sig_rec.get("symbol") != symbol:
+            continue
+        if not sig_rec.get("message_id"):
             continue
 
         direction = sig_rec.get("direction")
@@ -2393,7 +2414,7 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
         if sig_idx >= len(df) - 2:
             continue
 
-        reply_msg_id = sig_rec.get("message_id")
+        reply_msg_id = int(sig_rec.get("message_id"))
         reported_events = set(sig_rec.get("reported", []))
         vol_ratio = float(sig_rec.get("vol_ratio") or 1.0)
         rsi_val = float(sig_rec.get("rsi") or 50.0)
@@ -2411,7 +2432,9 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
 
             if last_closed["low"] <= sl and not hit_tp1_before and "sl" not in reported_events:
                 prev_hit_sl = prev_closed is not None and prev_closed["low"] <= sl
-                if not prev_hit_sl and send_sl_report(symbol, direction, entry, sl, reply_msg_id):
+                if not prev_hit_sl and send_sl_report(
+                    symbol, direction, entry, sl, reply_msg_id, related_msg_ids=symbol_msg_ids
+                ):
                     reports_sent += 1
                     reported_events.add("sl")
                     signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
@@ -2419,7 +2442,9 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
                 continue
 
             if last_closed["high"] >= tp3 and not hit_tp3_before and "tp3" not in reported_events:
-                if send_tp_report(symbol, direction, entry, tp3, 3, reply_msg_id):
+                if send_tp_report(
+                    symbol, direction, entry, tp3, 3, reply_msg_id, related_msg_ids=symbol_msg_ids
+                ):
                     reports_sent += 1
                     reported_events.update(["tp1", "tp2", "tp3"])
                     signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
@@ -2432,7 +2457,9 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
                     })
                     print(f"TP3 report sent: {symbol}")
             elif last_closed["high"] >= tp2 and not hit_tp2_before and "tp2" not in reported_events:
-                if send_tp_report(symbol, direction, entry, tp2, 2, reply_msg_id):
+                if send_tp_report(
+                    symbol, direction, entry, tp2, 2, reply_msg_id, related_msg_ids=symbol_msg_ids
+                ):
                     reports_sent += 1
                     reported_events.update(["tp1", "tp2"])
                     signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
@@ -2445,7 +2472,9 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
                     })
                     print(f"TP2 report sent: {symbol}")
             elif last_closed["high"] >= tp1 and not hit_tp1_before and "tp1" not in reported_events:
-                if send_tp_report(symbol, direction, entry, tp1, 1, reply_msg_id):
+                if send_tp_report(
+                    symbol, direction, entry, tp1, 1, reply_msg_id, related_msg_ids=symbol_msg_ids
+                ):
                     reports_sent += 1
                     reported_events.add("tp1")
                     signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
@@ -2461,7 +2490,9 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
 
             if last_closed["high"] >= sl and not hit_tp1_before and "sl" not in reported_events:
                 prev_hit_sl = prev_closed is not None and prev_closed["high"] >= sl
-                if not prev_hit_sl and send_sl_report(symbol, direction, entry, sl, reply_msg_id):
+                if not prev_hit_sl and send_sl_report(
+                    symbol, direction, entry, sl, reply_msg_id, related_msg_ids=symbol_msg_ids
+                ):
                     reports_sent += 1
                     reported_events.add("sl")
                     signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
@@ -2469,7 +2500,9 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
                 continue
 
             if last_closed["low"] <= tp3 and not hit_tp3_before and "tp3" not in reported_events:
-                if send_tp_report(symbol, direction, entry, tp3, 3, reply_msg_id):
+                if send_tp_report(
+                    symbol, direction, entry, tp3, 3, reply_msg_id, related_msg_ids=symbol_msg_ids
+                ):
                     reports_sent += 1
                     reported_events.update(["tp1", "tp2", "tp3"])
                     signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
@@ -2482,7 +2515,9 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
                     })
                     print(f"TP3 report sent: {symbol}")
             elif last_closed["low"] <= tp2 and not hit_tp2_before and "tp2" not in reported_events:
-                if send_tp_report(symbol, direction, entry, tp2, 2, reply_msg_id):
+                if send_tp_report(
+                    symbol, direction, entry, tp2, 2, reply_msg_id, related_msg_ids=symbol_msg_ids
+                ):
                     reports_sent += 1
                     reported_events.update(["tp1", "tp2"])
                     signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
@@ -2495,7 +2530,9 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
                     })
                     print(f"TP2 report sent: {symbol}")
             elif last_closed["low"] <= tp1 and not hit_tp1_before and "tp1" not in reported_events:
-                if send_tp_report(symbol, direction, entry, tp1, 1, reply_msg_id):
+                if send_tp_report(
+                    symbol, direction, entry, tp1, 1, reply_msg_id, related_msg_ids=symbol_msg_ids
+                ):
                     reports_sent += 1
                     reported_events.add("tp1")
                     signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
@@ -2585,7 +2622,7 @@ def analyze_market():
         if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
             run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols)
 
-        _, x_digest_sent = send_scheduled_digests(tickers, symbols)
+        _, x_digest_sent = send_scheduled_digests(tickers, symbols, signals_state=signals_state)
 
         signals_sent = 0
         reports_sent = 0
@@ -2600,6 +2637,8 @@ def analyze_market():
         print(f"Scanning {len(symbols)} liquid crypto pairs...")
 
         for symbol in symbols:
+            if not is_valid_crypto_perp(symbol, require_major=False):
+                continue
             try:
                 ohlcv = exchange.fetch_ohlcv(symbol, timeframe=TIMEFRAME, limit=180)
                 df = enrich_indicators(
@@ -2661,8 +2700,13 @@ def analyze_market():
             print(f"Top vol ratios (last closed 15m): {top_vol_str}")
 
         candidate_signals.sort(key=lambda item: item["vol_ratio"], reverse=True)
+        now_pub_ts = datetime.now(timezone.utc).timestamp()
+
         for sig in candidate_signals[:MAX_SIGNALS_PER_RUN]:
             try:
+                sig_key = f"{sig['symbol']}:{sig['direction']}:{sig['candle_ts']}"
+                prior_sigs = find_prior_signals_for_symbol(signals_state, sig["symbol"], exclude_key=sig_key)
+
                 generate_chart(
                     sig["df"], sig["symbol"], sig["entry"], sig["tp1"], sig["tp2"], sig["tp3"], sig["sl"]
                 )
@@ -2671,16 +2715,17 @@ def analyze_market():
                     sig["tp1"], sig["tp2"], sig["tp3"], sig["sl"],
                     sig["vol_ratio"], sig["rsi"], sig["adx"], sig["htf_text"],
                     binance_coins, bybit_coins, mexc_coins,
+                    prior_signals=prior_sigs,
                 )
                 if msg_id is not None:
                     signals_sent += 1
-                    sig_key = f"{sig['symbol']}:{sig['direction']}:{sig['candle_ts']}"
                     existing = signals_state.get(sig_key, {}) if isinstance(signals_state.get(sig_key), dict) else {}
                     adx_num = float(sig["adx"]) if pd.notna(sig.get("adx")) else None
                     signals_state[sig_key] = {
                         "symbol": sig["symbol"],
                         "direction": sig["direction"],
                         "candle_ts": int(sig["candle_ts"]),
+                        "published_at": float(existing.get("published_at") or now_pub_ts),
                         "entry": float(sig["entry"]),
                         "tp1": float(sig["tp1"]),
                         "tp2": float(sig["tp2"]),
@@ -2689,7 +2734,7 @@ def analyze_market():
                         "vol_ratio": float(sig["vol_ratio"]),
                         "rsi": float(sig["rsi"]),
                         "adx": adx_num,
-                        "message_id": msg_id,
+                        "message_id": int(msg_id),
                         "reported": existing.get("reported", []),
                     }
                     print(f"Signal sent: {sig['symbol']} (msg_id={msg_id})")
