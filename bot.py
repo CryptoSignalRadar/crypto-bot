@@ -104,15 +104,18 @@ MAJOR_CRYPTO_BASES = {
 
 EXCLUDED_BASES = {
     "BE", "DRAM", "MU", "MUU",
+    "CL", "NG", "HG", "SI", "GC", "PL", "PA", "ZC", "ZW", "ZS", "KC", "SB", "CC",
     "SOXS", "SOXL", "AAOI", "SNDK", "SKHYNIX", "NBIS", "CBRS",
-    "TQQQ", "SQQQ", "SPY", "QQQ", "IWM", "DIA", "USO", "CRWV",
+    "TQQQ", "SQQQ", "SPY", "QQQ", "IWM", "DIA", "USO", "CRWV", "GLD", "SLV", "GDX",
     "NVDA", "GOOGL", "GOOG", "INTC", "MRVL", "MSTR", "AAPL", "MSFT", "AMZN", "META",
-    "TSLA", "AMD", "PLTR", "COIN", "HOOD", "NFLX", "BABA", "CRM", "ORCL",
-    "XAU", "XAG", "XPT", "XPD", "GOLD", "SILVER", "WTI", "BRENT", "OIL", "NATGAS",
+    "TSLA", "AMD", "PLTR", "COIN", "HOOD", "NFLX", "BABA", "CRM", "ORCL", "AVGO", "SMCI",
+    "XAU", "XAG", "XPT", "XPD", "GOLD", "SILVER", "COPPER", "WTI", "BRENT", "OIL", "NATGAS",
     "CRCL", "ANTHROPIC", "UNITREE", "LITE", "SPACEX", "SPCX", "OPENAI", "XAI",
-    "EUR", "GBP", "JPY", "CHF", "CAD", "AUD",
+    "EUR", "GBP", "JPY", "CHF", "CAD", "AUD", "NZD",
     "BTW", "SNXX", "WLFI", "BZ",
 }
+
+NON_CRYPTO_PREFIXES = ("XAU", "XAG", "XPT", "XPD", "WTI", "BRENT", "NATGAS")
 
 # TikTok reels settings — scanner & chart focused, fast rhythm
 ENABLE_TIKTOK_REELS = True
@@ -369,12 +372,12 @@ def get_htf_trend_state(symbol, cache=None):
 
 
 def is_valid_crypto_perp(symbol, market=None, require_major=False):
-    if not symbol.endswith("/USDT:USDT"):
+    if not symbol or not symbol.endswith("/USDT:USDT"):
         return False
     base = symbol.split("/")[0].upper()
     if not re.fullmatch(r"[A-Z0-9]{2,12}", base):
         return False
-    if base in EXCLUDED_BASES:
+    if base in EXCLUDED_BASES or any(base.startswith(p) for p in NON_CRYPTO_PREFIXES):
         return False
     if (STRICT_CRYPTO_WHITELIST or require_major) and base not in MAJOR_CRYPTO_BASES:
         return False
@@ -382,6 +385,9 @@ def is_valid_crypto_perp(symbol, market=None, require_major=False):
         if market.get("active") is False:
             return False
         if market.get("linear") is False:
+            return False
+        quote = str(market.get("quote") or "").upper()
+        if quote and quote != "USDT":
             return False
         inst_type = str((market.get("info") or {}).get("instType", "")).upper()
         if inst_type and inst_type != "SWAP":
@@ -399,6 +405,7 @@ def get_binance_coins():
             if s.get("quoteAsset") == "USDT"
             and s.get("status") == "TRADING"
             and s.get("baseAsset", "").upper() not in EXCLUDED_BASES
+            and not any(s.get("baseAsset", "").upper().startswith(p) for p in NON_CRYPTO_PREFIXES)
         }
     except Exception as e:
         print(f"Binance markets fetch error: {e}")
@@ -421,6 +428,7 @@ def get_bybit_coins(binance_coins):
                 if t.get("target") == "USDT"
                 and t.get("base")
                 and t["base"].upper() not in EXCLUDED_BASES
+                and not any(t["base"].upper().startswith(p) for p in NON_CRYPTO_PREFIXES)
             }
             if coins:
                 return coins
@@ -439,6 +447,7 @@ def get_mexc_coins():
             if m.get("quote") == "USDT"
             and m.get("active")
             and m.get("base", "").upper() not in EXCLUDED_BASES
+            and not any(m.get("base", "").upper().startswith(p) for p in NON_CRYPTO_PREFIXES)
         }
     except Exception as e:
         print(f"MEXC markets fetch error: {e}")
