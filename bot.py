@@ -75,6 +75,18 @@ REQUIRE_ADX_FILTER = True
 MIN_ADX = 20.0
 MAX_SIGNALS_PER_RUN = 3
 
+# Scenario B: 24h movers & early volume watch layer (keeps strict main signals intact)
+ENABLE_SCENARIO_B_WATCH = True
+WATCHLIST_24H_MIN_MOVE_PCT = 6.0
+WATCHLIST_EARLY_VOL_MULT = 1.8
+WATCHLIST_EARLY_ADX = 18.0
+WATCHLIST_COOLDOWN_HOURS = 3
+WATCHLIST_STATE_FILE = ".last_24h_watch_ts.txt"
+
+# 24h reverse/backtest log (96 closed 15m bars = 24 hours)
+ENABLE_24H_BACKTEST_LOG = True
+BACKTEST_24H_STATE_FILE = ".last_24h_backtest_date.txt"
+
 # Activity radar — throttled and high-threshold
 RADAR_SPIKE_MULT = 2.6
 RADAR_MIN_COINS = 8
@@ -288,7 +300,14 @@ def enrich_indicators(df):
     return out
 
 
-def evaluate_row_filters(row, drop_stats=None):
+def evaluate_row_filters(
+    row,
+    drop_stats=None,
+    vol_mult=VOLUME_SPIKE_MULT,
+    min_adx=MIN_ADX,
+    require_adx=REQUIRE_ADX_FILTER,
+    min_body=MIN_BODY_RATIO,
+):
     vol_ma = row["vol_ma20"]
     atr = row["atr"]
     rsi_val = row["rsi"]
@@ -298,13 +317,13 @@ def evaluate_row_filters(row, drop_stats=None):
         return None
 
     adx_val = row.get("adx", pd.NA)
-    if REQUIRE_ADX_FILTER and pd.notna(adx_val) and float(adx_val) < MIN_ADX:
+    if require_adx and pd.notna(adx_val) and float(adx_val) < min_adx:
         if drop_stats is not None:
             drop_stats["low_adx"] = drop_stats.get("low_adx", 0) + 1
         return None
 
     vol_ratio = float(row["volume"]) / float(vol_ma)
-    if vol_ratio < VOLUME_SPIKE_MULT:
+    if vol_ratio < vol_mult:
         if drop_stats is not None:
             drop_stats["low_vol"] = drop_stats.get("low_vol", 0) + 1
         return None
@@ -316,7 +335,7 @@ def evaluate_row_filters(row, drop_stats=None):
         return None
 
     body_ratio = abs(float(row["close"]) - float(row["open"])) / candle_range
-    if body_ratio < MIN_BODY_RATIO:
+    if body_ratio < min_body:
         if drop_stats is not None:
             drop_stats["small_body"] = drop_stats.get("small_body", 0) + 1
         return None
@@ -2180,6 +2199,212 @@ def send_market_radar(radar_hits):
     return True
 
 
+def send_24h_watchlist_radar(watch_hits):
+    if not ENABLE_SCENARIO_B_WATCH:
+        return False
+    crypto_hits = [
+        h for h in (watch_hits or [])
+        if is_valid_crypto_perp(f"{str(h.get('sym') or '').upper()}/USDT:USDT", require_major=False)
+    ]
+    if not crypto_hits:
+        return False
+
+    now_ts = datetime.now(timezone.utc).timestamp()
+    if os.path.exists(WATCHLIST_STATE_FILE):
+        try:
+            with open(WATCHLIST_STATE_FILE, "r", encoding="utf-8") as f:
+                last_ts = float(f.read().strip() or 0)
+                if (now_ts - last_ts) < WATCHLIST_COOLDOWN_HOURS * 3600:
+                    return False
+        except Exception:
+            pass
+
+    crypto_hits.sort(
+        key=lambda x: (abs(float(x.get("chg_24h") or 0)), float(x.get("vol_ratio") or 0)),
+        reverse=True,
+    )
+    top_items = crypto_hits[:6]
+
+    lines = []
+    for item in top_items:
+        chg_24 = float(item.get("chg_24h") or 0)
+        vr = float(item.get("vol_ratio") or 0)
+        arrow = "🟢" if chg_24 >= 0 else "🔴"
+        lines.append(
+            f"{arrow} <b>#{item['sym']}</b> — 24h <b>{chg_24:+.1f}%</b> | vol <b>x{vr:.1f}</b>"
+        )
+
+    text = (
+        f"👀 <b>24H MOVERS WATCHLIST (SCENARIO B)</b>\n\n"
+        f"Tracking strong 24h movers (>={WATCHLIST_24H_MIN_MOVE_PCT:.0f}%) & early volume (x{WATCHLIST_EARLY_VOL_MULT:.1f}+):\n\n"
+        + "\n".join(lines)
+        + "\n\n<i>Early watch layer — main LONG/SHORT signals stay on strict filters.</i>"
+    )
+
+    r = post_channel_message(text)
+    if not r.ok:
+        print(f"24h watchlist radar error: {r.status_code} {r.text}")
+        return False
+
+    try:
+        with open(WATCHLIST_STATE_FILE, "w", encoding="utf-8") as f:
+            f.write(str(now_ts))
+    except Exception as e:
+        print(f"Failed to save 24h watchlist timestamp: {e}")
+
+    print(f"24h watchlist radar sent for {len(crypto_hits)} pairs.")
+    return True
+
+
+def _simulate_outcome_on_bars(future_df, direction, entry, tp1, tp2, tp3, sl):
+    hit_tp1 = False
+    hit_tp2 = False
+    hit_tp3 = False
+    for _, bar in future_df.iterrows():
+        hi = float(bar["high"])
+        lo = float(bar["low"])
+        if direction == "LONG":
+            if not hit_tp1 and lo <= sl:
+                return "SL"
+            if hi >= tp1:
+                hit_tp1 = True
+            if hi >= tp2:
+                hit_tp2 = True
+            if hi >= tp3:
+                hit_tp3 = True
+        else:
+            if not hit_tp1 and hi >= sl:
+                return "SL"
+            if lo <= tp1:
+                hit_tp1 = True
+            if lo <= tp2:
+                hit_tp2 = True
+            if lo <= tp3:
+                hit_tp3 = True
+
+    if hit_tp3:
+        return "TP3"
+    if hit_tp2:
+        return "TP2"
+    if hit_tp1:
+        return "TP1"
+    return "OPEN"
+
+
+def _fmt_backtest_stats(label, stats):
+    total = stats["total"]
+    if total <= 0:
+        return f"  [{label}] entries=0"
+    closed = total - stats["OPEN"]
+    pct_all = lambda k: (stats[k] / total) * 100.0
+    pct_cl = lambda k: (stats[k] / closed) * 100.0 if closed > 0 else 0.0
+    return (
+        f"  [{label}] entries={total} (closed={closed}, open={stats['OPEN']}) | "
+        f"TP1={stats['TP1']} ({pct_all('TP1'):.1f}% all / {pct_cl('TP1'):.1f}% closed) | "
+        f"TP2={stats['TP2']} ({pct_all('TP2'):.1f}% all / {pct_cl('TP2'):.1f}% closed) | "
+        f"TP3={stats['TP3']} ({pct_all('TP3'):.1f}% all / {pct_cl('TP3'):.1f}% closed) | "
+        f"SL={stats['SL']} ({pct_all('SL'):.1f}% all / {pct_cl('SL'):.1f}% closed)"
+    )
+
+
+def maybe_run_24h_reverse_backtest(symbols, force=False):
+    if not ENABLE_24H_BACKTEST_LOG:
+        return
+
+    now_utc = datetime.now(timezone.utc)
+    today_str = now_utc.strftime("%Y-%m-%d")
+    if not force and os.path.exists(BACKTEST_24H_STATE_FILE):
+        try:
+            if open(BACKTEST_24H_STATE_FILE, encoding="utf-8").read().strip() == today_str:
+                return
+        except Exception:
+            pass
+
+    strict_stats = {"total": 0, "TP1": 0, "TP2": 0, "TP3": 0, "SL": 0, "OPEN": 0}
+    scen_b_stats = {"total": 0, "TP1": 0, "TP2": 0, "TP3": 0, "SL": 0, "OPEN": 0}
+    watch_24h_coins = 0
+
+    window_bars = LOOKBACK_24H_BARS
+    scanned_pairs = 0
+
+    for sym in (symbols or [])[:60]:
+        if not is_valid_crypto_perp(sym, require_major=False):
+            continue
+        try:
+            ohlcv = exchange.fetch_ohlcv(sym, timeframe=TIMEFRAME, limit=220)
+            if not ohlcv or len(ohlcv) < 50:
+                continue
+            df_raw = pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"])
+            df = enrich_indicators(df_raw)
+            closed_df = df.iloc[:-1].reset_index(drop=True)
+            if len(closed_df) < 30:
+                continue
+
+            scanned_pairs += 1
+            start_idx = max(25, len(closed_df) - window_bars)
+            bar_24h_ago = closed_df.iloc[max(0, len(closed_df) - 1 - window_bars)]
+            last_bar = closed_df.iloc[-1]
+            if float(bar_24h_ago["close"]) > 0:
+                move_24h = abs((float(last_bar["close"]) - float(bar_24h_ago["close"])) / float(bar_24h_ago["close"])) * 100.0
+                if move_24h >= WATCHLIST_24H_MIN_MOVE_PCT:
+                    watch_24h_coins += 1
+
+            for i in range(start_idx, len(closed_df) - 1):
+                row = closed_df.iloc[i]
+                future = closed_df.iloc[i + 1 :]
+                if future.empty:
+                    continue
+
+                entry = float(row["close"])
+                atr = float(row["atr"]) if pd.notna(row["atr"]) and float(row["atr"]) > 0 else 0.0
+                if entry <= 0 or atr <= 0:
+                    continue
+
+                d_strict = evaluate_row_filters(
+                    row,
+                    vol_mult=VOLUME_SPIKE_MULT,
+                    min_adx=MIN_ADX,
+                    require_adx=REQUIRE_ADX_FILTER,
+                    min_body=MIN_BODY_RATIO,
+                )
+                if d_strict:
+                    sl, tp1, tp2, tp3 = calc_levels(entry, atr, d_strict)
+                    if has_valid_tp1_distance(entry, tp1):
+                        out_s = _simulate_outcome_on_bars(future, d_strict, entry, tp1, tp2, tp3, sl)
+                        strict_stats["total"] += 1
+                        strict_stats[out_s] += 1
+
+                d_b = evaluate_row_filters(
+                    row,
+                    vol_mult=WATCHLIST_EARLY_VOL_MULT,
+                    min_adx=WATCHLIST_EARLY_ADX,
+                    require_adx=REQUIRE_ADX_FILTER,
+                    min_body=max(0.35, MIN_BODY_RATIO - 0.06),
+                )
+                if d_b:
+                    sl_b, tp1_b, tp2_b, tp3_b = calc_levels(entry, atr, d_b)
+                    if has_valid_tp1_distance(entry, tp1_b):
+                        out_b = _simulate_outcome_on_bars(future, d_b, entry, tp1_b, tp2_b, tp3_b, sl_b)
+                        scen_b_stats["total"] += 1
+                        scen_b_stats[out_b] += 1
+        except Exception:
+            continue
+
+    print(
+        f"=== 24H REVERSE BACKTEST ({scanned_pairs} pairs, last {window_bars} 15m bars, "
+        f"24h movers >={WATCHLIST_24H_MIN_MOVE_PCT:.0f}%: {watch_24h_coins}) ==="
+    )
+    print(_fmt_backtest_stats("STRICT MAIN", strict_stats))
+    print(_fmt_backtest_stats("SCENARIO B WATCH", scen_b_stats))
+    print("=== END 24H BACKTEST ===")
+
+    try:
+        with open(BACKTEST_24H_STATE_FILE, "w", encoding="utf-8") as f:
+            f.write(today_str)
+    except Exception:
+        pass
+
+
 def send_quiet_educational_card(tickers):
     if not ENABLE_QUIET_CONTENT or not EDUCATIONAL_CARDS:
         return False
@@ -2607,6 +2832,7 @@ def run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols):
         f"Windows: volume >= {TIKTOK_VOLUME_START_HOUR_UTC}:00 UTC, "
         f"structure >= {TIKTOK_STRUCTURE_START_HOUR_UTC}:00 UTC"
     )
+    print(f"[OK] Scenario B watch: {ENABLE_SCENARIO_B_WATCH} (24h move >={WATCHLIST_24H_MIN_MOVE_PCT}%, vol >=x{WATCHLIST_EARLY_VOL_MULT})")
     print(f"[OK] Liquid crypto pairs ({mode_label}) >= ${MIN_24H_VOLUME:,}: {len(symbols)}, min TP1: {MIN_TP1_PCT}%")
     print(f"[OK] Exchange lists — Binance: {len(binance_coins)}, Bybit: {len(bybit_coins)}, MEXC: {len(mexc_coins)}")
     print("=== END DIAGNOSTICS ===")
@@ -2626,10 +2852,13 @@ def analyze_market():
 
     symbols = get_top_symbols(tickers, markets)
     signals_state = load_json_state(SIGNALS_STATE_FILE, {})
+    is_manual = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
 
     try:
-        if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
+        if is_manual:
             run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols)
+
+        maybe_run_24h_reverse_backtest(symbols, force=is_manual)
 
         _, x_digest_sent = send_scheduled_digests(tickers, symbols, signals_state=signals_state)
 
@@ -2637,6 +2866,7 @@ def analyze_market():
         reports_sent = 0
         x_posts_sent = 1 if x_digest_sent else 0
         radar_hits = []
+        watch_24h_hits = []
         candidate_signals = []
         x_wins = []
         seen_symbols = set()
@@ -2667,6 +2897,18 @@ def analyze_market():
                             "sym": symbol.split("/")[0],
                             "vol_ratio": vol_ratio,
                             "chg_15m": chg_15m,
+                        })
+
+                    t_entry = tickers.get(symbol) or {}
+                    chg_24h = t_entry.get("percentage")
+                    if chg_24h is not None and (
+                        abs(float(chg_24h)) >= WATCHLIST_24H_MIN_MOVE_PCT
+                        or vol_ratio >= WATCHLIST_EARLY_VOL_MULT
+                    ):
+                        watch_24h_hits.append({
+                            "sym": symbol.split("/")[0],
+                            "chg_24h": float(chg_24h),
+                            "vol_ratio": vol_ratio,
                         })
 
                 if symbol in seen_symbols:
@@ -2759,8 +3001,13 @@ def analyze_market():
         reels_created = maybe_generate_tiktok_reels(symbols, candidate_signals=candidate_signals)
 
         radar_sent = 1 if send_market_radar(radar_hits) else 0
-        quiet_sent = 0
+        watch_sent = 0
         if signals_sent == 0 and reports_sent == 0 and radar_sent == 0:
+            if send_24h_watchlist_radar(watch_24h_hits):
+                watch_sent = 1
+
+        quiet_sent = 0
+        if signals_sent == 0 and reports_sent == 0 and radar_sent == 0 and watch_sent == 0:
             if send_quiet_educational_card(tickers):
                 quiet_sent = 1
 
@@ -2768,7 +3015,8 @@ def analyze_market():
             f"Run summary: new signals — {signals_sent} "
             f"(candidates: {len(candidate_signals)}, cap: {MAX_SIGNALS_PER_RUN}), "
             f"TP/SL reports — {reports_sent}, X posts — {x_posts_sent}, "
-            f"radars — {radar_sent}, quiet cards — {quiet_sent}, TikTok reels — {reels_created}."
+            f"radars — {radar_sent}, 24h watch — {watch_sent}, "
+            f"quiet cards — {quiet_sent}, TikTok reels — {reels_created}."
         )
     finally:
         save_json_state(SIGNALS_STATE_FILE, signals_state)
