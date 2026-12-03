@@ -63,8 +63,8 @@ MIN_TP1_PCT = 0.7
 FEE_BUFFER_PCT = 0.12
 
 # Tuned entry filters (~5-8 high-conviction setups per day)
-VOLUME_SPIKE_MULT = 2.4
-MIN_BODY_RATIO = 0.42
+VOLUME_SPIKE_MULT = 2.0
+MIN_BODY_RATIO = 0.38
 REQUIRE_HTF_TREND = True
 REQUIRE_ADX_FILTER = True
 MIN_ADX = 20.0
