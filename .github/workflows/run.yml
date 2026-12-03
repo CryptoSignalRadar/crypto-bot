@@ -22,10 +22,28 @@ jobs:
           python-version: "3.12"
           cache: "pip"
 
+      - name: Cache ffmpeg binary
+        id: cache-ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: /usr/local/bin/ffmpeg-cached
+          key: ffmpeg-static-v1-${{ runner.os }}-${{ runner.arch }}
+
       - name: Install system dependencies (ffmpeg)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
+          if [ -x /usr/local/bin/ffmpeg-cached/ffmpeg ]; then
+            sudo cp /usr/local/bin/ffmpeg-cached/ffmpeg /usr/local/bin/ffmpeg
+            sudo cp /usr/local/bin/ffmpeg-cached/ffprobe /usr/local/bin/ffprobe || true
+          else
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+            mkdir -p /usr/local/bin/ffmpeg-cached
+            cp "$(command -v ffmpeg)" /usr/local/bin/ffmpeg-cached/ffmpeg
+            if command -v ffprobe >/dev/null 2>&1; then
+              cp "$(command -v ffprobe)" /usr/local/bin/ffmpeg-cached/ffprobe
+            fi
+          fi
+          ffmpeg -version | head -n 1
 
       - name: Install Python dependencies
         run: |
