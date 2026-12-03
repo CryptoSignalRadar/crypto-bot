@@ -27,11 +27,6 @@ try:
 except Exception:
     gTTS = None
 
-try:
-    from requests_oauthlib import OAuth1
-except Exception:
-    OAuth1 = None
-
 TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
 CHANNEL_ID = os.environ["CHANNEL_ID"]
 TG_CHANNEL_URL = (os.environ.get("TG_CHANNEL_URL") or "https://t.me/CryptoSignalRadar2026").strip()
@@ -83,8 +78,8 @@ WATCHLIST_EARLY_ADX = 18.0
 WATCHLIST_COOLDOWN_HOURS = 3
 WATCHLIST_STATE_FILE = ".last_24h_watch_ts.txt"
 
-# 24h reverse/backtest log (96 closed 15m bars = 24 hours)
-ENABLE_24H_BACKTEST_LOG = True
+# Heavy 24h reverse backtest disabled by default in auto runs for speed
+ENABLE_24H_BACKTEST_LOG = False
 BACKTEST_24H_STATE_FILE = ".last_24h_backtest_date.txt"
 
 # Activity radar — throttled and high-threshold
@@ -203,9 +198,7 @@ def save_json_state(path, data):
 def fmt_price(val):
     v = float(val)
     abs_v = abs(v)
-    if abs_v >= 1000:
-        formatted = f"{v:.2f}"
-    elif abs_v >= 10:
+    if abs_v >= 10:
         formatted = f"{v:.2f}"
     elif abs_v >= 1:
         formatted = f"{v:.3f}"
@@ -401,9 +394,7 @@ def is_valid_crypto_perp(symbol, market=None, require_major=False):
     if (STRICT_CRYPTO_WHITELIST or require_major) and base not in MAJOR_CRYPTO_BASES:
         return False
     if market is not None:
-        if market.get("active") is False:
-            return False
-        if market.get("linear") is False:
+        if market.get("active") is False or market.get("linear") is False:
             return False
         quote = str(market.get("quote") or "").upper()
         if quote and quote != "USDT":
@@ -416,7 +407,7 @@ def is_valid_crypto_perp(symbol, market=None, require_major=False):
 
 def get_binance_coins():
     try:
-        resp = requests.get("https://data-api.binance.vision/api/v3/exchangeInfo", timeout=15)
+        resp = requests.get("https://data-api.binance.vision/api/v3/exchangeInfo", timeout=12)
         data = resp.json()
         return {
             s["baseAsset"].upper()
@@ -437,13 +428,12 @@ def get_bybit_coins(binance_coins):
             "https://api.coingecko.com/api/v3/exchanges/bybit_derivatives/tickers",
             params={"page": 1},
             headers={"User-Agent": "Mozilla/5.0"},
-            timeout=15,
+            timeout=12,
         )
         if resp.status_code == 200:
-            tickers = resp.json().get("tickers", [])
             coins = {
                 t["base"].upper()
-                for t in tickers
+                for t in resp.json().get("tickers", [])
                 if t.get("target") == "USDT"
                 and t.get("base")
                 and t["base"].upper() not in EXCLUDED_BASES
@@ -475,7 +465,6 @@ def get_mexc_coins():
 
 def build_compact_signal_buttons(clean_symbol, binance_coins, bybit_coins, mexc_coins):
     row = []
-
     u_bybit = clean_url(BYBIT_REF_LINK)
     u_binance = clean_url(BINANCE_REF_LINK)
     u_mexc = clean_url(MEXC_REF_LINK)
@@ -515,8 +504,7 @@ def get_top_symbols(tickers, markets=None):
         mkt = markets.get(s)
         if not is_valid_crypto_perp(s, mkt, require_major=False):
             continue
-        vol = estimate_usdt_volume(d, mkt)
-        if vol >= MIN_24H_VOLUME:
+        if estimate_usdt_volume(d, mkt) >= MIN_24H_VOLUME:
             symbols.append(s)
     return symbols
 
@@ -543,14 +531,13 @@ def generate_chart(df, symbol, entry, tp1, tp2, tp3, sl, filename="chart.png"):
 
     ax_price = axes[0]
     x_pos = len(plot_df) - 1
-    labels = [
+    for price_val, tag, color in [
         (entry, "Entry", "#2962FF"),
         (tp1, "TP1", "#00C853"),
         (tp2, "TP2", "#00A844"),
         (tp3, "TP3", "#007E33"),
         (sl, "SL", "#FF1744"),
-    ]
-    for price_val, tag, color in labels:
+    ]:
         ax_price.text(
             x_pos,
             price_val,
@@ -588,14 +575,12 @@ def generate_scanner_dark_chart(df, symbol, entry, tp1, sl, filename="tt_scanner
         y_on_right=True,
         rc={"axes.labelcolor": "#94A3B8", "xtick.color": "#64748B", "ytick.color": "#94A3B8"},
     )
-
     hlines = dict(
         hlines=[entry, tp1, sl],
         colors=["#38BDF8", "#10E08C", "#FF4E68"],
         linestyle="--",
         linewidths=1.35,
     )
-
     fig, axes = mpf.plot(
         plot_df,
         type="candle",
@@ -627,7 +612,6 @@ def generate_scanner_dark_chart(df, symbol, entry, tp1, sl, filename="tt_scanner
             zorder=7,
         )
     ax_p.scatter([x_end], [float(plot_df["close"].iloc[-1])], color="#FACC15", s=44, zorder=8)
-
     fig.savefig(filename, dpi=180, bbox_inches="tight", facecolor="#0A0F1A")
 
 
@@ -679,9 +663,8 @@ def wrap_text_lines(draw, text, font, max_width):
         if not paragraph.strip():
             lines.append("")
             continue
-        words = paragraph.split(" ")
         current = ""
-        for w in words:
+        for w in paragraph.split(" "):
             trial = f"{current} {w}".strip() if current else w
             bbox = draw.textbbox((0, 0), trial, font=font)
             if (bbox[2] - bbox[0]) <= max_width or not current:
@@ -695,9 +678,7 @@ def wrap_text_lines(draw, text, font, max_width):
 
 
 def _format_voiceover_for_tts(raw_text):
-    txt = str(raw_text)
-    txt = re.sub(r"\s+", " ", txt).strip()
-    return txt
+    return re.sub(r"\s+", " ", str(raw_text or "")).strip()
 
 
 async def _synthesize_tts_async(text, audio_path, voice, rate):
@@ -718,8 +699,7 @@ def _run_gtts_fallback(text, audio_path):
     try:
         if os.path.exists(audio_path):
             os.remove(audio_path)
-        tts = gTTS(text=text, lang="ru", slow=False)
-        tts.save(audio_path)
+        gTTS(text=text, lang="ru", slow=False).save(audio_path)
         return os.path.exists(audio_path) and os.path.getsize(audio_path) > 0
     except Exception as e:
         print(f"gTTS fallback error: {e}")
@@ -730,14 +710,12 @@ def get_media_duration(media_path, default_dur=4.0):
     try:
         res = subprocess.run(
             [
-                "ffprobe",
-                "-v", "error",
+                "ffprobe", "-v", "error",
                 "-show_entries", "format=duration",
                 "-of", "default=noprint_wrappers=1:nokey=1",
                 media_path,
             ],
-            capture_output=True,
-            text=True,
+            capture_output=True, text=True,
         )
         if res.returncode == 0 and res.stdout.strip():
             val = float(res.stdout.strip())
@@ -748,19 +726,13 @@ def get_media_duration(media_path, default_dur=4.0):
     return default_dur
 
 
-def generate_voiceover_audio(
-    narration_text,
-    audio_path="voiceover.mp3",
-    voice=None,
-    rate=None,
-):
+def generate_voiceover_audio(narration_text, audio_path="voiceover.mp3", voice=None, rate=None):
     spoken_text = _format_voiceover_for_tts(narration_text)
     if not spoken_text:
         return False
 
     primary_voice = (voice or TTS_VOICE or "en-US-AndrewNeural").strip()
     use_rate = (rate or TTS_RATE or "-3%").strip()
-
     voices_to_try = [primary_voice]
     if primary_voice.startswith("ru-RU") and TIKTOK_TTS_FALLBACK_VOICE not in voices_to_try:
         voices_to_try.append(TIKTOK_TTS_FALLBACK_VOICE)
@@ -786,15 +758,7 @@ def generate_voiceover_audio(
     return False
 
 
-def render_animated_slides_to_mp4(
-    s1,
-    s2,
-    s3,
-    video_path,
-    narration_text=None,
-    tts_voice=None,
-    tts_rate=None,
-):
+def render_animated_slides_to_mp4(s1, s2, s3, video_path, narration_text=None, tts_voice=None, tts_rate=None):
     s1.save("reel_slide1.png")
     s2.save("reel_slide2.png")
     s3.save("reel_slide3.png")
@@ -818,46 +782,23 @@ def render_animated_slides_to_mp4(
         "[v01][v2]xfade=transition=fade:duration=0.35:offset=9.0,format=yuv420p[v]"
     )
 
+    base_inputs = ["-i", "reel_slide1.png", "-i", "reel_slide2.png", "-i", "reel_slide3.png"]
     if has_voice:
         cmd = [
-            "ffmpeg",
-            "-y",
-            "-i", "reel_slide1.png",
-            "-i", "reel_slide2.png",
-            "-i", "reel_slide3.png",
-            "-i", audio_path,
+            "ffmpeg", "-y", *base_inputs, "-i", audio_path,
             "-filter_complex", filter_complex + ";[3:a]apad=whole_dur=12.0[a]",
-            "-map", "[v]",
-            "-map", "[a]",
-            "-c:v", "libx264",
-            "-preset", "veryfast",
-            "-crf", "22",
-            "-pix_fmt", "yuv420p",
-            "-c:a", "aac",
-            "-b:a", "128k",
-            "-t", "12.0",
-            video_path,
+            "-map", "[v]", "-map", "[a]",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "128k", "-t", "12.0", video_path,
         ]
     else:
         cmd = [
-            "ffmpeg",
-            "-y",
-            "-i", "reel_slide1.png",
-            "-i", "reel_slide2.png",
-            "-i", "reel_slide3.png",
-            "-f", "lavfi",
-            "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
+            "ffmpeg", "-y", *base_inputs,
+            "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
             "-filter_complex", filter_complex,
-            "-map", "[v]",
-            "-map", "3:a",
-            "-c:v", "libx264",
-            "-preset", "veryfast",
-            "-crf", "22",
-            "-pix_fmt", "yuv420p",
-            "-c:a", "aac",
-            "-b:a", "96k",
-            "-t", "12.0",
-            video_path,
+            "-map", "[v]", "-map", "3:a",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "96k", "-t", "12.0", video_path,
         ]
 
     res = subprocess.run(cmd, capture_output=True, text=True)
@@ -879,43 +820,21 @@ def _format_x_error(exc):
         if status is not None:
             parts.append(f"status={status}")
         try:
-            headers = getattr(resp, "headers", None)
-            if headers:
-                interesting = {}
-                for k, v in headers.items():
-                    kl = str(k).lower()
-                    if kl.startswith("x-") or kl in ("www-authenticate", "content-type"):
-                        interesting[str(k)] = str(v)
-                if interesting:
-                    parts.append(f"headers={interesting}")
-        except Exception:
-            pass
-        try:
             body_txt = (resp.text or "").strip()
             if body_txt:
                 parts.append(f"body={body_txt[:600]}")
         except Exception:
             pass
-    api_codes = getattr(exc, "api_codes", None)
-    api_messages = getattr(exc, "api_messages", None)
-    if api_codes:
-        parts.append(f"codes={api_codes}")
-    if api_messages:
-        parts.append(f"messages={api_messages}")
     return " | ".join(parts)
 
 
 def dispatch_x_draft_to_telegram(tweet_text, context_label="X POST"):
     if not TIKTOK_DRAFT_CHAT_ID:
         return False
-    msg_text = (
-        f"𝕏 <b>ЧЕРНОВИК ПОСТА ДЛЯ X ({context_label})</b>\n\n"
-        f"<code>{tweet_text}</code>"
-    )
-    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
+    msg_text = f"𝕏 <b>ЧЕРНОВИК ПОСТА ДЛЯ X ({context_label})</b>\n\n<code>{tweet_text}</code>"
     try:
         r = requests.post(
-            url,
+            f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage",
             json={
                 "chat_id": TIKTOK_DRAFT_CHAT_ID,
                 "text": msg_text,
@@ -975,20 +894,13 @@ def generate_x_deal_video(deal_info, video_path="x_deal_reel.mp4"):
     d1.rounded_rectangle([110, 230, 560, 292], radius=16, fill=badge_bg)
     d1.text((132, 245), f"SETUP RECAP • {TIMEFRAME}", fill=accent, font=f_tag)
     d1.text((110, 325), f"${clean_symbol} ({direction})", fill=text_main, font=f_huge)
-
     d1.rounded_rectangle([110, 430, 560, 535], radius=24, fill=badge_bg, outline=accent, width=2)
     d1.text((135, 445), f"+{profit_pct:.2f}%", fill=accent, font=f_huge)
-
     d1.text((110, 575), f"Target TP{tp_num} Hit (R:R 1:{rr_val:.1f})", fill=text_main, font=f_title)
     d1.text(
         (110, 690),
-        "Key technical factors:\n"
-        "• High-volume impulse confirmation\n"
-        "• 1H trend & ADX alignment\n"
-        "• Pre-planned ATR targets & stop",
-        fill=text_muted,
-        font=f_body,
-        spacing=20,
+        "Key technical factors:\n• High-volume impulse confirmation\n• 1H trend & ADX alignment\n• Pre-planned ATR targets & stop",
+        fill=text_muted, font=f_body, spacing=20,
     )
     d1.text((110, H - 295), "Not financial advice • Market analytics", fill=text_muted, font=f_small)
 
@@ -996,7 +908,6 @@ def generate_x_deal_video(deal_info, video_path="x_deal_reel.mp4"):
     d2 = ImageDraw.Draw(s2)
     draw_progress_bar(d2, W, 1, 3, accent)
     d2.text((60, 100), f"${clean_symbol} {direction} CHART EXECUTION", fill=text_main, font=f_h2)
-
     chart_img = Image.open("x_reel_chart.png").convert("RGB")
     chart_w = W - 120
     chart_h = int(chart_img.height * (chart_w / chart_img.width))
@@ -1016,9 +927,7 @@ def generate_x_deal_video(deal_info, video_path="x_deal_reel.mp4"):
         f"• Entry: {fmt_price(entry)}\n"
         f"• Target TP{tp_num}: {fmt_price(target_price)} (+{profit_pct:.2f}%)\n"
         f"• Stop Loss (SL): {fmt_price(sl)}",
-        fill=text_main,
-        font=f_body,
-        spacing=16,
+        fill=text_main, font=f_body, spacing=16,
     )
 
     s3 = Image.new("RGB", (W, H), bg_color)
@@ -1030,21 +939,10 @@ def generate_x_deal_video(deal_info, video_path="x_deal_reel.mp4"):
     d3.text((110, 365), "Consistent execution\nover hype", fill=text_main, font=f_title, spacing=14)
     d3.text(
         (110, 520),
-        "1. Lock partial profit at TP1\n"
-        "2. Move SL to breakeven (Entry)\n"
-        "3. Trail remainder to TP2 and TP3\n"
-        "4. Risk 1–2% max per position",
-        fill=text_main,
-        font=f_body,
-        spacing=22,
+        "1. Lock partial profit at TP1\n2. Move SL to breakeven (Entry)\n3. Trail remainder to TP2 and TP3\n4. Risk 1–2% max per position",
+        fill=text_main, font=f_body, spacing=22,
     )
-    d3.text(
-        (110, H - 345),
-        "Full real-time logs in Telegram.\nNot financial or investment advice.",
-        fill=text_muted,
-        font=f_small,
-        spacing=10,
-    )
+    d3.text((110, H - 345), "Full real-time logs in Telegram.\nNot financial or investment advice.", fill=text_muted, font=f_small, spacing=10)
 
     dir_word = "long" if direction == "LONG" else "short"
     narration = (
@@ -1053,10 +951,7 @@ def generate_x_deal_video(deal_info, video_path="x_deal_reel.mp4"):
         f"reaching take profit {tp_num} for a {profit_pct:.1f} percent unleveraged move. "
         f"Always manage risk with a hard stop loss. Not financial advice."
     )
-
-    return render_animated_slides_to_mp4(
-        s1, s2, s3, video_path, narration_text=narration, tts_voice=TTS_VOICE, tts_rate=TTS_RATE
-    )
+    return render_animated_slides_to_mp4(s1, s2, s3, video_path, narration_text=narration, tts_voice=TTS_VOICE, tts_rate=TTS_RATE)
 
 
 def publish_tp_win_to_x(win_info):
@@ -1094,20 +989,14 @@ def publish_tp_win_to_x(win_info):
     use_video = (tp_num >= 3) or (profit_pct >= X_VIDEO_MIN_PROFIT_PCT)
 
     try:
-        auth = tweepy.OAuth1UserHandler(
-            X_API_KEY, X_API_SECRET, X_ACCESS_TOKEN, X_ACCESS_TOKEN_SECRET
-        )
+        auth = tweepy.OAuth1UserHandler(X_API_KEY, X_API_SECRET, X_ACCESS_TOKEN, X_ACCESS_TOKEN_SECRET)
         api_v1 = tweepy.API(auth)
 
         media = None
         if use_video:
             x_video_path = f"x_video_{clean_symbol}_tp{tp_num}.mp4"
             if generate_x_deal_video(win_info, video_path=x_video_path):
-                media = api_v1.media_upload(
-                    filename=x_video_path,
-                    media_category="tweet_video",
-                    chunked=True,
-                )
+                media = api_v1.media_upload(filename=x_video_path, media_category="tweet_video", chunked=True)
 
         if media is None:
             x_chart_path = f"x_chart_{clean_symbol}_tp{tp_num}.png"
@@ -1115,10 +1004,8 @@ def publish_tp_win_to_x(win_info):
             media = api_v1.media_upload(filename=x_chart_path)
 
         client = tweepy.Client(
-            consumer_key=X_API_KEY,
-            consumer_secret=X_API_SECRET,
-            access_token=X_ACCESS_TOKEN,
-            access_token_secret=X_ACCESS_TOKEN_SECRET,
+            consumer_key=X_API_KEY, consumer_secret=X_API_SECRET,
+            access_token=X_ACCESS_TOKEN, access_token_secret=X_ACCESS_TOKEN_SECRET,
         )
         resp = client.create_tweet(text=tweet_text, media_ids=[media.media_id])
         tweet_id = (resp.data or {}).get("id")
@@ -1151,10 +1038,8 @@ def publish_digest_to_x(digest_html_text):
 
     try:
         client = tweepy.Client(
-            consumer_key=X_API_KEY,
-            consumer_secret=X_API_SECRET,
-            access_token=X_ACCESS_TOKEN,
-            access_token_secret=X_ACCESS_TOKEN_SECRET,
+            consumer_key=X_API_KEY, consumer_secret=X_API_SECRET,
+            access_token=X_ACCESS_TOKEN, access_token_secret=X_ACCESS_TOKEN_SECRET,
         )
         resp = client.create_tweet(text=tweet_text)
         tweet_id = (resp.data or {}).get("id")
@@ -1189,11 +1074,10 @@ def fit_text_to_box(draw, text, max_width, max_height, start_size=50, min_size=3
         if (bbox[2] - bbox[0]) <= max_width and (bbox[3] - bbox[1]) <= max_height:
             return font, wrapped
     font = load_font(min_size, bold=bold)
-    wrapped = wrap_text_lines(draw, text, font, max_width)
-    return font, wrapped
+    return font, wrap_text_lines(draw, text, font, max_width)
 
 
-def _draw_metric_strip(draw, left_x, y, max_w, metrics, accent):
+def _draw_metric_strip(draw, left_x, y, max_w, metrics):
     if not metrics:
         return y
     cols = len(metrics)
@@ -1205,27 +1089,15 @@ def _draw_metric_strip(draw, left_x, y, max_w, metrics, accent):
 
     for i, (lbl, val, col) in enumerate(metrics):
         x1 = left_x + i * (tile_w + gap)
-        x2 = x1 + tile_w
-        draw.rounded_rectangle([x1, y, x2, y + tile_h], radius=16, fill=(15, 22, 36), outline=col, width=2)
+        draw.rounded_rectangle([x1, y, x1 + tile_w, y + tile_h], radius=16, fill=(15, 22, 36), outline=col, width=2)
         draw.text((x1 + 16, y + 16), sanitize_canvas_text(lbl).upper(), fill=(148, 163, 184), font=f_lbl)
         draw.text((x1 + 16, y + 58), sanitize_canvas_text(val), fill=col, font=f_val)
-
     return y + tile_h + 24
 
 
 def draw_fast_scanner_frame(
-    width,
-    height,
-    step_idx,
-    kicker,
-    big_stat,
-    headline,
-    bullets,
-    footer_text,
-    chart_path=None,
-    metrics=None,
-    is_bull=True,
-    progress=0.5,
+    width, height, step_idx, kicker, big_stat, headline, bullets, footer_text,
+    chart_path=None, metrics=None, is_bull=True, progress=0.5,
 ):
     bg = (7, 10, 18)
     accent = (16, 224, 140) if is_bull else (255, 78, 104)
@@ -1236,60 +1108,47 @@ def draw_fast_scanner_frame(
 
     img = Image.new("RGB", (width, height), bg)
     draw = ImageDraw.Draw(img)
-
     glow_col = accent if step_idx == 0 else (cyan if step_idx == 1 else amber)
     draw_progress_bar(draw, width, step_idx, 3, glow_col)
 
     left_x = 44
-    right_x = width - 92
-    max_w = right_x - left_x
+    max_w = (width - 92) - left_x
     cur_y = 82
 
-    f_kick = load_font(26, bold=True)
-    draw.text((left_x, cur_y), sanitize_canvas_text(kicker).upper(), fill=glow_col, font=f_kick)
+    draw.text((left_x, cur_y), sanitize_canvas_text(kicker).upper(), fill=glow_col, font=load_font(26, bold=True))
     cur_y += 42
 
     if big_stat:
         f_stat = load_font(92, bold=True)
         stat_txt = sanitize_canvas_text(big_stat)
         sb = draw.textbbox((0, 0), stat_txt, font=f_stat)
-        sw = sb[2] - sb[0]
-        sh = sb[3] - sb[1]
+        sw, sh = sb[2] - sb[0], sb[3] - sb[1]
         shift_x = int((1.0 - progress) * 24)
         draw.text((left_x + shift_x, cur_y), stat_txt, fill=fg, font=f_stat)
         draw.rounded_rectangle(
             [left_x + shift_x, cur_y + sh + 12, left_x + shift_x + min(max_w, max(140, sw)), cur_y + sh + 20],
-            radius=4,
-            fill=glow_col,
+            radius=4, fill=glow_col,
         )
         cur_y += sh + 36
 
-    f_head, w_head = fit_text_to_box(
-        draw, sanitize_canvas_text(headline), max_w, 150, start_size=48, min_size=34, bold=True, line_spacing=8
-    )
+    f_head, w_head = fit_text_to_box(draw, sanitize_canvas_text(headline), max_w, 150, start_size=48, min_size=34, bold=True, line_spacing=8)
     draw.multiline_text((left_x, cur_y), w_head, fill=fg, font=f_head, spacing=8)
-    hb = draw.multiline_textbbox((left_x, cur_y), w_head, font=f_head, spacing=8)
-    cur_y = hb[3] + 22
+    cur_y = draw.multiline_textbbox((left_x, cur_y), w_head, font=f_head, spacing=8)[3] + 22
 
     if metrics:
-        cur_y = _draw_metric_strip(draw, left_x, cur_y, max_w, metrics, glow_col)
+        cur_y = _draw_metric_strip(draw, left_x, cur_y, max_w, metrics)
 
     bottom_limit = height - 210
-
     if chart_path and os.path.exists(chart_path):
         c_raw = Image.open(chart_path).convert("RGB")
         avail_h = max(460, bottom_limit - cur_y - 175)
         cw = max_w
         ch = min(avail_h, int(c_raw.height * (cw / max(1, c_raw.width))))
-
         zoom = 1.0 + 0.04 * progress
-        crop_w = int(c_raw.width / zoom)
-        crop_h = int(c_raw.height / zoom)
-        max_ox = max(0, c_raw.width - crop_w)
-        ox = int(max_ox * progress)
+        crop_w, crop_h = int(c_raw.width / zoom), int(c_raw.height / zoom)
+        ox = int(max(0, c_raw.width - crop_w) * progress)
         oy = max(0, (c_raw.height - crop_h) // 2)
         cropped = c_raw.crop((ox, oy, ox + crop_w, oy + crop_h)).resize((cw, ch), Image.Resampling.LANCZOS)
-
         img.paste(cropped, (left_x, cur_y))
         cur_y += ch + 22
 
@@ -1301,21 +1160,17 @@ def draw_fast_scanner_frame(
             if cur_y + 56 > bottom_limit:
                 break
             is_curr = (idx == shown - 1)
-            col = amber if is_curr else muted
             prefix = "▸ " if is_curr else "· "
             w_item = wrap_text_lines(draw, prefix + clean_items[idx], f_line, max_w)
-            draw.multiline_text((left_x, cur_y), w_item, fill=col, font=f_line, spacing=8)
-            ib = draw.multiline_textbbox((left_x, cur_y), w_item, font=f_line, spacing=8)
-            cur_y = ib[3] + 18
+            draw.multiline_text((left_x, cur_y), w_item, fill=(amber if is_curr else muted), font=f_line, spacing=8)
+            cur_y = draw.multiline_textbbox((left_x, cur_y), w_item, font=f_line, spacing=8)[3] + 18
 
-    f_foot = load_font(22, bold=False)
-    draw.text((left_x, height - 190), sanitize_canvas_text(footer_text), fill=muted, font=f_foot)
+    draw.text((left_x, height - 190), sanitize_canvas_text(footer_text), fill=muted, font=load_font(22, bold=False))
     return img
 
 
 def render_fast_segment(spec, step_idx, seg_dur, fps, out_mp4, tmp_dir):
-    W, H = 1080, 1920
-    anim_fps = 15
+    W, H, anim_fps = 1080, 1920, 15
     n_frames = max(12, int(round(seg_dur * anim_fps)))
     f_dir = os.path.join(tmp_dir, f"fast_s{step_idx}")
     os.makedirs(f_dir, exist_ok=True)
@@ -1323,71 +1178,44 @@ def render_fast_segment(spec, step_idx, seg_dur, fps, out_mp4, tmp_dir):
     for i in range(n_frames):
         p = i / max(1, n_frames - 1)
         frame = draw_fast_scanner_frame(
-            W, H,
-            step_idx=step_idx,
-            kicker=spec["kicker"],
-            big_stat=spec.get("big_stat", ""),
-            headline=spec["headline"],
-            bullets=spec.get("bullets", []),
-            footer_text=spec["footer"],
-            chart_path=spec.get("chart_path"),
-            metrics=spec.get("metrics"),
-            is_bull=spec.get("is_bull", True),
-            progress=p,
+            W, H, step_idx=step_idx,
+            kicker=spec["kicker"], big_stat=spec.get("big_stat", ""),
+            headline=spec["headline"], bullets=spec.get("bullets", []),
+            footer_text=spec["footer"], chart_path=spec.get("chart_path"),
+            metrics=spec.get("metrics"), is_bull=spec.get("is_bull", True), progress=p,
         )
         frame.save(os.path.join(f_dir, f"f_{i:04d}.png"))
 
     cmd = [
-        "ffmpeg", "-y",
-        "-framerate", str(anim_fps),
+        "ffmpeg", "-y", "-framerate", str(anim_fps),
         "-i", os.path.join(f_dir, "f_%04d.png"),
         "-vf", f"fps={fps},format=yuv420p",
-        "-c:v", "libx264",
-        "-preset", "veryfast",
-        "-crf", "22",
-        "-t", str(seg_dur),
-        out_mp4,
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
+        "-t", str(seg_dur), out_mp4,
     ]
     return subprocess.run(cmd, capture_output=True, text=True).returncode == 0
 
 
 def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
-    fps = 30
-    cut_dur = 0.06
+    fps, cut_dur = 30, 0.06
     tmp_dir = tempfile.mkdtemp(prefix="tt_fast_")
-
     try:
         specs = list(slides_spec[:3])
         while len(specs) < 3:
             specs.append(specs[-1])
 
-        video_segs = []
-        audio_files = []
-        durations = []
-
+        video_segs, audio_files, durations = [], [], []
         for idx, spec in enumerate(specs):
             vo_text = sanitize_canvas_text(spec.get("voiceover", ""))
             raw_mp3 = os.path.join(tmp_dir, f"vo_{idx + 1}.mp3")
             seg_wav = os.path.join(tmp_dir, f"seg_{idx + 1}.wav")
-
-            has_vo = bool(vo_text) and generate_voiceover_audio(
-                vo_text, raw_mp3, voice=TIKTOK_TTS_VOICE, rate=TIKTOK_TTS_RATE
-            )
+            has_vo = bool(vo_text) and generate_voiceover_audio(vo_text, raw_mp3, voice=TIKTOK_TTS_VOICE, rate=TIKTOK_TTS_RATE)
 
             if has_vo:
-                spoken_dur = get_media_duration(raw_mp3, default_dur=4.0)
-                seg_dur = round(max(3.6, spoken_dur + 0.35), 2)
+                seg_dur = round(max(3.6, get_media_duration(raw_mp3, default_dur=4.0) + 0.35), 2)
                 a_prep = subprocess.run(
-                    [
-                        "ffmpeg", "-y",
-                        "-i", raw_mp3,
-                        "-af", "apad=pad_dur=0.45",
-                        "-ar", "44100", "-ac", "2",
-                        "-t", str(seg_dur),
-                        seg_wav,
-                    ],
-                    capture_output=True,
-                    text=True,
+                    ["ffmpeg", "-y", "-i", raw_mp3, "-af", "apad=pad_dur=0.45", "-ar", "44100", "-ac", "2", "-t", str(seg_dur), seg_wav],
+                    capture_output=True, text=True,
                 )
                 if a_prep.returncode != 0:
                     print(f"TikTok audio prep error slide {idx + 1}: {a_prep.stderr}")
@@ -1395,21 +1223,14 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
             else:
                 seg_dur = 4.2
                 subprocess.run(
-                    [
-                        "ffmpeg", "-y",
-                        "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
-                        "-t", str(seg_dur),
-                        seg_wav,
-                    ],
-                    capture_output=True,
-                    text=True,
+                    ["ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100", "-t", str(seg_dur), seg_wav],
+                    capture_output=True, text=True,
                 )
 
             seg_mp4 = os.path.join(tmp_dir, f"vid_{idx + 1}.mp4")
             if not render_fast_segment(spec, idx, seg_dur, fps, seg_mp4, tmp_dir):
                 print(f"TikTok fast slide {idx + 1} error")
                 return False
-
             video_segs.append(seg_mp4)
             audio_files.append(seg_wav)
             durations.append(seg_dur)
@@ -1417,18 +1238,13 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
         merged_audio = os.path.join(tmp_dir, "merged.wav")
         a_res = subprocess.run(
             [
-                "ffmpeg", "-y",
-                "-i", audio_files[0],
-                "-i", audio_files[1],
-                "-i", audio_files[2],
+                "ffmpeg", "-y", "-i", audio_files[0], "-i", audio_files[1], "-i", audio_files[2],
                 "-filter_complex",
                 f"[0:a][1:a]acrossfade=d={cut_dur}:c1=tri:c2=tri[a01];"
                 f"[a01][2:a]acrossfade=d={cut_dur}:c1=tri:c2=tri[aout]",
-                "-map", "[aout]",
-                merged_audio,
+                "-map", "[aout]", merged_audio,
             ],
-            capture_output=True,
-            text=True,
+            capture_output=True, text=True,
         )
         if a_res.returncode != 0:
             print(f"TikTok audio concat error: {a_res.stderr}")
@@ -1437,67 +1253,46 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
         d0, d1, d2 = durations
         off1 = round(d0 - cut_dur, 3)
         off2 = round(off1 + d1 - cut_dur, 3)
-
         v_res = subprocess.run(
             [
-                "ffmpeg", "-y",
-                "-i", video_segs[0],
-                "-i", video_segs[1],
-                "-i", video_segs[2],
-                "-i", merged_audio,
+                "ffmpeg", "-y", "-i", video_segs[0], "-i", video_segs[1], "-i", video_segs[2], "-i", merged_audio,
                 "-filter_complex",
                 f"[0:v][1:v]xfade=transition=fade:duration={cut_dur}:offset={off1}[v01];"
                 f"[v01][2:v]xfade=transition=fade:duration={cut_dur}:offset={off2},format=yuv420p[v]",
-                "-map", "[v]",
-                "-map", "3:a",
-                "-c:v", "libx264",
-                "-preset", "veryfast",
-                "-crf", "22",
-                "-pix_fmt", "yuv420p",
-                "-c:a", "aac",
-                "-b:a", "128k",
-                "-shortest",
-                video_path,
+                "-map", "[v]", "-map", "3:a",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "128k", "-shortest", video_path,
             ],
-            capture_output=True,
-            text=True,
+            capture_output=True, text=True,
         )
         if v_res.returncode != 0:
             print(f"TikTok ffmpeg error: {v_res.stderr}")
             return False
 
-        total_dur = round(off2 + d2, 1)
-        print(f"TikTok fast reel rendered ({total_dur}s, scanner + real chart).")
+        print(f"TikTok fast reel rendered ({round(off2 + d2, 1)}s, scanner + real chart).")
         return os.path.exists(video_path) and os.path.getsize(video_path) > 0
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
-def generate_volume_spike_reel(
-    symbol,
-    df,
-    direction,
-    entry,
-    tp1,
-    tp2,
-    tp3,
-    sl,
-    vol_ratio,
-    rsi_val,
-    adx_val,
-    htf_text,
-    video_path="tiktok_reel.mp4",
-    caption_path="tiktok_caption.txt",
-):
+def _build_and_send_reel(slides, caption_text, video_path="tiktok_reel.mp4", caption_path="tiktok_caption.txt"):
+    if not render_tiktok_video_isolated(slides, video_path=video_path):
+        return False
+    with open(caption_path, "w", encoding="utf-8") as f:
+        f.write(caption_text[:150])
+    if not publish_to_tiktok(video_path, caption_path):
+        dispatch_tiktok_draft(video_path, caption_path)
+    return True
+
+
+def generate_volume_spike_reel(symbol, df, direction, entry, tp1, tp2, tp3, sl, vol_ratio, rsi_val, adx_val, htf_text):
     clean_symbol = symbol.split("/")[0].upper()
     is_bull = direction == "LONG"
     adx_txt = f"{float(adx_val):.1f}" if pd.notna(adx_val) else "н/д"
     disclaimer = "Учебный разбор сканера. Не финансовый совет."
-
     tmp_chart = "tt_scanner_vol.png"
     try:
         generate_scanner_dark_chart(df, symbol, entry, tp1, sl, filename=tmp_chart)
-
         slides = [
             {
                 "kicker": f"СКАНЕР • {TIMEFRAME} • {direction}",
@@ -1508,95 +1303,43 @@ def generate_volume_spike_reel(
                     ("RSI", f"{rsi_val:.1f}", "#38BDF8"),
                     ("ADX", adx_txt, "#FACC15"),
                 ],
-                "bullets": [
-                    f"Активность в {vol_ratio:.1f}x выше нормы",
-                    "Фильтр объёма сработал на 15m",
-                    "Разбираем график и уровни",
-                ],
-                "voiceover": (
-                    f"{clean_symbol}, объём x{vol_ratio:.1f} на 15m! "
-                    f"RSI {rsi_val:.1f}, ADX {adx_txt}."
-                ),
-                "footer": disclaimer,
-                "is_bull": is_bull,
+                "bullets": [f"Активность в {vol_ratio:.1f}x выше нормы", "Фильтр объёма сработал на 15m", "Разбираем график и уровни"],
+                "voiceover": f"{clean_symbol}, объём x{vol_ratio:.1f} на 15m! RSI {rsi_val:.1f}, ADX {adx_txt}.",
+                "footer": disclaimer, "is_bull": is_bull,
             },
             {
                 "kicker": f"ГРАФИК #{clean_symbol}",
                 "big_stat": fmt_price(entry),
                 "headline": "Уровни на графике",
-                "bullets": [
-                    f"TP1 цель: {fmt_price(tp1)}",
-                    f"SL отмена: {fmt_price(sl)}",
-                    sanitize_canvas_text(htf_text)[:34],
-                ],
-                "voiceover": (
-                    f"Вход {fmt_price(entry)}, цель {fmt_price(tp1)}, "
-                    f"стоп {fmt_price(sl)}."
-                ),
-                "footer": disclaimer,
-                "chart_path": tmp_chart,
-                "is_bull": is_bull,
+                "bullets": [f"TP1 цель: {fmt_price(tp1)}", f"SL отмена: {fmt_price(sl)}", sanitize_canvas_text(htf_text)[:34]],
+                "voiceover": f"Вход {fmt_price(entry)}, цель {fmt_price(tp1)}, стоп {fmt_price(sl)}.",
+                "footer": disclaimer, "chart_path": tmp_chart, "is_bull": is_bull,
             },
             {
                 "kicker": "РИСК-КОНТРОЛЬ",
                 "big_stat": "1–2%",
                 "headline": "Правила разбора импульса",
-                "metrics": [
-                    ("TF", TIMEFRAME, "#38BDF8"),
-                    ("RISK", "1–2%", "#10E08C"),
-                    ("STOP", "HARD", "#FF4E68"),
-                ],
-                "bullets": [
-                    "Сверяем старший таймфрейм 1H",
-                    "Ждём закрепления объёма",
-                    "Не входим без границы стопа",
-                ],
-                "voiceover": (
-                    "Смотрим старший тренд и держим жёсткий стоп. Не совет."
-                ),
-                "footer": disclaimer,
-                "is_bull": is_bull,
+                "metrics": [("TF", TIMEFRAME, "#38BDF8"), ("RISK", "1–2%", "#10E08C"), ("STOP", "HARD", "#FF4E68")],
+                "bullets": ["Сверяем старший таймфрейм 1H", "Ждём закрепления объёма", "Не входим без границы стопа"],
+                "voiceover": "Смотрим старший тренд и держим жёсткий стоп. Не совет.",
+                "footer": disclaimer, "is_bull": is_bull,
             },
         ]
-
-        if not render_tiktok_video_isolated(slides, video_path=video_path):
-            return False
-
-        caption_text = (
-            f"#{clean_symbol} VOL x{vol_ratio:.1f} ({TIMEFRAME}): живой график и уровни. "
-            f"#крипта #сканер #теханализ #объемы"
-        )[:150]
-        with open(caption_path, "w", encoding="utf-8") as f:
-            f.write(caption_text)
-        return True
+        caption = f"#{clean_symbol} VOL x{vol_ratio:.1f} ({TIMEFRAME}): живой график и уровни. #крипта #сканер #теханализ #объемы"
+        return _build_and_send_reel(slides, caption)
     finally:
         if os.path.exists(tmp_chart):
             os.remove(tmp_chart)
 
 
-def generate_market_structure_reel(
-    symbol,
-    df,
-    entry,
-    tp1,
-    tp2,
-    tp3,
-    sl,
-    rsi_val,
-    adx_val,
-    vol_ratio,
-    video_path="tiktok_reel.mp4",
-    caption_path="tiktok_caption.txt",
-):
+def generate_market_structure_reel(symbol, df, entry, tp1, tp2, tp3, sl, rsi_val, adx_val, vol_ratio):
     clean_symbol = symbol.split("/")[0].upper()
     is_bull = float(df["close"].iloc[-2]) >= float(df["open"].iloc[-2])
     adx_txt = f"{float(adx_val):.1f}" if pd.notna(adx_val) else "н/д"
     disclaimer = "Учебный разбор графика. Не финансовый совет."
-
     tmp_chart = "tt_scanner_struct.png"
     try:
         generate_scanner_dark_chart(df, symbol, entry, tp1, sl, filename=tmp_chart)
-
         slides = [
             {
                 "kicker": f"РАЗБОР ГРАФИКА • {TIMEFRAME}",
@@ -1607,67 +1350,30 @@ def generate_market_structure_reel(
                     ("RSI", f"{rsi_val:.1f}", "#38BDF8"),
                     ("ADX", adx_txt, "#FACC15"),
                 ],
-                "bullets": [
-                    f"Объём: x{vol_ratio:.1f} к средней",
-                    "Оцениваем структуру импульса",
-                    "Смотрим уровни на графике",
-                ],
-                "voiceover": (
-                    f"{clean_symbol} на 15m: объём x{vol_ratio:.1f}, "
-                    f"RSI {rsi_val:.1f}, ADX {adx_txt}!"
-                ),
-                "footer": disclaimer,
-                "is_bull": is_bull,
+                "bullets": [f"Объём: x{vol_ratio:.1f} к средней", "Оцениваем структуру импульса", "Смотрим уровни на графике"],
+                "voiceover": f"{clean_symbol} на 15m: объём x{vol_ratio:.1f}, RSI {rsi_val:.1f}, ADX {adx_txt}!",
+                "footer": disclaimer, "is_bull": is_bull,
             },
             {
                 "kicker": f"УРОВНИ #{clean_symbol}",
                 "big_stat": fmt_price(entry),
                 "headline": "Ключевые точки на графике",
-                "bullets": [
-                    f"Зона: {fmt_price(entry)}",
-                    f"TP1 цель: {fmt_price(tp1)}",
-                    f"SL отмена: {fmt_price(sl)}",
-                ],
-                "voiceover": (
-                    f"Зона {fmt_price(entry)}, цель {fmt_price(tp1)}, "
-                    f"отмена {fmt_price(sl)}."
-                ),
-                "footer": disclaimer,
-                "chart_path": tmp_chart,
-                "is_bull": is_bull,
+                "bullets": [f"Зона: {fmt_price(entry)}", f"TP1 цель: {fmt_price(tp1)}", f"SL отмена: {fmt_price(sl)}"],
+                "voiceover": f"Зона {fmt_price(entry)}, цель {fmt_price(tp1)}, отмена {fmt_price(sl)}.",
+                "footer": disclaimer, "chart_path": tmp_chart, "is_bull": is_bull,
             },
             {
                 "kicker": "ДИСЦИПЛИНА",
                 "big_stat": "БЕЗ FOMO",
                 "headline": "Что важно перед входом",
-                "metrics": [
-                    ("1H", "CONTEXT", "#38BDF8"),
-                    ("NOISE", "FILTER", "#FACC15"),
-                    ("RISK", "STRICT", "#10E08C"),
-                ],
-                "bullets": [
-                    "Не входим в пустой флэт",
-                    "Сверяем старший таймфрейм",
-                    "Сохраняем разбор для практики",
-                ],
-                "voiceover": (
-                    "Без FOMO: сверяем тренд и контролируем риск."
-                ),
-                "footer": disclaimer,
-                "is_bull": is_bull,
+                "metrics": [("1H", "CONTEXT", "#38BDF8"), ("NOISE", "FILTER", "#FACC15"), ("RISK", "STRICT", "#10E08C")],
+                "bullets": ["Не входим в пустой флэт", "Сверяем старший таймфрейм", "Сохраняем разбор для практики"],
+                "voiceover": "Без FOMO: сверяем тренд и контролируем риск.",
+                "footer": disclaimer, "is_bull": is_bull,
             },
         ]
-
-        if not render_tiktok_video_isolated(slides, video_path=video_path):
-            return False
-
-        caption_text = (
-            f"#{clean_symbol} ({TIMEFRAME}): разбор графика, объёма и уровней. "
-            f"#криптовалюты #график #теханализ #трейдинг"
-        )[:150]
-        with open(caption_path, "w", encoding="utf-8") as f:
-            f.write(caption_text)
-        return True
+        caption = f"#{clean_symbol} ({TIMEFRAME}): разбор графика, объёма и уровней. #криптовалюты #график #теханализ #трейдинг"
+        return _build_and_send_reel(slides, caption)
     finally:
         if os.path.exists(tmp_chart):
             os.remove(tmp_chart)
@@ -1676,46 +1382,21 @@ def generate_market_structure_reel(
 def publish_to_tiktok(video_path="tiktok_reel.mp4", caption_path="tiktok_caption.txt"):
     if not ENABLE_TIKTOK_AUTO_POST or not TIKTOK_ACCESS_TOKEN:
         return False
-
-    with open(caption_path, "r", encoding="utf-8") as f:
-        title_text = f.read().strip()[:150]
-
+    title_text = open(caption_path, "r", encoding="utf-8").read().strip()[:150]
     file_size = os.path.getsize(video_path)
     if file_size <= 0:
         return False
 
-    headers_init = {
-        "Authorization": f"Bearer {TIKTOK_ACCESS_TOKEN}",
-        "Content-Type": "application/json; charset=UTF-8",
-    }
-
+    headers_init = {"Authorization": f"Bearer {TIKTOK_ACCESS_TOKEN}", "Content-Type": "application/json; charset=UTF-8"}
     if TIKTOK_PUBLISH_MODE == "DIRECT":
         endpoint = "https://open.tiktokapis.com/v2/post/publish/video/init/"
         payload = {
-            "post_info": {
-                "title": title_text,
-                "privacy_level": TIKTOK_PRIVACY_LEVEL,
-                "disable_duet": False,
-                "disable_comment": False,
-                "disable_stitch": False,
-            },
-            "source_info": {
-                "source": "FILE_UPLOAD",
-                "video_size": file_size,
-                "chunk_size": file_size,
-                "total_chunk_count": 1,
-            },
+            "post_info": {"title": title_text, "privacy_level": TIKTOK_PRIVACY_LEVEL, "disable_duet": False, "disable_comment": False, "disable_stitch": False},
+            "source_info": {"source": "FILE_UPLOAD", "video_size": file_size, "chunk_size": file_size, "total_chunk_count": 1},
         }
     else:
         endpoint = "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/"
-        payload = {
-            "source_info": {
-                "source": "FILE_UPLOAD",
-                "video_size": file_size,
-                "chunk_size": file_size,
-                "total_chunk_count": 1,
-            }
-        }
+        payload = {"source_info": {"source": "FILE_UPLOAD", "video_size": file_size, "chunk_size": file_size, "total_chunk_count": 1}}
 
     try:
         init_resp = requests.post(endpoint, headers=headers_init, json=payload, timeout=30)
@@ -1723,28 +1404,20 @@ def publish_to_tiktok(video_path="tiktok_reel.mp4", caption_path="tiktok_caption
         if not init_resp.ok or init_data.get("error", {}).get("code") not in (None, "ok"):
             print(f"TikTok init error: {init_resp.status_code} {init_resp.text}")
             return False
-
         upload_url = init_data.get("data", {}).get("upload_url")
         publish_id = init_data.get("data", {}).get("publish_id")
         if not upload_url:
             print(f"TikTok missing upload_url: {init_data}")
             return False
-
         with open(video_path, "rb") as f_vid:
             up_resp = requests.put(
                 upload_url,
-                headers={
-                    "Content-Type": "video/mp4",
-                    "Content-Range": f"bytes 0-{file_size - 1}/{file_size}",
-                },
-                data=f_vid,
-                timeout=90,
+                headers={"Content-Type": "video/mp4", "Content-Range": f"bytes 0-{file_size - 1}/{file_size}"},
+                data=f_vid, timeout=90,
             )
-
         if not up_resp.ok:
             print(f"TikTok upload error: {up_resp.status_code} {up_resp.text}")
             return False
-
         print(f"TikTok video sent (mode={TIKTOK_PUBLISH_MODE}, publish_id={publish_id}).")
         return True
     except Exception as e:
@@ -1756,27 +1429,17 @@ def dispatch_tiktok_draft(video_path="tiktok_reel.mp4", caption_path="tiktok_cap
     if not TIKTOK_DRAFT_CHAT_ID:
         print("TIKTOK_DRAFT_CHAT_ID not set — saved locally to tiktok_reel.mp4.")
         return True
-
-    with open(caption_path, "r", encoding="utf-8") as f:
-        tt_caption = f.read()
-
+    tt_caption = open(caption_path, "r", encoding="utf-8").read()
     msg_text = (
         f"🎬 <b>ЧЕРНОВИК ДЛЯ TIKTOK ГОТОВ (RU)</b>\n\n"
         f"<b>Режим:</b> {TIKTOK_PUBLISH_MODE} (сканер + график, синхронизировано)\n\n"
         f"<b>Описание:</b>\n<code>{tt_caption}</code>"
     )
-
-    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendVideo"
     with open(video_path, "rb") as vid:
         r = requests.post(
-            url,
-            data={
-                "chat_id": TIKTOK_DRAFT_CHAT_ID,
-                "caption": msg_text,
-                "parse_mode": "HTML",
-            },
-            files={"video": vid},
-            timeout=45,
+            f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendVideo",
+            data={"chat_id": TIKTOK_DRAFT_CHAT_ID, "caption": msg_text, "parse_mode": "HTML"},
+            files={"video": vid}, timeout=45,
         )
         if not r.ok:
             print(f"TikTok draft send error: {r.status_code} {r.text}")
@@ -1794,7 +1457,7 @@ def _cleanup_tiktok_artifacts(video_path="tiktok_reel.mp4", caption_path="tiktok
                 pass
 
 
-def maybe_generate_tiktok_reels(symbols, candidate_signals=None):
+def maybe_generate_tiktok_reels(symbols, candidate_signals=None, scanned_cache=None):
     if not ENABLE_TIKTOK_REELS:
         return 0
 
@@ -1802,141 +1465,72 @@ def maybe_generate_tiktok_reels(symbols, candidate_signals=None):
     crypto_candidates = [
         c for c in (candidate_signals or []) if is_valid_crypto_perp(str(c.get("symbol") or ""), require_major=False)
     ]
-
     created = 0
     now_utc = datetime.now(timezone.utc)
     today_str = now_utc.strftime("%Y-%m-%d")
 
-    already_vol = (
-        os.path.exists(TT_VOLUME_STATE_FILE)
-        and open(TT_VOLUME_STATE_FILE, encoding="utf-8").read().strip() == today_str
-    )
-    already_struct = (
-        os.path.exists(TT_STRUCTURE_STATE_FILE)
-        and open(TT_STRUCTURE_STATE_FILE, encoding="utf-8").read().strip() == today_str
-    )
+    already_vol = os.path.exists(TT_VOLUME_STATE_FILE) and open(TT_VOLUME_STATE_FILE, encoding="utf-8").read().strip() == today_str
+    already_struct = os.path.exists(TT_STRUCTURE_STATE_FILE) and open(TT_STRUCTURE_STATE_FILE, encoding="utf-8").read().strip() == today_str
 
-    if (
-        ENABLE_TIKTOK_VOLUME_REEL
-        and not already_vol
-        and now_utc.hour >= TIKTOK_VOLUME_START_HOUR_UTC
-    ):
+    if ENABLE_TIKTOK_VOLUME_REEL and not already_vol and now_utc.hour >= TIKTOK_VOLUME_START_HOUR_UTC:
         top_sig = None
         if crypto_candidates:
             top_sig = max(crypto_candidates, key=lambda item: float(item.get("vol_ratio") or 0))
-        elif crypto_symbols:
-            best_sym = None
-            best_ratio = 0.0
-            best_df = None
-            best_last = None
-            for sym in crypto_symbols[:35]:
-                try:
-                    ohlcv = exchange.fetch_ohlcv(sym, timeframe=TIMEFRAME, limit=75)
-                    if len(ohlcv) < 35:
-                        continue
-                    df_c = enrich_indicators(
-                        pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"])
-                    )
-                    row_c = df_c.iloc[-2]
-                    v_ma = row_c["vol_ma20"]
-                    rsi_c = row_c["rsi"]
-                    if (
-                        pd.notna(v_ma)
-                        and float(v_ma) > 0
-                        and pd.notna(rsi_c)
-                        and 28 < float(rsi_c) < 74
-                    ):
-                        vr = float(row_c["volume"]) / float(v_ma)
-                        if vr > best_ratio:
-                            best_ratio = vr
-                            best_sym = sym
-                            best_df = df_c
-                            best_last = row_c
-                except Exception:
-                    continue
-            if best_sym and best_df is not None and best_last is not None:
-                entry_v = float(best_last["close"])
-                atr_v = float(best_last["atr"]) if pd.notna(best_last["atr"]) and float(best_last["atr"]) > 0 else entry_v * 0.01
-                dir_v = "LONG" if float(best_last["close"]) >= float(best_last["open"]) else "SHORT"
-                sl_v, tp1_v, tp2_v, tp3_v = calc_levels(entry_v, atr_v, dir_v)
-                _, htf_txt_v = get_htf_trend_state(best_sym)
-                top_sig = {
-                    "symbol": best_sym,
-                    "df": best_df,
-                    "direction": dir_v,
-                    "entry": entry_v,
-                    "tp1": tp1_v,
-                    "tp2": tp2_v,
-                    "tp3": tp3_v,
-                    "sl": sl_v,
-                    "vol_ratio": best_ratio,
-                    "rsi": float(best_last["rsi"]),
-                    "adx": best_last.get("adx", pd.NA),
-                    "htf_text": htf_txt_v,
-                }
+        elif scanned_cache:
+            valid_items = [
+                x for x in scanned_cache
+                if pd.notna(x["row"].get("rsi")) and 28 < float(x["row"]["rsi"]) < 74
+            ]
+            pool_items = valid_items or scanned_cache
+            best = max(pool_items, key=lambda x: x["vol_ratio"])
+            row_c, df_c = best["row"], best["df"]
+            entry_v = float(row_c["close"])
+            atr_v = float(row_c["atr"]) if pd.notna(row_c["atr"]) and float(row_c["atr"]) > 0 else entry_v * 0.01
+            dir_v = "LONG" if float(row_c["close"]) >= float(row_c["open"]) else "SHORT"
+            sl_v, tp1_v, tp2_v, tp3_v = calc_levels(entry_v, atr_v, dir_v)
+            _, htf_txt_v = get_htf_trend_state(best["symbol"])
+            top_sig = {
+                "symbol": best["symbol"], "df": df_c, "direction": dir_v,
+                "entry": entry_v, "tp1": tp1_v, "tp2": tp2_v, "tp3": tp3_v, "sl": sl_v,
+                "vol_ratio": best["vol_ratio"],
+                "rsi": float(row_c["rsi"]) if pd.notna(row_c["rsi"]) else 50.0,
+                "adx": row_c.get("adx", pd.NA), "htf_text": htf_txt_v,
+            }
 
         if top_sig is not None:
             try:
                 if generate_volume_spike_reel(
-                    top_sig["symbol"],
-                    top_sig["df"],
-                    top_sig["direction"],
-                    top_sig["entry"],
-                    top_sig["tp1"],
-                    top_sig["tp2"],
-                    top_sig["tp3"],
-                    top_sig["sl"],
-                    top_sig["vol_ratio"],
-                    top_sig["rsi"],
-                    top_sig["adx"],
-                    top_sig["htf_text"],
+                    top_sig["symbol"], top_sig["df"], top_sig["direction"],
+                    top_sig["entry"], top_sig["tp1"], top_sig["tp2"], top_sig["tp3"], top_sig["sl"],
+                    top_sig["vol_ratio"], top_sig["rsi"], top_sig["adx"], top_sig["htf_text"],
                 ):
-                    with open(TT_VOLUME_STATE_FILE, "w", encoding="utf-8") as f:
-                        f.write(today_str)
-                    if not publish_to_tiktok():
-                        dispatch_tiktok_draft()
+                    open(TT_VOLUME_STATE_FILE, "w", encoding="utf-8").write(today_str)
                     created += 1
             except Exception as e:
                 print(f"TikTok volume reel error: {e}")
             finally:
                 _cleanup_tiktok_artifacts()
 
-    if (
-        ENABLE_TIKTOK_STRUCTURE_REEL
-        and crypto_symbols
-        and not already_struct
-        and now_utc.hour >= TIKTOK_STRUCTURE_START_HOUR_UTC
-    ):
+    if ENABLE_TIKTOK_STRUCTURE_REEL and crypto_symbols and not already_struct and now_utc.hour >= TIKTOK_STRUCTURE_START_HOUR_UTC:
         major_list = [s for s in crypto_symbols if s.split("/")[0] in ("BTC", "ETH", "SOL", "BNB", "XRP", "AVAX", "LINK", "SUI")]
         pool = major_list if major_list else crypto_symbols
         pick_sym = pool[now_utc.timetuple().tm_yday % len(pool)]
         try:
             ohlcv = exchange.fetch_ohlcv(pick_sym, timeframe=TIMEFRAME, limit=85)
             if len(ohlcv) >= 35:
-                df = enrich_indicators(
-                    pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"])
-                )
+                df = enrich_indicators(pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"]))
                 last = df.iloc[-2]
                 entry = float(last["close"])
                 atr = float(last["atr"]) if pd.notna(last["atr"]) and float(last["atr"]) > 0 else entry * 0.01
                 direction = "LONG" if float(last["close"]) >= float(last["open"]) else "SHORT"
                 sl, tp1, tp2, tp3 = calc_levels(entry, atr, direction)
-                vol_ma = (
-                    float(last["vol_ma20"])
-                    if pd.notna(last["vol_ma20"]) and float(last["vol_ma20"]) > 0
-                    else float(last["volume"])
-                )
+                vol_ma = float(last["vol_ma20"]) if pd.notna(last["vol_ma20"]) and float(last["vol_ma20"]) > 0 else float(last["volume"])
                 vol_ratio = float(last["volume"]) / max(vol_ma, 1e-9)
                 rsi_val = float(last["rsi"]) if pd.notna(last["rsi"]) else 50.0
-                adx_val = last.get("adx", pd.NA)
-
                 if generate_market_structure_reel(
-                    pick_sym, df, entry, tp1, tp2, tp3, sl, rsi_val, adx_val, vol_ratio
+                    pick_sym, df, entry, tp1, tp2, tp3, sl, rsi_val, last.get("adx", pd.NA), vol_ratio
                 ):
-                    with open(TT_STRUCTURE_STATE_FILE, "w", encoding="utf-8") as f:
-                        f.write(today_str)
-                    if not publish_to_tiktok():
-                        dispatch_tiktok_draft()
+                    open(TT_STRUCTURE_STATE_FILE, "w", encoding="utf-8").write(today_str)
                     created += 1
         except Exception as e:
             print(f"TikTok structure reel error: {e}")
@@ -1947,49 +1541,30 @@ def maybe_generate_tiktok_reels(symbols, candidate_signals=None):
 
 
 # =====================================================================
-# TELEGRAM SIGNALS, REPORTS, RADAR & DIGESTS
+# TELEGRAM SIGNALS, REPORTS, RADAR, SCENARIO B WATCH & DIGESTS
 # =====================================================================
 
 def find_prior_signals_for_symbol(signals_state, symbol, exclude_key=None):
-    matches = []
-    for k, rec in (signals_state or {}).items():
-        if k == exclude_key or not isinstance(rec, dict):
-            continue
-        if rec.get("symbol") == symbol and rec.get("message_id"):
-            matches.append(rec)
+    matches = [
+        rec for k, rec in (signals_state or {}).items()
+        if k != exclude_key and isinstance(rec, dict) and rec.get("symbol") == symbol and rec.get("message_id")
+    ]
     matches.sort(key=lambda r: int(r.get("published_at") or r.get("candle_ts") or 0))
     return matches
 
 
 def send_telegram_signal(
-    symbol,
-    direction,
-    entry,
-    tp1,
-    tp2,
-    tp3,
-    sl,
-    vol_ratio,
-    rsi_val,
-    adx_val,
-    htf_text,
-    binance_coins,
-    bybit_coins,
-    mexc_coins,
-    prior_signals=None,
+    symbol, direction, entry, tp1, tp2, tp3, sl,
+    vol_ratio, rsi_val, adx_val, htf_text,
+    binance_coins, bybit_coins, mexc_coins, prior_signals=None,
 ):
     clean_symbol = symbol.split("/")[0]
     emoji = "🟢" if direction == "LONG" else "🔴"
-
-    pct_tp1 = calc_pct_change(entry, tp1)
-    pct_tp2 = calc_pct_change(entry, tp2)
-    pct_tp3 = calc_pct_change(entry, tp3)
-    pct_sl = calc_pct_change(entry, sl)
-
-    rr1 = calc_rr(entry, sl, tp1)
-    rr2 = calc_rr(entry, sl, tp2)
-    rr3 = calc_rr(entry, sl, tp3)
-
+    pct_tp1, pct_tp2, pct_tp3, pct_sl = (
+        calc_pct_change(entry, tp1), calc_pct_change(entry, tp2),
+        calc_pct_change(entry, tp3), calc_pct_change(entry, sl),
+    )
+    rr1, rr2, rr3 = calc_rr(entry, sl, tp1), calc_rr(entry, sl, tp2), calc_rr(entry, sl, tp3)
     adx_txt = f"{float(adx_val):.1f}" if pd.notna(adx_val) else "n/a"
 
     reentry_block = ""
@@ -2000,10 +1575,10 @@ def send_telegram_signal(
         if first_msg_id:
             reply_to_id = int(first_msg_id)
         first_link = build_signal_permalink(first_msg_id)
-        if first_link:
-            ref_txt = f"<a href=\"{first_link}\">initial #{clean_symbol} signal @ {fmt_price(first_sig.get('entry') or entry)}</a>"
-        else:
-            ref_txt = f"initial #{clean_symbol} signal (msg #{first_msg_id})"
+        ref_txt = (
+            f"<a href=\"{first_link}\">initial #{clean_symbol} signal @ {fmt_price(first_sig.get('entry') or entry)}</a>"
+            if first_link else f"initial #{clean_symbol} signal (msg #{first_msg_id})"
+        )
         reentry_block = f"♻️ <i>Asset shows a re-entry opportunity — ref: {ref_txt}</i>\n"
 
     caption = (
@@ -2021,27 +1596,21 @@ def send_telegram_signal(
     )
 
     reply_markup = build_compact_signal_buttons(clean_symbol, binance_coins, bybit_coins, mexc_coins)
-
-    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendPhoto"
     with open("chart.png", "rb") as photo:
-        payload = {
-            "chat_id": CHANNEL_ID,
-            "caption": caption,
-            "parse_mode": "HTML",
-        }
+        payload = {"chat_id": CHANNEL_ID, "caption": caption, "parse_mode": "HTML"}
         if reply_to_id:
             payload["reply_to_message_id"] = reply_to_id
             payload["allow_sending_without_reply"] = True
         if reply_markup:
             payload["reply_markup"] = json.dumps(reply_markup)
-        r = requests.post(url, data=payload, files={"photo": photo}, timeout=20)
+        r = requests.post(
+            f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendPhoto",
+            data=payload, files={"photo": photo}, timeout=20,
+        )
         if not r.ok:
             print(f"Signal send error {symbol}: {r.status_code} {r.text}")
             return None
-        try:
-            return r.json().get("result", {}).get("message_id")
-        except Exception:
-            return None
+        return r.json().get("result", {}).get("message_id")
 
 
 def post_channel_message(text, reply_to_message_id=None):
@@ -2055,54 +1624,34 @@ def post_channel_message(text, reply_to_message_id=None):
         msg_id = int(reply_to_message_id)
         body["reply_to_message_id"] = msg_id
         body["allow_sending_without_reply"] = True
-        body["reply_parameters"] = {
-            "message_id": msg_id,
-            "allow_sending_without_reply": True,
-        }
-
-    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-    return requests.post(url, json=body, timeout=20)
+        body["reply_parameters"] = {"message_id": msg_id, "allow_sending_without_reply": True}
+    return requests.post(f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage", json=body, timeout=20)
 
 
 def _format_signal_ref_line(clean_symbol, direction, entry, primary_msg_id, related_msg_ids=None):
     related = [int(m) for m in (related_msg_ids or []) if m]
     if len(related) > 1:
-        links = []
-        for idx, mid in enumerate(related, start=1):
-            lnk = build_signal_permalink(mid)
-            if lnk:
-                links.append(f"<a href=\"{lnk}\">#{idx} (msg #{mid})</a>")
-            else:
-                links.append(f"#{idx} (msg #{mid})")
+        links = [
+            f"<a href=\"{build_signal_permalink(mid)}\">#{idx} (msg #{mid})</a>" if build_signal_permalink(mid)
+            else f"#{idx} (msg #{mid})"
+            for idx, mid in enumerate(related, start=1)
+        ]
         return f"🔗 <b>Signals ({clean_symbol} {direction}):</b> " + " • ".join(links)
-
     link = build_signal_permalink(primary_msg_id)
     if link:
-        return (
-            f"🔗 <b>Entry Signal:</b> <a href=\"{link}\">#{clean_symbol} {direction} @ {fmt_price(entry)}</a>"
-        )
-    if primary_msg_id:
-        return f"🔗 <b>Entry Signal:</b> #{clean_symbol} {direction} (msg #{int(primary_msg_id)})"
-    return f"🔗 <b>Entry Signal:</b> #{clean_symbol} {direction}"
+        return f"🔗 <b>Entry Signal:</b> <a href=\"{link}\">#{clean_symbol} {direction} @ {fmt_price(entry)}</a>"
+    return f"🔗 <b>Entry Signal:</b> #{clean_symbol} {direction} (msg #{int(primary_msg_id)})" if primary_msg_id else f"🔗 <b>Entry Signal:</b> #{clean_symbol} {direction}"
 
 
 def send_tp_report(symbol, direction, entry, target_price, tp_num, reply_to_message_id=None, related_msg_ids=None):
     clean_symbol = symbol.split("/")[0]
-    if direction == "LONG":
-        profit_pct = ((target_price - entry) / entry) * 100
-    else:
-        profit_pct = ((entry - target_price) / entry) * 100
-
-    if tp_num == 1:
-        status_line = "<b>Status:</b> TP1 hit — take partial profit and move SL to breakeven (Entry)."
-        advice = "Downside risk is reduced while keeping upside toward TP2 and TP3."
-    elif tp_num == 2:
-        status_line = "<b>Status:</b> TP2 hit — strong momentum follow-through."
-        advice = "Consider locking major profit or trailing remaining size toward TP3."
-    else:
-        status_line = "<b>Status:</b> Final target TP3 hit — move completed in full."
-        advice = "All signal targets reached; trade closed in profit."
-
+    profit_pct = ((target_price - entry) / entry) * 100 if direction == "LONG" else ((entry - target_price) / entry) * 100
+    status_lines = {
+        1: ("TP1 hit — take partial profit and move SL to breakeven (Entry).", "Downside risk is reduced while keeping upside toward TP2 and TP3."),
+        2: ("TP2 hit — strong momentum follow-through.", "Consider locking major profit or trailing remaining size toward TP3."),
+        3: ("Final target TP3 hit — move completed in full.", "All signal targets reached; trade closed in profit."),
+    }
+    status_line, advice = status_lines.get(tp_num, status_lines[1])
     related = [int(m) for m in (related_msg_ids or []) if m]
     use_reply = reply_to_message_id if len(related) <= 1 else None
     ref_line = _format_signal_ref_line(clean_symbol, direction, entry, reply_to_message_id, related)
@@ -2110,13 +1659,12 @@ def send_tp_report(symbol, direction, entry, target_price, tp_num, reply_to_mess
     text = (
         f"✅ <b>TRADE UPDATE: #{clean_symbol} ({direction})</b>\n"
         f"{ref_line}\n\n"
-        f"📌 {status_line}\n"
+        f"📌 <b>Status:</b> {status_line}\n"
         f"🎯 <b>TP{tp_num}:</b> <code>{fmt_price(target_price)}</code>\n"
         f"💰 <b>Entry:</b> <code>{fmt_price(entry)}</code>\n"
         f"📈 <b>Move:</b> <b>+{profit_pct:.2f}%</b> (unleveraged)\n\n"
         f"<i>{advice}</i>"
     )
-
     r = post_channel_message(text, reply_to_message_id=use_reply)
     if not r.ok:
         print(f"TP{tp_num} report error {symbol}: {r.status_code} {r.text}")
@@ -2140,7 +1688,6 @@ def send_sl_report(symbol, direction, entry, sl_price, reply_to_message_id=None,
         f"📉 <b>Adverse move:</b> <b>-{loss_pct:.2f}%</b> (unleveraged)\n\n"
         f"<i>Hard stops and 1–2% risk caps protect capital for the next setup.</i>"
     )
-
     r = post_channel_message(text, reply_to_message_id=use_reply)
     if not r.ok:
         print(f"SL report error {symbol}: {r.status_code} {r.text}")
@@ -2148,53 +1695,44 @@ def send_sl_report(symbol, direction, entry, sl_price, reply_to_message_id=None,
     return True
 
 
+def _cooldown_passed(state_file, cooldown_hours, now_ts):
+    if not os.path.exists(state_file):
+        return True
+    try:
+        last_ts = float(open(state_file, encoding="utf-8").read().strip() or 0)
+        return (now_ts - last_ts) >= cooldown_hours * 3600
+    except Exception:
+        return True
+
+
 def send_market_radar(radar_hits):
     crypto_hits = [
         h for h in (radar_hits or [])
         if is_valid_crypto_perp(f"{str(h.get('sym') or '').upper()}/USDT:USDT", require_major=False)
     ]
-    if len(crypto_hits) < RADAR_MIN_COINS:
+    now_ts = datetime.now(timezone.utc).timestamp()
+    if len(crypto_hits) < RADAR_MIN_COINS or not _cooldown_passed(RADAR_STATE_FILE, RADAR_COOLDOWN_HOURS, now_ts):
         return False
 
-    now_ts = datetime.now(timezone.utc).timestamp()
-    if os.path.exists(RADAR_STATE_FILE):
-        try:
-            with open(RADAR_STATE_FILE, "r", encoding="utf-8") as f:
-                last_ts = float(f.read().strip() or 0)
-                if (now_ts - last_ts) < RADAR_COOLDOWN_HOURS * 3600:
-                    return False
-        except Exception:
-            pass
-
     crypto_hits.sort(key=lambda x: x["vol_ratio"], reverse=True)
-    top_items = crypto_hits[:6]
-
-    lines = []
-    for item in top_items:
-        arrow = "🟢" if item["chg_15m"] >= 0 else "🔴"
-        lines.append(
-            f"{arrow} <b>#{item['sym']}</b> — vol <b>x{item['vol_ratio']:.1f}</b> "
-            f"({item['chg_15m']:+.2f}% / 15m)"
-        )
-
+    lines = [
+        f"{'🟢' if item['chg_15m'] >= 0 else '🔴'} <b>#{item['sym']}</b> — vol <b>x{item['vol_ratio']:.1f}</b> ({item['chg_15m']:+.2f}% / 15m)"
+        for item in crypto_hits[:6]
+    ]
     text = (
         f"📡 <b>MARKET ACTIVITY RADAR ({TIMEFRAME})</b>\n\n"
         f"Volume spike (from x{RADAR_SPIKE_MULT:.1f}) across <b>{len(crypto_hits)}</b> crypto pairs:\n\n"
         + "\n".join(lines)
         + "\n\n<i>Watching for follow-through and clean signal triggers.</i>"
     )
-
     r = post_channel_message(text)
     if not r.ok:
         print(f"Radar send error: {r.status_code} {r.text}")
         return False
-
     try:
-        with open(RADAR_STATE_FILE, "w", encoding="utf-8") as f:
-            f.write(str(now_ts))
+        open(RADAR_STATE_FILE, "w", encoding="utf-8").write(str(now_ts))
     except Exception as e:
         print(f"Failed to save radar timestamp: {e}")
-
     print(f"Market radar sent for {len(crypto_hits)} pairs.")
     return True
 
@@ -2206,63 +1744,37 @@ def send_24h_watchlist_radar(watch_hits):
         h for h in (watch_hits or [])
         if is_valid_crypto_perp(f"{str(h.get('sym') or '').upper()}/USDT:USDT", require_major=False)
     ]
-    if not crypto_hits:
+    now_ts = datetime.now(timezone.utc).timestamp()
+    if not crypto_hits or not _cooldown_passed(WATCHLIST_STATE_FILE, WATCHLIST_COOLDOWN_HOURS, now_ts):
         return False
 
-    now_ts = datetime.now(timezone.utc).timestamp()
-    if os.path.exists(WATCHLIST_STATE_FILE):
-        try:
-            with open(WATCHLIST_STATE_FILE, "r", encoding="utf-8") as f:
-                last_ts = float(f.read().strip() or 0)
-                if (now_ts - last_ts) < WATCHLIST_COOLDOWN_HOURS * 3600:
-                    return False
-        except Exception:
-            pass
-
-    crypto_hits.sort(
-        key=lambda x: (abs(float(x.get("chg_24h") or 0)), float(x.get("vol_ratio") or 0)),
-        reverse=True,
-    )
-    top_items = crypto_hits[:6]
-
-    lines = []
-    for item in top_items:
-        chg_24 = float(item.get("chg_24h") or 0)
-        vr = float(item.get("vol_ratio") or 0)
-        arrow = "🟢" if chg_24 >= 0 else "🔴"
-        lines.append(
-            f"{arrow} <b>#{item['sym']}</b> — 24h <b>{chg_24:+.1f}%</b> | vol <b>x{vr:.1f}</b>"
-        )
-
+    crypto_hits.sort(key=lambda x: (abs(float(x.get("chg_24h") or 0)), float(x.get("vol_ratio") or 0)), reverse=True)
+    lines = [
+        f"{'🟢' if float(item.get('chg_24h') or 0) >= 0 else '🔴'} <b>#{item['sym']}</b> — 24h <b>{float(item.get('chg_24h') or 0):+.1f}%</b> | vol <b>x{float(item.get('vol_ratio') or 0):.1f}</b>"
+        for item in crypto_hits[:6]
+    ]
     text = (
         f"👀 <b>24H MOVERS WATCHLIST (SCENARIO B)</b>\n\n"
         f"Tracking strong 24h movers (>={WATCHLIST_24H_MIN_MOVE_PCT:.0f}%) & early volume (x{WATCHLIST_EARLY_VOL_MULT:.1f}+):\n\n"
         + "\n".join(lines)
         + "\n\n<i>Early watch layer — main LONG/SHORT signals stay on strict filters.</i>"
     )
-
     r = post_channel_message(text)
     if not r.ok:
         print(f"24h watchlist radar error: {r.status_code} {r.text}")
         return False
-
     try:
-        with open(WATCHLIST_STATE_FILE, "w", encoding="utf-8") as f:
-            f.write(str(now_ts))
+        open(WATCHLIST_STATE_FILE, "w", encoding="utf-8").write(str(now_ts))
     except Exception as e:
         print(f"Failed to save 24h watchlist timestamp: {e}")
-
     print(f"24h watchlist radar sent for {len(crypto_hits)} pairs.")
     return True
 
 
 def _simulate_outcome_on_bars(future_df, direction, entry, tp1, tp2, tp3, sl):
-    hit_tp1 = False
-    hit_tp2 = False
-    hit_tp3 = False
+    hit_tp1 = hit_tp2 = hit_tp3 = False
     for _, bar in future_df.iterrows():
-        hi = float(bar["high"])
-        lo = float(bar["low"])
+        hi, lo = float(bar["high"]), float(bar["low"])
         if direction == "LONG":
             if not hit_tp1 and lo <= sl:
                 return "SL"
@@ -2281,14 +1793,7 @@ def _simulate_outcome_on_bars(future_df, direction, entry, tp1, tp2, tp3, sl):
                 hit_tp2 = True
             if lo <= tp3:
                 hit_tp3 = True
-
-    if hit_tp3:
-        return "TP3"
-    if hit_tp2:
-        return "TP2"
-    if hit_tp1:
-        return "TP1"
-    return "OPEN"
+    return "TP3" if hit_tp3 else ("TP2" if hit_tp2 else ("TP1" if hit_tp1 else "OPEN"))
 
 
 def _fmt_backtest_stats(label, stats):
@@ -2310,7 +1815,6 @@ def _fmt_backtest_stats(label, stats):
 def maybe_run_24h_reverse_backtest(symbols, force=False):
     if not ENABLE_24H_BACKTEST_LOG:
         return
-
     now_utc = datetime.now(timezone.utc)
     today_str = now_utc.strftime("%Y-%m-%d")
     if not force and os.path.exists(BACKTEST_24H_STATE_FILE):
@@ -2323,7 +1827,6 @@ def maybe_run_24h_reverse_backtest(symbols, force=False):
     strict_stats = {"total": 0, "TP1": 0, "TP2": 0, "TP3": 0, "SL": 0, "OPEN": 0}
     scen_b_stats = {"total": 0, "TP1": 0, "TP2": 0, "TP3": 0, "SL": 0, "OPEN": 0}
     watch_24h_coins = 0
-
     window_bars = LOOKBACK_24H_BARS
     scanned_pairs = 0
 
@@ -2334,8 +1837,7 @@ def maybe_run_24h_reverse_backtest(symbols, force=False):
             ohlcv = exchange.fetch_ohlcv(sym, timeframe=TIMEFRAME, limit=220)
             if not ohlcv or len(ohlcv) < 50:
                 continue
-            df_raw = pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"])
-            df = enrich_indicators(df_raw)
+            df = enrich_indicators(pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"]))
             closed_df = df.iloc[:-1].reset_index(drop=True)
             if len(closed_df) < 30:
                 continue
@@ -2345,28 +1847,18 @@ def maybe_run_24h_reverse_backtest(symbols, force=False):
             bar_24h_ago = closed_df.iloc[max(0, len(closed_df) - 1 - window_bars)]
             last_bar = closed_df.iloc[-1]
             if float(bar_24h_ago["close"]) > 0:
-                move_24h = abs((float(last_bar["close"]) - float(bar_24h_ago["close"])) / float(bar_24h_ago["close"])) * 100.0
-                if move_24h >= WATCHLIST_24H_MIN_MOVE_PCT:
+                if abs((float(last_bar["close"]) - float(bar_24h_ago["close"])) / float(bar_24h_ago["close"])) * 100.0 >= WATCHLIST_24H_MIN_MOVE_PCT:
                     watch_24h_coins += 1
 
             for i in range(start_idx, len(closed_df) - 1):
                 row = closed_df.iloc[i]
                 future = closed_df.iloc[i + 1 :]
-                if future.empty:
-                    continue
-
                 entry = float(row["close"])
                 atr = float(row["atr"]) if pd.notna(row["atr"]) and float(row["atr"]) > 0 else 0.0
                 if entry <= 0 or atr <= 0:
                     continue
 
-                d_strict = evaluate_row_filters(
-                    row,
-                    vol_mult=VOLUME_SPIKE_MULT,
-                    min_adx=MIN_ADX,
-                    require_adx=REQUIRE_ADX_FILTER,
-                    min_body=MIN_BODY_RATIO,
-                )
+                d_strict = evaluate_row_filters(row, vol_mult=VOLUME_SPIKE_MULT, min_adx=MIN_ADX, require_adx=REQUIRE_ADX_FILTER, min_body=MIN_BODY_RATIO)
                 if d_strict:
                     sl, tp1, tp2, tp3 = calc_levels(entry, atr, d_strict)
                     if has_valid_tp1_distance(entry, tp1):
@@ -2374,13 +1866,7 @@ def maybe_run_24h_reverse_backtest(symbols, force=False):
                         strict_stats["total"] += 1
                         strict_stats[out_s] += 1
 
-                d_b = evaluate_row_filters(
-                    row,
-                    vol_mult=WATCHLIST_EARLY_VOL_MULT,
-                    min_adx=WATCHLIST_EARLY_ADX,
-                    require_adx=REQUIRE_ADX_FILTER,
-                    min_body=max(0.35, MIN_BODY_RATIO - 0.06),
-                )
+                d_b = evaluate_row_filters(row, vol_mult=WATCHLIST_EARLY_VOL_MULT, min_adx=WATCHLIST_EARLY_ADX, require_adx=REQUIRE_ADX_FILTER, min_body=max(0.35, MIN_BODY_RATIO - 0.06))
                 if d_b:
                     sl_b, tp1_b, tp2_b, tp3_b = calc_levels(entry, atr, d_b)
                     if has_valid_tp1_distance(entry, tp1_b):
@@ -2390,17 +1876,12 @@ def maybe_run_24h_reverse_backtest(symbols, force=False):
         except Exception:
             continue
 
-    print(
-        f"=== 24H REVERSE BACKTEST ({scanned_pairs} pairs, last {window_bars} 15m bars, "
-        f"24h movers >={WATCHLIST_24H_MIN_MOVE_PCT:.0f}%: {watch_24h_coins}) ==="
-    )
+    print(f"=== 24H REVERSE BACKTEST ({scanned_pairs} pairs, last {window_bars} 15m bars, 24h movers >={WATCHLIST_24H_MIN_MOVE_PCT:.0f}%: {watch_24h_coins}) ===")
     print(_fmt_backtest_stats("STRICT MAIN", strict_stats))
     print(_fmt_backtest_stats("SCENARIO B WATCH", scen_b_stats))
     print("=== END 24H BACKTEST ===")
-
     try:
-        with open(BACKTEST_24H_STATE_FILE, "w", encoding="utf-8") as f:
-            f.write(today_str)
+        open(BACKTEST_24H_STATE_FILE, "w", encoding="utf-8").write(today_str)
     except Exception:
         pass
 
@@ -2408,76 +1889,49 @@ def maybe_run_24h_reverse_backtest(symbols, force=False):
 def send_quiet_educational_card(tickers):
     if not ENABLE_QUIET_CONTENT or not EDUCATIONAL_CARDS:
         return False
-
     now_utc = datetime.now(timezone.utc)
     if now_utc.hour % QUIET_CARD_INTERVAL_HOURS != 0:
         return False
-
-    day_of_year = now_utc.timetuple().tm_yday
-    slot_idx = (day_of_year * (24 // QUIET_CARD_INTERVAL_HOURS)) + (now_utc.hour // QUIET_CARD_INTERVAL_HOURS)
+    slot_idx = (now_utc.timetuple().tm_yday * (24 // QUIET_CARD_INTERVAL_HOURS)) + (now_utc.hour // QUIET_CARD_INTERVAL_HOURS)
     title, body_txt, _ = EDUCATIONAL_CARDS[slot_idx % len(EDUCATIONAL_CARDS)]
-
-    text = f"🎓 <b>BREAKDOWN</b>\n\n{title}\n\n{body_txt}"
-    r = post_channel_message(text)
-    return r.ok
+    return post_channel_message(f"🎓 <b>BREAKDOWN</b>\n\n{title}\n\n{body_txt}").ok
 
 
 def collect_published_signal_stats(signals_state, window_hours):
-    now_ts = datetime.now(timezone.utc).timestamp()
-    cutoff_ts = now_ts - (window_hours * 3600.0)
-
-    total = 0
-    tp1_hits = 0
-    tp2_hits = 0
-    tp3_hits = 0
-    sl_hits = 0
-
+    cutoff_ts = datetime.now(timezone.utc).timestamp() - (window_hours * 3600.0)
+    total = tp1 = tp2 = tp3 = sl = 0
     for rec in (signals_state or {}).values():
-        if not isinstance(rec, dict):
-            continue
-        sym = str(rec.get("symbol") or "")
-        if not is_valid_crypto_perp(sym, require_major=False):
+        if not isinstance(rec, dict) or not is_valid_crypto_perp(str(rec.get("symbol") or ""), require_major=False):
             continue
         pub_ts = float(rec.get("published_at") or (float(rec.get("candle_ts") or 0) / 1000.0))
         if pub_ts < cutoff_ts:
             continue
-
         total += 1
         reported = set(rec.get("reported") or [])
         if "tp1" in reported:
-            tp1_hits += 1
+            tp1 += 1
         if "tp2" in reported:
-            tp2_hits += 1
+            tp2 += 1
         if "tp3" in reported:
-            tp3_hits += 1
+            tp3 += 1
         if "sl" in reported and "tp1" not in reported:
-            sl_hits += 1
-
-    return {
-        "total": total,
-        "tp1": tp1_hits,
-        "tp2": tp2_hits,
-        "tp3": tp3_hits,
-        "sl": sl_hits,
-    }
+            sl += 1
+    return {"total": total, "tp1": tp1, "tp2": tp2, "tp3": tp3, "sl": sl}
 
 
 def format_tp_line(label, hits, total):
     if total <= 0:
         return f"• <b>{label}:</b> 0.0% (0/0)"
-    pct = (hits / total) * 100
-    return f"• <b>{label}:</b> {pct:.1f}% ({hits}/{total})"
+    return f"• <b>{label}:</b> {(hits / total) * 100:.1f}% ({hits}/{total})"
 
 
 def _should_skip_duplicate_digest(slot_key, now_ts):
     if os.path.exists(DIGEST_STATE_FILE):
         try:
-            with open(DIGEST_STATE_FILE, "r", encoding="utf-8") as f:
-                if f.read().strip() == slot_key:
-                    return True
+            if open(DIGEST_STATE_FILE, encoding="utf-8").read().strip() == slot_key:
+                return True
         except Exception:
             pass
-
     history = load_json_state(DIGEST_HISTORY_FILE, {})
     prev = history.get(slot_key)
     if isinstance(prev, dict) and prev.get("sent"):
@@ -2489,8 +1943,7 @@ def _should_skip_duplicate_digest(slot_key, now_ts):
 
 def _mark_digest_sent(slot_key, now_ts):
     try:
-        with open(DIGEST_STATE_FILE, "w", encoding="utf-8") as f:
-            f.write(slot_key)
+        open(DIGEST_STATE_FILE, "w", encoding="utf-8").write(slot_key)
     except Exception as e:
         print(f"Failed to save digest marker: {e}")
 
@@ -2512,60 +1965,36 @@ def send_scheduled_digests(tickers, symbols, signals_state=None):
 
     now_utc = datetime.now(timezone.utc)
     now_ts = now_utc.timestamp()
-
-    # UTC windows with generous trailing hours to tolerate delayed free cron runs
     is_morning = 8 <= now_utc.hour <= 12
     is_weekly = now_utc.weekday() == 6 and (18 <= now_utc.hour <= 23)
     is_evening = (now_utc.weekday() != 6) and (19 <= now_utc.hour <= 23)
-
     if not (is_morning or is_evening or is_weekly):
         return False, False
 
     date_str = now_utc.strftime("%Y-%m-%d")
-    if is_weekly:
-        slot_key = f"{date_str}-weekly"
-    elif is_evening:
-        slot_key = f"{date_str}-evening"
-    else:
-        slot_key = f"{date_str}-morning"
-
+    slot_key = f"{date_str}-weekly" if is_weekly else (f"{date_str}-evening" if is_evening else f"{date_str}-morning")
     if _should_skip_duplicate_digest(slot_key, now_ts):
         print(f"Digest already sent for slot {slot_key} (UTC {now_utc.strftime('%H:%M')}).")
         return False, False
 
     btc = tickers.get("BTC/USDT:USDT", {})
     eth = tickers.get("ETH/USDT:USDT", {})
-    btc_price = float(btc.get("last") or 0)
-    btc_chg = float(btc.get("percentage") or 0)
-    eth_price = float(eth.get("last") or 0)
-    eth_chg = float(eth.get("percentage") or 0)
+    btc_price, btc_chg = float(btc.get("last") or 0), float(btc.get("percentage") or 0)
+    eth_price, eth_chg = float(eth.get("last") or 0), float(eth.get("percentage") or 0)
 
     movers = []
     for s, d in tickers.items():
         if not is_valid_crypto_perp(s, require_major=True):
             continue
-        base = s.split("/")[0].upper()
-        vol = float(d.get("quoteVolume") or 0)
-        if vol == 0:
-            vol = float(d.get("baseVolume") or 0) * float(d.get("last") or 0)
+        vol = float(d.get("quoteVolume") or 0) or (float(d.get("baseVolume") or 0) * float(d.get("last") or 0))
         if vol >= MIN_24H_VOLUME and d.get("percentage") is not None:
-            movers.append((base, float(d["percentage"]), vol))
+            movers.append((s.split("/")[0].upper(), float(d["percentage"]), vol))
 
-    gainers_only = [m for m in movers if m[1] > 0]
-    gainers_only.sort(key=lambda x: x[1], reverse=True)
-    top_gainers = gainers_only[:3]
-
-    losers_only = [m for m in movers if m[1] < 0]
-    losers_only.sort(key=lambda x: x[1])
-    top_losers = losers_only[:3]
-
+    top_gainers = sorted([m for m in movers if m[1] > 0], key=lambda x: x[1], reverse=True)[:3]
+    top_losers = sorted([m for m in movers if m[1] < 0], key=lambda x: x[1])[:3]
     strongest = max(movers, key=lambda x: abs(x[1])) if movers else None
-    highlight_txt = (
-        f"⚡️ <b>Top 24h Move:</b> <b>#{strongest[0]}</b> ({strongest[1]:+.1f}%)\n\n"
-        if strongest
-        else ""
-    )
 
+    highlight_txt = f"⚡️ <b>Top 24h Move:</b> <b>#{strongest[0]}</b> ({strongest[1]:+.1f}%)\n\n" if strongest else ""
     gainers_txt = "\n".join([f"🟢 <b>#{sym}</b>: {chg:+.1f}%" for sym, chg, _ in top_gainers]) or "—"
     losers_txt = "\n".join([f"🔴 <b>#{sym}</b>: {chg:+.1f}%" for sym, chg, _ in top_losers]) or "—"
 
@@ -2575,14 +2004,15 @@ def send_scheduled_digests(tickers, symbols, signals_state=None):
     s_30d = collect_published_signal_stats(state_ref, 24 * 30)
 
     if is_weekly:
+        header = "🗓️ <b>WEEKLY SUMMARY (UTC)</b>"
         tp_stats_txt = (
             f"📊 <b>Published Signals Stats ({TIMEFRAME}):</b>\n"
             f"• <b>24h ({s_24h['total']} sig):</b> TP1 {s_24h['tp1']} | TP2 {s_24h['tp2']} | TP3 {s_24h['tp3']} | SL {s_24h['sl']}\n"
             f"• <b>7d ({s_7d['total']} sig):</b> TP1 {s_7d['tp1']} | TP2 {s_7d['tp2']} | TP3 {s_7d['tp3']} | SL {s_7d['sl']}\n"
             f"• <b>30d ({s_30d['total']} sig):</b> TP1 {s_30d['tp1']} | TP2 {s_30d['tp2']} | TP3 {s_30d['tp3']} | SL {s_30d['sl']}"
         )
-        header = "🗓️ <b>WEEKLY SUMMARY (UTC)</b>"
     else:
+        header = "🌆 <b>MARKET WRAP (UTC)</b>" if is_evening else "☀️ <b>MARKET BRIEF (UTC)</b>"
         tp_stats_txt = (
             f"🎯 <b>Published Signals (24h, {s_24h['total']} sig):</b>\n"
             f"{format_tp_line('TP1 Hit', s_24h['tp1'], s_24h['total'])}\n"
@@ -2590,7 +2020,6 @@ def send_scheduled_digests(tickers, symbols, signals_state=None):
             f"{format_tp_line('TP3 Hit', s_24h['tp3'], s_24h['total'])}\n"
             f"<i>7d: {s_7d['total']} sig (TP1 {s_7d['tp1']}) • 30d: {s_30d['total']} sig (TP1 {s_30d['tp1']})</i>"
         )
-        header = "🌆 <b>MARKET WRAP (UTC)</b>" if is_evening else "☀️ <b>MARKET BRIEF (UTC)</b>"
 
     text = (
         f"{header}\n\n"
@@ -2619,165 +2048,79 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
     last_closed = df.iloc[-2]
     prev_closed = df.iloc[-3] if len(df) >= 3 else None
     ts_to_idx = {int(ts): idx for idx, ts in enumerate(df["timestamp"])}
-
-    symbol_msg_ids = [
+    symbol_msg_ids = sorted({
         int(rec.get("message_id"))
         for rec in (signals_state or {}).values()
         if isinstance(rec, dict) and rec.get("symbol") == symbol and rec.get("message_id")
-    ]
-    symbol_msg_ids = sorted(set(symbol_msg_ids))
+    })
 
     for sig_key, sig_rec in list(signals_state.items()):
-        if not isinstance(sig_rec, dict) or sig_rec.get("symbol") != symbol:
+        if not isinstance(sig_rec, dict) or sig_rec.get("symbol") != symbol or not sig_rec.get("message_id"):
             continue
-        if not sig_rec.get("message_id"):
-            continue
-
         direction = sig_rec.get("direction")
         candle_ts = int(sig_rec.get("candle_ts") or 0)
         entry = float(sig_rec.get("entry") or 0)
-        tp1 = float(sig_rec.get("tp1") or 0)
-        tp2 = float(sig_rec.get("tp2") or 0)
-        tp3 = float(sig_rec.get("tp3") or 0)
-        sl = float(sig_rec.get("sl") or 0)
+        tp1, tp2, tp3, sl = float(sig_rec.get("tp1") or 0), float(sig_rec.get("tp2") or 0), float(sig_rec.get("tp3") or 0), float(sig_rec.get("sl") or 0)
 
         if direction not in ("LONG", "SHORT") or entry <= 0 or candle_ts not in ts_to_idx:
             continue
-
         sig_idx = ts_to_idx[candle_ts]
         if sig_idx >= len(df) - 2:
             continue
 
         reply_msg_id = int(sig_rec.get("message_id"))
         reported_events = set(sig_rec.get("reported", []))
-        vol_ratio = float(sig_rec.get("vol_ratio") or 1.0)
-        rsi_val = float(sig_rec.get("rsi") or 50.0)
-        adx_val = sig_rec.get("adx", pd.NA)
-
         sub = df.iloc[sig_idx + 1 : len(df) - 2]
-        if direction == "LONG":
-            sl_before = not sub.empty and (sub["low"].min() <= sl)
-            hit_tp1_before = not sub.empty and (sub["high"].max() >= tp1)
-            hit_tp2_before = not sub.empty and (sub["high"].max() >= tp2)
-            hit_tp3_before = not sub.empty and (sub["high"].max() >= tp3)
 
-            if sl_before:
-                continue
+        is_long = direction == "LONG"
+        sl_before = (not sub.empty) and (sub["low"].min() <= sl if is_long else sub["high"].max() >= sl)
+        if sl_before:
+            continue
 
-            if last_closed["low"] <= sl and not hit_tp1_before and "sl" not in reported_events:
-                prev_hit_sl = prev_closed is not None and prev_closed["low"] <= sl
-                if not prev_hit_sl and send_sl_report(
-                    symbol, direction, entry, sl, reply_msg_id, related_msg_ids=symbol_msg_ids
-                ):
-                    reports_sent += 1
-                    reported_events.add("sl")
-                    signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
-                    print(f"SL report sent: {symbol}")
-                continue
+        hit_tp1_before = (not sub.empty) and (sub["high"].max() >= tp1 if is_long else sub["low"].min() <= tp1)
+        hit_tp2_before = (not sub.empty) and (sub["high"].max() >= tp2 if is_long else sub["low"].min() <= tp2)
+        hit_tp3_before = (not sub.empty) and (sub["high"].max() >= tp3 if is_long else sub["low"].min() <= tp3)
 
-            if last_closed["high"] >= tp3 and not hit_tp3_before and "tp3" not in reported_events:
-                if send_tp_report(
-                    symbol, direction, entry, tp3, 3, reply_msg_id, related_msg_ids=symbol_msg_ids
-                ):
-                    reports_sent += 1
-                    reported_events.update(["tp1", "tp2", "tp3"])
-                    signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
-                    profit_pct = ((tp3 - entry) / entry) * 100
-                    x_wins.append({
-                        "symbol": symbol, "df": df, "direction": direction,
-                        "entry": entry, "tp1": tp1, "tp2": tp2, "tp3": tp3, "sl": sl,
-                        "tp_num": 3, "target_price": tp3, "profit_pct": profit_pct,
-                        "vol_ratio": vol_ratio, "rsi": rsi_val, "adx": adx_val,
-                    })
-                    print(f"TP3 report sent: {symbol}")
-            elif last_closed["high"] >= tp2 and not hit_tp2_before and "tp2" not in reported_events:
-                if send_tp_report(
-                    symbol, direction, entry, tp2, 2, reply_msg_id, related_msg_ids=symbol_msg_ids
-                ):
-                    reports_sent += 1
-                    reported_events.update(["tp1", "tp2"])
-                    signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
-                    profit_pct = ((tp2 - entry) / entry) * 100
-                    x_wins.append({
-                        "symbol": symbol, "df": df, "direction": direction,
-                        "entry": entry, "tp1": tp1, "tp2": tp2, "tp3": tp3, "sl": sl,
-                        "tp_num": 2, "target_price": tp2, "profit_pct": profit_pct,
-                        "vol_ratio": vol_ratio, "rsi": rsi_val, "adx": adx_val,
-                    })
-                    print(f"TP2 report sent: {symbol}")
-            elif last_closed["high"] >= tp1 and not hit_tp1_before and "tp1" not in reported_events:
-                if send_tp_report(
-                    symbol, direction, entry, tp1, 1, reply_msg_id, related_msg_ids=symbol_msg_ids
-                ):
-                    reports_sent += 1
-                    reported_events.add("tp1")
-                    signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
-                    print(f"TP1 report sent: {symbol}")
-        else:
-            sl_before = not sub.empty and (sub["high"].max() >= sl)
-            hit_tp1_before = not sub.empty and (sub["low"].min() <= tp1)
-            hit_tp2_before = not sub.empty and (sub["low"].min() <= tp2)
-            hit_tp3_before = not sub.empty and (sub["low"].min() <= tp3)
+        sl_now = last_closed["low"] <= sl if is_long else last_closed["high"] >= sl
+        prev_sl = prev_closed is not None and (prev_closed["low"] <= sl if is_long else prev_closed["high"] >= sl)
+        if sl_now and not hit_tp1_before and "sl" not in reported_events:
+            if not prev_sl and send_sl_report(symbol, direction, entry, sl, reply_msg_id, related_msg_ids=symbol_msg_ids):
+                reports_sent += 1
+                reported_events.add("sl")
+                signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
+                print(f"SL report sent: {symbol}")
+            continue
 
-            if sl_before:
-                continue
-
-            if last_closed["high"] >= sl and not hit_tp1_before and "sl" not in reported_events:
-                prev_hit_sl = prev_closed is not None and prev_closed["high"] >= sl
-                if not prev_hit_sl and send_sl_report(
-                    symbol, direction, entry, sl, reply_msg_id, related_msg_ids=symbol_msg_ids
-                ):
+        tp_checks = (
+            (3, last_closed["high"] >= tp3 if is_long else last_closed["low"] <= tp3, hit_tp3_before, tp3, ["tp1", "tp2", "tp3"]),
+            (2, last_closed["high"] >= tp2 if is_long else last_closed["low"] <= tp2, hit_tp2_before, tp2, ["tp1", "tp2"]),
+            (1, last_closed["high"] >= tp1 if is_long else last_closed["low"] <= tp1, hit_tp1_before, tp1, ["tp1"]),
+        )
+        for lvl_num, cond_now, cond_before, target_px, add_set in tp_checks:
+            tag = f"tp{lvl_num}"
+            if cond_now and not cond_before and tag not in reported_events:
+                if send_tp_report(symbol, direction, entry, target_px, lvl_num, reply_msg_id, related_msg_ids=symbol_msg_ids):
                     reports_sent += 1
-                    reported_events.add("sl")
+                    reported_events.update(add_set)
                     signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
-                    print(f"SL report sent: {symbol}")
-                continue
-
-            if last_closed["low"] <= tp3 and not hit_tp3_before and "tp3" not in reported_events:
-                if send_tp_report(
-                    symbol, direction, entry, tp3, 3, reply_msg_id, related_msg_ids=symbol_msg_ids
-                ):
-                    reports_sent += 1
-                    reported_events.update(["tp1", "tp2", "tp3"])
-                    signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
-                    profit_pct = ((entry - tp3) / entry) * 100
-                    x_wins.append({
-                        "symbol": symbol, "df": df, "direction": direction,
-                        "entry": entry, "tp1": tp1, "tp2": tp2, "tp3": tp3, "sl": sl,
-                        "tp_num": 3, "target_price": tp3, "profit_pct": profit_pct,
-                        "vol_ratio": vol_ratio, "rsi": rsi_val, "adx": adx_val,
-                    })
-                    print(f"TP3 report sent: {symbol}")
-            elif last_closed["low"] <= tp2 and not hit_tp2_before and "tp2" not in reported_events:
-                if send_tp_report(
-                    symbol, direction, entry, tp2, 2, reply_msg_id, related_msg_ids=symbol_msg_ids
-                ):
-                    reports_sent += 1
-                    reported_events.update(["tp1", "tp2"])
-                    signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
-                    profit_pct = ((entry - tp2) / entry) * 100
-                    x_wins.append({
-                        "symbol": symbol, "df": df, "direction": direction,
-                        "entry": entry, "tp1": tp1, "tp2": tp2, "tp3": tp3, "sl": sl,
-                        "tp_num": 2, "target_price": tp2, "profit_pct": profit_pct,
-                        "vol_ratio": vol_ratio, "rsi": rsi_val, "adx": adx_val,
-                    })
-                    print(f"TP2 report sent: {symbol}")
-            elif last_closed["low"] <= tp1 and not hit_tp1_before and "tp1" not in reported_events:
-                if send_tp_report(
-                    symbol, direction, entry, tp1, 1, reply_msg_id, related_msg_ids=symbol_msg_ids
-                ):
-                    reports_sent += 1
-                    reported_events.add("tp1")
-                    signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
-                    print(f"TP1 report sent: {symbol}")
+                    print(f"TP{lvl_num} report sent: {symbol}")
+                    if lvl_num >= 2:
+                        profit_pct = ((target_px - entry) / entry) * 100 if is_long else ((entry - target_px) / entry) * 100
+                        x_wins.append({
+                            "symbol": symbol, "df": df, "direction": direction,
+                            "entry": entry, "tp1": tp1, "tp2": tp2, "tp3": tp3, "sl": sl,
+                            "tp_num": lvl_num, "target_price": target_px, "profit_pct": profit_pct,
+                            "vol_ratio": float(sig_rec.get("vol_ratio") or 1.0),
+                            "rsi": float(sig_rec.get("rsi") or 50.0),
+                            "adx": sig_rec.get("adx", pd.NA),
+                        })
+                break
 
     return reports_sent
 
 
 def run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols):
     print("=== MANUAL RUN DIAGNOSTICS ===")
-
     try:
         me_resp = requests.get(f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getMe", timeout=15)
         me_data = me_resp.json()
@@ -2791,8 +2134,7 @@ def run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols):
     try:
         chat_resp = requests.post(
             f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getChat",
-            json={"chat_id": CHANNEL_ID},
-            timeout=15,
+            json={"chat_id": CHANNEL_ID}, timeout=15,
         )
         chat_data = chat_resp.json()
         if chat_resp.ok and chat_data.get("ok"):
@@ -2802,10 +2144,7 @@ def run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols):
     except Exception as e:
         print(f"[FAIL] CHANNEL_ID check error: {e}")
 
-    if X_API_KEY and X_API_SECRET and X_ACCESS_TOKEN and X_ACCESS_TOKEN_SECRET:
-        print("[OK] X (Twitter) API credentials configured")
-    else:
-        print("[WARN] X (Twitter) API credentials missing")
+    print("[OK] X (Twitter) API credentials configured" if (X_API_KEY and X_API_SECRET and X_ACCESS_TOKEN and X_ACCESS_TOKEN_SECRET) else "[WARN] X (Twitter) API credentials missing")
 
     for name, raw in [
         ("REFERRAL_LINK (Binance)", BINANCE_REF_LINK),
@@ -2815,16 +2154,10 @@ def run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols):
         ("TG_CHANNEL_URL", TG_CHANNEL_URL),
     ]:
         cleaned = clean_url(raw)
-        if cleaned:
-            print(f"[OK] {name}: valid URL ({cleaned})")
-        else:
-            print(f"[WARN] {name}: invalid URL")
+        print(f"[OK] {name}: valid URL ({cleaned})" if cleaned else f"[WARN] {name}: invalid URL")
 
     ff_check = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True)
-    if ff_check.returncode == 0:
-        print("[OK] ffmpeg available")
-    else:
-        print("[WARN] ffmpeg not found")
+    print("[OK] ffmpeg available" if ff_check.returncode == 0 else "[WARN] ffmpeg not found")
 
     mode_label = "STRICT_WHITELIST" if STRICT_CRYPTO_WHITELIST else "DYNAMIC_CRYPTO_PERP"
     print(
@@ -2859,7 +2192,6 @@ def analyze_market():
             run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols)
 
         maybe_run_24h_reverse_backtest(symbols, force=is_manual)
-
         _, x_digest_sent = send_scheduled_digests(tickers, symbols, signals_state=signals_state)
 
         signals_sent = 0
@@ -2872,6 +2204,7 @@ def analyze_market():
         seen_symbols = set()
         drop_stats = {}
         vol_snapshots = []
+        scanned_cache = []
 
         print(f"Scanning {len(symbols)} liquid crypto pairs...")
 
@@ -2880,10 +2213,7 @@ def analyze_market():
                 continue
             try:
                 ohlcv = exchange.fetch_ohlcv(symbol, timeframe=TIMEFRAME, limit=180)
-                df = enrich_indicators(
-                    pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"])
-                )
-
+                df = enrich_indicators(pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"]))
                 reports_sent += check_past_signals_tp(df, symbol, x_wins, signals_state)
 
                 last = df.iloc[-2]
@@ -2891,25 +2221,17 @@ def analyze_market():
                 if pd.notna(vol_ma) and float(vol_ma) > 0:
                     vol_ratio = float(last["volume"]) / float(vol_ma)
                     vol_snapshots.append((symbol.split("/")[0], vol_ratio))
+                    scanned_cache.append({"symbol": symbol, "df": df, "row": last, "vol_ratio": vol_ratio})
+
                     if vol_ratio >= RADAR_SPIKE_MULT and float(last["open"]) > 0:
                         chg_15m = ((float(last["close"]) - float(last["open"])) / float(last["open"])) * 100
-                        radar_hits.append({
-                            "sym": symbol.split("/")[0],
-                            "vol_ratio": vol_ratio,
-                            "chg_15m": chg_15m,
-                        })
+                        radar_hits.append({"sym": symbol.split("/")[0], "vol_ratio": vol_ratio, "chg_15m": chg_15m})
 
-                    t_entry = tickers.get(symbol) or {}
-                    chg_24h = t_entry.get("percentage")
+                    chg_24h = (tickers.get(symbol) or {}).get("percentage")
                     if chg_24h is not None and (
-                        abs(float(chg_24h)) >= WATCHLIST_24H_MIN_MOVE_PCT
-                        or vol_ratio >= WATCHLIST_EARLY_VOL_MULT
+                        abs(float(chg_24h)) >= WATCHLIST_24H_MIN_MOVE_PCT or vol_ratio >= WATCHLIST_EARLY_VOL_MULT
                     ):
-                        watch_24h_hits.append({
-                            "sym": symbol.split("/")[0],
-                            "chg_24h": float(chg_24h),
-                            "vol_ratio": vol_ratio,
-                        })
+                        watch_24h_hits.append({"sym": symbol.split("/")[0], "chg_24h": float(chg_24h), "vol_ratio": vol_ratio})
 
                 if symbol in seen_symbols:
                     continue
@@ -2943,12 +2265,10 @@ def analyze_market():
                 continue
 
         if drop_stats:
-            stats_str = ", ".join(f"{k}={v}" for k, v in sorted(drop_stats.items()))
-            print(f"Filter drop breakdown: {stats_str}")
+            print("Filter drop breakdown: " + ", ".join(f"{k}={v}" for k, v in sorted(drop_stats.items())))
         if vol_snapshots:
             vol_snapshots.sort(key=lambda item: item[1], reverse=True)
-            top_vol_str = ", ".join(f"{sym}:x{vr:.2f}" for sym, vr in vol_snapshots[:5])
-            print(f"Top vol ratios (last closed 15m): {top_vol_str}")
+            print("Top vol ratios (last closed 15m): " + ", ".join(f"{sym}:x{vr:.2f}" for sym, vr in vol_snapshots[:5]))
 
         candidate_signals.sort(key=lambda item: item["vol_ratio"], reverse=True)
         now_pub_ts = datetime.now(timezone.utc).timestamp()
@@ -2957,35 +2277,25 @@ def analyze_market():
             try:
                 sig_key = f"{sig['symbol']}:{sig['direction']}:{sig['candle_ts']}"
                 prior_sigs = find_prior_signals_for_symbol(signals_state, sig["symbol"], exclude_key=sig_key)
-
-                generate_chart(
-                    sig["df"], sig["symbol"], sig["entry"], sig["tp1"], sig["tp2"], sig["tp3"], sig["sl"]
-                )
+                generate_chart(sig["df"], sig["symbol"], sig["entry"], sig["tp1"], sig["tp2"], sig["tp3"], sig["sl"])
                 msg_id = send_telegram_signal(
                     sig["symbol"], sig["direction"], sig["entry"],
                     sig["tp1"], sig["tp2"], sig["tp3"], sig["sl"],
                     sig["vol_ratio"], sig["rsi"], sig["adx"], sig["htf_text"],
-                    binance_coins, bybit_coins, mexc_coins,
-                    prior_signals=prior_sigs,
+                    binance_coins, bybit_coins, mexc_coins, prior_signals=prior_sigs,
                 )
                 if msg_id is not None:
                     signals_sent += 1
                     existing = signals_state.get(sig_key, {}) if isinstance(signals_state.get(sig_key), dict) else {}
                     adx_num = float(sig["adx"]) if pd.notna(sig.get("adx")) else None
                     signals_state[sig_key] = {
-                        "symbol": sig["symbol"],
-                        "direction": sig["direction"],
+                        "symbol": sig["symbol"], "direction": sig["direction"],
                         "candle_ts": int(sig["candle_ts"]),
                         "published_at": float(existing.get("published_at") or now_pub_ts),
-                        "entry": float(sig["entry"]),
-                        "tp1": float(sig["tp1"]),
-                        "tp2": float(sig["tp2"]),
-                        "tp3": float(sig["tp3"]),
-                        "sl": float(sig["sl"]),
-                        "vol_ratio": float(sig["vol_ratio"]),
-                        "rsi": float(sig["rsi"]),
-                        "adx": adx_num,
-                        "message_id": int(msg_id),
+                        "entry": float(sig["entry"]), "tp1": float(sig["tp1"]),
+                        "tp2": float(sig["tp2"]), "tp3": float(sig["tp3"]), "sl": float(sig["sl"]),
+                        "vol_ratio": float(sig["vol_ratio"]), "rsi": float(sig["rsi"]),
+                        "adx": adx_num, "message_id": int(msg_id),
                         "reported": existing.get("reported", []),
                     }
                     print(f"Signal sent: {sig['symbol']} (msg_id={msg_id})")
@@ -2994,11 +2304,10 @@ def analyze_market():
 
         if x_wins:
             x_wins.sort(key=lambda w: (w["tp_num"], w["profit_pct"]), reverse=True)
-            best_win = x_wins[0]
-            if publish_tp_win_to_x(best_win):
+            if publish_tp_win_to_x(x_wins[0]):
                 x_posts_sent += 1
 
-        reels_created = maybe_generate_tiktok_reels(symbols, candidate_signals=candidate_signals)
+        reels_created = maybe_generate_tiktok_reels(symbols, candidate_signals=candidate_signals, scanned_cache=scanned_cache)
 
         radar_sent = 1 if send_market_radar(radar_hits) else 0
         watch_sent = 0
