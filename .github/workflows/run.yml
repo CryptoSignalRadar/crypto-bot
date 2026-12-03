@@ -58,7 +58,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          STATE_FILES=".active_signals.json .last_digest_slot.txt .last_radar_ts.txt .last_tt_volume_date.txt .last_tt_structure_date.txt"
+          STATE_FILES=".active_signals.json .last_digest_slot.txt .last_radar_ts.txt .last_tt_volume_date.txt .last_tt_structure_date.txt .digest_history.json"
 
           # Backup runtime state files before rebasing onto latest remote HEAD
           TMP_STATE_DIR=$(mktemp -d)
