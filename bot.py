@@ -16,6 +16,7 @@ logging.getLogger("matplotlib").setLevel(logging.ERROR)
 
 import ccxt
 import edge_tts
+import matplotlib.pyplot as plt
 import mplfinance as mpf
 import pandas as pd
 import pandas_ta as ta
@@ -196,9 +197,15 @@ def http_request_with_retry(
     last_exc = None
     for attempt in range(1, max_attempts + 1):
         req_kwargs = dict(kwargs)
-        if file_factory is not None:
-            req_kwargs["files"] = file_factory()
+        opened_files = []
         try:
+            if file_factory is not None:
+                files_map = file_factory()
+                for v in files_map.values():
+                    if hasattr(v, "read") and hasattr(v, "close"):
+                        opened_files.append(v)
+                req_kwargs["files"] = files_map
+
             resp = requests.request(method, url, timeout=timeout, **req_kwargs)
             if resp.status_code == 429 or resp.status_code >= 500:
                 if attempt < max_attempts:
@@ -215,6 +222,12 @@ def http_request_with_retry(
                 time.sleep(sleep_s)
                 continue
             raise
+        finally:
+            for f_obj in opened_files:
+                try:
+                    f_obj.close()
+                except Exception:
+                    pass
     if last_exc is not None:
         raise last_exc
     raise RuntimeError(f"Request failed after {max_attempts} attempts: {url}")
@@ -317,7 +330,8 @@ def has_valid_tp1_distance(entry, tp1):
 
 def calc_rr(entry, sl, target):
     risk = abs(entry - sl)
-    reward = max(0.0, abs(target - entry) - abs(entry) * (FEE_BUFFER_PCT / 100.0) * 2.0)
+    fee_cost = abs(entry) * (FEE_BUFFER_PCT / 100.0) * 2.0
+    reward = max(0.0, abs(target - entry) - fee_cost)
     if risk <= 0:
         return 0.0
     return reward / risk
@@ -576,28 +590,31 @@ def generate_chart(df, symbol, entry, tp1, tp2, tp3, sl, filename="chart.png"):
         figsize=(9, 5.2),
     )
 
-    ax_price = axes[0]
-    x_pos = len(plot_df) - 1
-    for price_val, tag, color in [
-        (entry, "Entry", "#2962FF"),
-        (tp1, "TP1", "#00C853"),
-        (tp2, "TP2", "#00A844"),
-        (tp3, "TP3", "#007E33"),
-        (sl, "SL", "#FF1744"),
-    ]:
-        ax_price.text(
-            x_pos,
-            price_val,
-            f" {tag}",
-            color=color,
-            fontsize=8.5,
-            fontweight="bold",
-            va="center",
-            ha="left",
-            bbox=dict(boxstyle="round,pad=0.15", facecolor="white", edgecolor="none", alpha=0.75),
-        )
+    try:
+        ax_price = axes[0]
+        x_pos = len(plot_df) - 1
+        for price_val, tag, color in [
+            (entry, "Entry", "#2962FF"),
+            (tp1, "TP1", "#00C853"),
+            (tp2, "TP2", "#00A844"),
+            (tp3, "TP3", "#007E33"),
+            (sl, "SL", "#FF1744"),
+        ]:
+            ax_price.text(
+                x_pos,
+                price_val,
+                f" {tag}",
+                color=color,
+                fontsize=8.5,
+                fontweight="bold",
+                va="center",
+                ha="left",
+                bbox=dict(boxstyle="round,pad=0.15", facecolor="white", edgecolor="none", alpha=0.75),
+            )
 
-    fig.savefig(filename, dpi=150, bbox_inches="tight")
+        fig.savefig(filename, dpi=150, bbox_inches="tight")
+    finally:
+        plt.close(fig)
 
 
 def generate_scanner_dark_chart(df, symbol, entry, tp1, sl, filename="tt_scanner_chart.png"):
@@ -638,28 +655,31 @@ def generate_scanner_dark_chart(df, symbol, entry, tp1, sl, filename="tt_scanner
         figsize=(10, 7.2),
     )
 
-    ax_p = axes[0]
-    x_end = len(plot_df) - 1
-    for val, lbl, col in [
-        (entry, f"ENTRY {fmt_price(entry)}", "#38BDF8"),
-        (tp1, f"TP1 {fmt_price(tp1)}", "#10E08C"),
-        (sl, f"SL {fmt_price(sl)}", "#FF4E68"),
-    ]:
-        ax_p.text(
-            0.985,
-            val,
-            f" {lbl} ",
-            transform=ax_p.get_yaxis_transform(),
-            color="#070B12",
-            backgroundcolor=col,
-            fontsize=8.5,
-            fontweight="bold",
-            va="center",
-            ha="right",
-            zorder=7,
-        )
-    ax_p.scatter([x_end], [float(plot_df["close"].iloc[-1])], color="#FACC15", s=44, zorder=8)
-    fig.savefig(filename, dpi=180, bbox_inches="tight", facecolor="#0A0F1A")
+    try:
+        ax_p = axes[0]
+        x_end = len(plot_df) - 1
+        for val, lbl, col in [
+            (entry, f"ENTRY {fmt_price(entry)}", "#38BDF8"),
+            (tp1, f"TP1 {fmt_price(tp1)}", "#10E08C"),
+            (sl, f"SL {fmt_price(sl)}", "#FF4E68"),
+        ]:
+            ax_p.text(
+                0.985,
+                val,
+                f" {lbl} ",
+                transform=ax_p.get_yaxis_transform(),
+                color="#070B12",
+                backgroundcolor=col,
+                fontsize=8.5,
+                fontweight="bold",
+                va="center",
+                ha="right",
+                zorder=7,
+            )
+        ax_p.scatter([x_end], [float(plot_df["close"].iloc[-1])], color="#FACC15", s=44, zorder=8)
+        fig.savefig(filename, dpi=180, bbox_inches="tight", facecolor="#0A0F1A")
+    finally:
+        plt.close(fig)
 
 
 def load_font(size, bold=False):
@@ -1433,7 +1453,8 @@ def generate_market_structure_reel(symbol, df, entry, tp1, tp2, tp3, sl, rsi_val
 def publish_to_tiktok(video_path="tiktok_reel.mp4", caption_path="tiktok_caption.txt"):
     if not ENABLE_TIKTOK_AUTO_POST or not TIKTOK_ACCESS_TOKEN:
         return False
-    title_text = open(caption_path, "r", encoding="utf-8").read().strip()[:150]
+    with open(caption_path, "r", encoding="utf-8") as f_cap:
+        title_text = f_cap.read().strip()[:150]
     file_size = os.path.getsize(video_path)
     if file_size <= 0:
         return False
@@ -1483,7 +1504,8 @@ def dispatch_tiktok_draft(video_path="tiktok_reel.mp4", caption_path="tiktok_cap
     if not TIKTOK_DRAFT_CHAT_ID:
         print("TIKTOK_DRAFT_CHAT_ID not set — saved locally to tiktok_reel.mp4.")
         return True
-    tt_caption = open(caption_path, "r", encoding="utf-8").read()
+    with open(caption_path, "r", encoding="utf-8") as f_cap:
+        tt_caption = f_cap.read()
     msg_text = (
         f"🎬 <b>ЧЕРНОВИК ДЛЯ TIKTOK ГОТОВ (RU)</b>\n\n"
         f"<b>Режим:</b> {TIKTOK_PUBLISH_MODE} (сканер + график, синхронизировано)\n\n"
@@ -1714,10 +1736,12 @@ def post_channel_message(text, reply_to_message_id=None):
         )
     except Exception as e:
         print(f"Telegram sendMessage exception: {e}")
+
         class _ErrResp:
             ok = False
             status_code = 599
             text = str(e)
+
         return _ErrResp()
 
 
@@ -1796,7 +1820,8 @@ def _cooldown_passed(state_file, cooldown_hours, now_ts):
     if not os.path.exists(state_file):
         return True
     try:
-        last_ts = float(open(state_file, encoding="utf-8").read().strip() or 0)
+        with open(state_file, encoding="utf-8") as f:
+            last_ts = float(f.read().strip() or 0)
         return (now_ts - last_ts) >= cooldown_hours * 3600
     except Exception:
         return True
@@ -1827,7 +1852,8 @@ def send_market_radar(radar_hits):
         print(f"Radar send error: {r.status_code} {r.text}")
         return False
     try:
-        open(RADAR_STATE_FILE, "w", encoding="utf-8").write(str(now_ts))
+        with open(RADAR_STATE_FILE, "w", encoding="utf-8") as f:
+            f.write(str(now_ts))
     except Exception as e:
         print(f"Failed to save radar timestamp: {e}")
     print(f"Market radar sent for {len(crypto_hits)} pairs.")
@@ -1861,7 +1887,8 @@ def send_24h_watchlist_radar(watch_hits):
         print(f"24h watchlist radar error: {r.status_code} {r.text}")
         return False
     try:
-        open(WATCHLIST_STATE_FILE, "w", encoding="utf-8").write(str(now_ts))
+        with open(WATCHLIST_STATE_FILE, "w", encoding="utf-8") as f:
+            f.write(str(now_ts))
     except Exception as e:
         print(f"Failed to save 24h watchlist timestamp: {e}")
     print(f"24h watchlist radar sent for {len(crypto_hits)} pairs.")
@@ -1916,8 +1943,9 @@ def maybe_run_24h_reverse_backtest(symbols, force=False):
     today_str = now_utc.strftime("%Y-%m-%d")
     if not force and os.path.exists(BACKTEST_24H_STATE_FILE):
         try:
-            if open(BACKTEST_24H_STATE_FILE, encoding="utf-8").read().strip() == today_str:
-                return
+            with open(BACKTEST_24H_STATE_FILE, encoding="utf-8") as f:
+                if f.read().strip() == today_str:
+                    return
         except Exception:
             pass
 
@@ -1978,7 +2006,8 @@ def maybe_run_24h_reverse_backtest(symbols, force=False):
     print(_fmt_backtest_stats("SCENARIO B WATCH", scen_b_stats))
     print("=== END 24H BACKTEST ===")
     try:
-        open(BACKTEST_24H_STATE_FILE, "w", encoding="utf-8").write(today_str)
+        with open(BACKTEST_24H_STATE_FILE, "w", encoding="utf-8") as f:
+            f.write(today_str)
     except Exception:
         pass
 
@@ -2036,8 +2065,9 @@ def format_tp_line(label, hits, total):
 def _should_skip_duplicate_digest(slot_key, now_ts):
     if os.path.exists(DIGEST_STATE_FILE):
         try:
-            if open(DIGEST_STATE_FILE, encoding="utf-8").read().strip() == slot_key:
-                return True
+            with open(DIGEST_STATE_FILE, encoding="utf-8") as f:
+                if f.read().strip() == slot_key:
+                    return True
         except Exception:
             pass
     history = load_json_state(DIGEST_HISTORY_FILE, {})
@@ -2051,7 +2081,8 @@ def _should_skip_duplicate_digest(slot_key, now_ts):
 
 def _mark_digest_sent(slot_key, now_ts):
     try:
-        open(DIGEST_STATE_FILE, "w", encoding="utf-8").write(slot_key)
+        with open(DIGEST_STATE_FILE, "w", encoding="utf-8") as f:
+            f.write(slot_key)
     except Exception as e:
         print(f"Failed to save digest marker: {e}")
 
@@ -2302,37 +2333,38 @@ def run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols):
 
 
 def analyze_market():
-    markets = {}
-    try:
-        markets = exchange.load_markets()
-    except Exception as e:
-        print(f"OKX market metadata error: {e}")
-
-    tickers = exchange.fetch_tickers()
-    binance_coins = get_binance_coins()
-    bybit_coins = get_bybit_coins(binance_coins)
-    mexc_coins = get_mexc_coins()
-    okx_coins = {
-        str(s).split("/")[0].upper()
-        for s in (tickers or {}).keys()
-        if is_valid_crypto_perp(s, markets.get(s), require_major=False)
-    }
-
-    symbols = get_top_symbols(tickers, markets)
     signals_state = load_json_state(SIGNALS_STATE_FILE, {})
     signals_state = {
         k: v for k, v in (signals_state or {}).items()
         if isinstance(v, dict) and is_valid_crypto_perp(str(v.get("symbol") or ""), require_major=False)
     }
-    tracked_symbols = {
-        str(rec.get("symbol"))
-        for rec in signals_state.values()
-        if isinstance(rec, dict) and rec.get("message_id") and is_valid_crypto_perp(str(rec.get("symbol") or ""), require_major=False)
-    }
-
-    is_manual = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
 
     try:
+        markets = {}
+        try:
+            markets = exchange.load_markets()
+        except Exception as e:
+            print(f"OKX market metadata error: {e}")
+
+        tickers = exchange.fetch_tickers()
+        binance_coins = get_binance_coins()
+        bybit_coins = get_bybit_coins(binance_coins)
+        mexc_coins = get_mexc_coins()
+        okx_coins = {
+            str(s).split("/")[0].upper()
+            for s in (tickers or {}).keys()
+            if is_valid_crypto_perp(s, markets.get(s), require_major=False)
+        }
+
+        symbols = get_top_symbols(tickers, markets)
+        tracked_symbols = {
+            str(rec.get("symbol"))
+            for rec in signals_state.values()
+            if isinstance(rec, dict) and rec.get("message_id") and is_valid_crypto_perp(str(rec.get("symbol") or ""), require_major=False)
+        }
+
+        is_manual = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+
         if is_manual:
             run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols)
 
@@ -2486,6 +2518,8 @@ def analyze_market():
             f"radars — {radar_sent}, 24h watch — {watch_sent}, "
             f"quiet cards — {quiet_sent}, TikTok reels — {reels_created}."
         )
+    except Exception as e:
+        print(f"Top-level market scan error: {e}")
     finally:
         save_json_state(SIGNALS_STATE_FILE, signals_state)
 
