@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -70,12 +71,13 @@ REQUIRE_ADX_FILTER = True
 MIN_ADX = 20.0
 MAX_SIGNALS_PER_RUN = 3
 
-# Scenario B: 24h movers & early volume watch layer (keeps strict main signals intact)
+# Scenario B: quiet 24h movers & early volume watch layer (keeps strict main signals intact)
 ENABLE_SCENARIO_B_WATCH = True
 WATCHLIST_24H_MIN_MOVE_PCT = 6.0
 WATCHLIST_EARLY_VOL_MULT = 1.8
 WATCHLIST_EARLY_ADX = 18.0
-WATCHLIST_COOLDOWN_HOURS = 3
+WATCHLIST_COOLDOWN_HOURS = 8
+WATCHLIST_MIN_COINS = 4
 WATCHLIST_STATE_FILE = ".last_24h_watch_ts.txt"
 
 # Heavy 24h reverse backtest disabled by default in auto runs for speed
@@ -117,7 +119,7 @@ EXCLUDED_BASES = {
     "EWY", "KORU", "EWZ", "FXI", "INDA", "EWJ", "EWT", "EWG", "EWU", "KWEB",
     "XLF", "XLE", "XLK", "XLV", "XLI", "XLU", "XLY", "XLP", "XLB", "XLRE", "SMH",
     "IBIT", "FBTC", "ETHA", "GBTC", "ETHE", "SPX", "NDX", "DJI", "RUT", "VIX",
-    "MINIMAX", "ZHIPU", "ZHONGJI",
+    "MINIMAX", "ZHIPU", "ZHONGJI", "MSTU", "GRAM", "GIGGLE",
     "NVDA", "GOOGL", "GOOG", "INTC", "MRVL", "MSTR", "AAPL", "MSFT", "AMZN", "META",
     "TSLA", "AMD", "PLTR", "COIN", "HOOD", "NFLX", "BABA", "CRM", "ORCL", "AVGO", "SMCI",
     "XAU", "XAG", "XPT", "XPD", "GOLD", "SILVER", "COPPER", "WTI", "BRENT", "OIL", "NATGAS",
@@ -388,9 +390,9 @@ def get_htf_trend_state(symbol, cache=None):
 
 
 def is_valid_crypto_perp(symbol, market=None, require_major=False):
-    if not symbol or not symbol.endswith("/USDT:USDT"):
+    if not symbol or not str(symbol).endswith("/USDT:USDT"):
         return False
-    base = symbol.split("/")[0].upper()
+    base = str(symbol).split("/")[0].upper()
     if not re.fullmatch(r"[A-Z0-9]{2,12}", base):
         return False
     if base in EXCLUDED_BASES or any(base.startswith(p) for p in NON_CRYPTO_PREFIXES):
@@ -467,25 +469,27 @@ def get_mexc_coins():
         return set()
 
 
-def build_compact_signal_buttons(clean_symbol, binance_coins, bybit_coins, mexc_coins):
-    row = []
-    u_bybit = clean_url(BYBIT_REF_LINK)
-    u_binance = clean_url(BINANCE_REF_LINK)
-    u_mexc = clean_url(MEXC_REF_LINK)
-    u_okx = clean_url(OKX_REF_LINK)
+def build_compact_signal_buttons(clean_symbol, binance_coins, bybit_coins, mexc_coins, okx_coins=None, rotation_idx=0):
+    sym_u = str(clean_symbol or "").upper()
+    candidates = []
 
-    if clean_symbol in bybit_coins and u_bybit:
-        row.append({"text": f"🟡 {clean_symbol} on Bybit", "url": u_bybit})
-    elif clean_symbol in binance_coins and u_binance:
-        row.append({"text": f"⚡ {clean_symbol} on Binance", "url": u_binance})
-    elif clean_symbol in mexc_coins and u_mexc:
-        row.append({"text": f"🔵 {clean_symbol} on MEXC", "url": u_mexc})
+    if sym_u in (bybit_coins or set()) and clean_url(BYBIT_REF_LINK):
+        candidates.append(("bybit", f"🟡 {sym_u} on Bybit", clean_url(BYBIT_REF_LINK)))
+    if sym_u in (binance_coins or set()) and clean_url(BINANCE_REF_LINK):
+        candidates.append(("binance", f"⚡ {sym_u} on Binance", clean_url(BINANCE_REF_LINK)))
+    if sym_u in (mexc_coins or set()) and clean_url(MEXC_REF_LINK):
+        candidates.append(("mexc", f"🔵 {sym_u} on MEXC", clean_url(MEXC_REF_LINK)))
+    if (okx_coins is None or sym_u in okx_coins) and clean_url(OKX_REF_LINK):
+        candidates.append(("okx", f"🔥 {sym_u} on OKX", clean_url(OKX_REF_LINK)))
 
-    if u_okx and len(row) < 2:
-        row.append({"text": "🔥 OKX -20%", "url": u_okx})
-    elif u_binance and len(row) < 2 and not any("Binance" in b["text"] for b in row):
-        row.append({"text": "⚡ Binance -10%", "url": u_binance})
+    if not candidates:
+        return None
 
+    digest_num = int(hashlib.md5(sym_u.encode("utf-8")).hexdigest()[:8], 16)
+    shift = (int(rotation_idx or 0) + digest_num) % len(candidates)
+    ordered = candidates[shift:] + candidates[:shift]
+
+    row = [{"text": label, "url": url} for _, label, url in ordered[:2]]
     return {"inline_keyboard": [row]} if row else None
 
 
@@ -964,6 +968,9 @@ def publish_tp_win_to_x(win_info):
         return False
 
     symbol = win_info["symbol"]
+    if not is_valid_crypto_perp(symbol, require_major=False):
+        return False
+
     direction = win_info["direction"]
     profit_pct = win_info["profit_pct"]
     entry = win_info["entry"]
@@ -1483,23 +1490,26 @@ def maybe_generate_tiktok_reels(symbols, candidate_signals=None, scanned_cache=N
         elif scanned_cache:
             valid_items = [
                 x for x in scanned_cache
-                if pd.notna(x["row"].get("rsi")) and 28 < float(x["row"]["rsi"]) < 74
+                if is_valid_crypto_perp(str(x.get("symbol") or ""), require_major=False)
+                and pd.notna(x["row"].get("rsi"))
+                and 28 < float(x["row"]["rsi"]) < 74
             ]
-            pool_items = valid_items or scanned_cache
-            best = max(pool_items, key=lambda x: x["vol_ratio"])
-            row_c, df_c = best["row"], best["df"]
-            entry_v = float(row_c["close"])
-            atr_v = float(row_c["atr"]) if pd.notna(row_c["atr"]) and float(row_c["atr"]) > 0 else entry_v * 0.01
-            dir_v = "LONG" if float(row_c["close"]) >= float(row_c["open"]) else "SHORT"
-            sl_v, tp1_v, tp2_v, tp3_v = calc_levels(entry_v, atr_v, dir_v)
-            _, htf_txt_v = get_htf_trend_state(best["symbol"])
-            top_sig = {
-                "symbol": best["symbol"], "df": df_c, "direction": dir_v,
-                "entry": entry_v, "tp1": tp1_v, "tp2": tp2_v, "tp3": tp3_v, "sl": sl_v,
-                "vol_ratio": best["vol_ratio"],
-                "rsi": float(row_c["rsi"]) if pd.notna(row_c["rsi"]) else 50.0,
-                "adx": row_c.get("adx", pd.NA), "htf_text": htf_txt_v,
-            }
+            pool_items = valid_items or [x for x in scanned_cache if is_valid_crypto_perp(str(x.get("symbol") or ""), require_major=False)]
+            if pool_items:
+                best = max(pool_items, key=lambda x: x["vol_ratio"])
+                row_c, df_c = best["row"], best["df"]
+                entry_v = float(row_c["close"])
+                atr_v = float(row_c["atr"]) if pd.notna(row_c["atr"]) and float(row_c["atr"]) > 0 else entry_v * 0.01
+                dir_v = "LONG" if float(row_c["close"]) >= float(row_c["open"]) else "SHORT"
+                sl_v, tp1_v, tp2_v, tp3_v = calc_levels(entry_v, atr_v, dir_v)
+                _, htf_txt_v = get_htf_trend_state(best["symbol"])
+                top_sig = {
+                    "symbol": best["symbol"], "df": df_c, "direction": dir_v,
+                    "entry": entry_v, "tp1": tp1_v, "tp2": tp2_v, "tp3": tp3_v, "sl": sl_v,
+                    "vol_ratio": best["vol_ratio"],
+                    "rsi": float(row_c["rsi"]) if pd.notna(row_c["rsi"]) else 50.0,
+                    "adx": row_c.get("adx", pd.NA), "htf_text": htf_txt_v,
+                }
 
         if top_sig is not None:
             try:
@@ -1551,7 +1561,11 @@ def maybe_generate_tiktok_reels(symbols, candidate_signals=None, scanned_cache=N
 def find_prior_signals_for_symbol(signals_state, symbol, exclude_key=None):
     matches = [
         rec for k, rec in (signals_state or {}).items()
-        if k != exclude_key and isinstance(rec, dict) and rec.get("symbol") == symbol and rec.get("message_id")
+        if k != exclude_key
+        and isinstance(rec, dict)
+        and rec.get("symbol") == symbol
+        and rec.get("message_id")
+        and is_valid_crypto_perp(str(rec.get("symbol") or ""), require_major=False)
     ]
     matches.sort(key=lambda r: int(r.get("published_at") or r.get("candle_ts") or 0))
     return matches
@@ -1560,9 +1574,13 @@ def find_prior_signals_for_symbol(signals_state, symbol, exclude_key=None):
 def send_telegram_signal(
     symbol, direction, entry, tp1, tp2, tp3, sl,
     vol_ratio, rsi_val, adx_val, htf_text,
-    binance_coins, bybit_coins, mexc_coins, prior_signals=None,
+    binance_coins, bybit_coins, mexc_coins,
+    okx_coins=None, rotation_idx=0, prior_signals=None,
 ):
-    clean_symbol = symbol.split("/")[0]
+    if not is_valid_crypto_perp(symbol, require_major=False):
+        return None
+
+    clean_symbol = symbol.split("/")[0].upper()
     emoji = "🟢" if direction == "LONG" else "🔴"
     pct_tp1, pct_tp2, pct_tp3, pct_sl = (
         calc_pct_change(entry, tp1), calc_pct_change(entry, tp2),
@@ -1599,7 +1617,10 @@ def send_telegram_signal(
         f"<i>⚠️ Not financial advice (est. fee buffer {FEE_BUFFER_PCT:.2f}%/side). Risk 1–2% per trade.</i>"
     )
 
-    reply_markup = build_compact_signal_buttons(clean_symbol, binance_coins, bybit_coins, mexc_coins)
+    reply_markup = build_compact_signal_buttons(
+        clean_symbol, binance_coins, bybit_coins, mexc_coins,
+        okx_coins=okx_coins, rotation_idx=rotation_idx,
+    )
     with open("chart.png", "rb") as photo:
         payload = {"chat_id": CHANNEL_ID, "caption": caption, "parse_mode": "HTML"}
         if reply_to_id:
@@ -1648,7 +1669,9 @@ def _format_signal_ref_line(clean_symbol, direction, entry, primary_msg_id, rela
 
 
 def send_tp_report(symbol, direction, entry, target_price, tp_num, reply_to_message_id=None, related_msg_ids=None):
-    clean_symbol = symbol.split("/")[0]
+    if not is_valid_crypto_perp(symbol, require_major=False):
+        return False
+    clean_symbol = symbol.split("/")[0].upper()
     profit_pct = ((target_price - entry) / entry) * 100 if direction == "LONG" else ((entry - target_price) / entry) * 100
     status_lines = {
         1: ("TP1 hit — take partial profit and move SL to breakeven (Entry).", "Downside risk is reduced while keeping upside toward TP2 and TP3."),
@@ -1677,7 +1700,9 @@ def send_tp_report(symbol, direction, entry, target_price, tp_num, reply_to_mess
 
 
 def send_sl_report(symbol, direction, entry, sl_price, reply_to_message_id=None, related_msg_ids=None):
-    clean_symbol = symbol.split("/")[0]
+    if not is_valid_crypto_perp(symbol, require_major=False):
+        return False
+    clean_symbol = symbol.split("/")[0].upper()
     loss_pct = abs((sl_price - entry) / entry) * 100
     related = [int(m) for m in (related_msg_ids or []) if m]
     use_reply = reply_to_message_id if len(related) <= 1 else None
@@ -1749,19 +1774,19 @@ def send_24h_watchlist_radar(watch_hits):
         if is_valid_crypto_perp(f"{str(h.get('sym') or '').upper()}/USDT:USDT", require_major=False)
     ]
     now_ts = datetime.now(timezone.utc).timestamp()
-    if not crypto_hits or not _cooldown_passed(WATCHLIST_STATE_FILE, WATCHLIST_COOLDOWN_HOURS, now_ts):
+    if len(crypto_hits) < WATCHLIST_MIN_COINS or not _cooldown_passed(WATCHLIST_STATE_FILE, WATCHLIST_COOLDOWN_HOURS, now_ts):
         return False
 
     crypto_hits.sort(key=lambda x: (abs(float(x.get("chg_24h") or 0)), float(x.get("vol_ratio") or 0)), reverse=True)
     lines = [
-        f"{'🟢' if float(item.get('chg_24h') or 0) >= 0 else '🔴'} <b>#{item['sym']}</b> — 24h <b>{float(item.get('chg_24h') or 0):+.1f}%</b> | vol <b>x{float(item.get('vol_ratio') or 0):.1f}</b>"
+        f"{'🟢' if float(item.get('chg_24h') or 0) >= 0 else '🔴'} <b>#{item['sym']}</b> — 24h <b>{float(item.get('chg_24h') or 0):+.1f}%</b> | 15m vol <b>x{float(item.get('vol_ratio') or 0):.1f}</b>"
         for item in crypto_hits[:6]
     ]
     text = (
-        f"👀 <b>24H MOVERS WATCHLIST (SCENARIO B)</b>\n\n"
-        f"Tracking strong 24h movers (>={WATCHLIST_24H_MIN_MOVE_PCT:.0f}%) & early volume (x{WATCHLIST_EARLY_VOL_MULT:.1f}+):\n\n"
+        f"👀 <b>EARLY WATCH & 24H MOVERS (QUIET MODE)</b>\n\n"
+        f"Quiet watch filter — crypto pairs with |24h move| >={WATCHLIST_24H_MIN_MOVE_PCT:.0f}% <b>or</b> 15m vol >=x{WATCHLIST_EARLY_VOL_MULT:.1f}:\n\n"
         + "\n".join(lines)
-        + "\n\n<i>Early watch layer — main LONG/SHORT signals stay on strict filters.</i>"
+        + "\n\n<i>Observation list only — main LONG/SHORT signals require full trend, ADX & volume confirmation.</i>"
     )
     r = post_channel_message(text)
     if not r.ok:
@@ -1902,13 +1927,24 @@ def send_quiet_educational_card(tickers):
 
 
 def collect_published_signal_stats(signals_state, window_hours):
-    cutoff_ts = datetime.now(timezone.utc).timestamp() - (window_hours * 3600.0)
+    now_ts = datetime.now(timezone.utc).timestamp()
+    cutoff_ts = now_ts - (window_hours * 3600.0)
     total = tp1 = tp2 = tp3 = sl = 0
     for rec in (signals_state or {}).values():
-        if not isinstance(rec, dict) or not is_valid_crypto_perp(str(rec.get("symbol") or ""), require_major=False):
+        if not isinstance(rec, dict) or not rec.get("message_id"):
             continue
-        pub_ts = float(rec.get("published_at") or (float(rec.get("candle_ts") or 0) / 1000.0))
-        if pub_ts < cutoff_ts:
+        sym = str(rec.get("symbol") or "").upper()
+        if not is_valid_crypto_perp(sym, require_major=False):
+            continue
+        raw_pub = rec.get("published_at")
+        raw_candle = rec.get("candle_ts")
+        if raw_pub is not None and float(raw_pub) > 0:
+            pub_ts = float(raw_pub)
+        elif raw_candle is not None and float(raw_candle) > 0:
+            pub_ts = float(raw_candle) / 1000.0
+        else:
+            continue
+        if pub_ts < cutoff_ts or pub_ts > now_ts + 3600:
             continue
         total += 1
         reported = set(rec.get("reported") or [])
@@ -2044,14 +2080,33 @@ def send_scheduled_digests(tickers, symbols, signals_state=None):
     return r.ok, x_ok
 
 
+def _resolve_signal_bar_index(df, candle_ts):
+    if candle_ts <= 0 or df.empty:
+        return None
+    ts_list = [int(x) for x in df["timestamp"]]
+    ts_to_idx = {ts: idx for idx, ts in enumerate(ts_list)}
+    if candle_ts in ts_to_idx:
+        return ts_to_idx[candle_ts]
+    # Fallback: nearest candle within 15m (900_000 ms) if timestamps align closely
+    best_idx = None
+    best_diff = 900_000
+    for idx, ts in enumerate(ts_list):
+        diff = abs(ts - candle_ts)
+        if diff <= best_diff:
+            best_diff = diff
+            best_idx = idx
+    return best_idx
+
+
 def check_past_signals_tp(df, symbol, x_wins, signals_state):
     if not is_valid_crypto_perp(symbol, require_major=False):
         return 0
 
     reports_sent = 0
+    if len(df) < 3:
+        return 0
+
     last_closed = df.iloc[-2]
-    prev_closed = df.iloc[-3] if len(df) >= 3 else None
-    ts_to_idx = {int(ts): idx for idx, ts in enumerate(df["timestamp"])}
     symbol_msg_ids = sorted({
         int(rec.get("message_id"))
         for rec in (signals_state or {}).values()
@@ -2066,10 +2121,10 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
         entry = float(sig_rec.get("entry") or 0)
         tp1, tp2, tp3, sl = float(sig_rec.get("tp1") or 0), float(sig_rec.get("tp2") or 0), float(sig_rec.get("tp3") or 0), float(sig_rec.get("sl") or 0)
 
-        if direction not in ("LONG", "SHORT") or entry <= 0 or candle_ts not in ts_to_idx:
+        if direction not in ("LONG", "SHORT") or entry <= 0:
             continue
-        sig_idx = ts_to_idx[candle_ts]
-        if sig_idx >= len(df) - 2:
+        sig_idx = _resolve_signal_bar_index(df, candle_ts)
+        if sig_idx is None or sig_idx >= len(df) - 2:
             continue
 
         reply_msg_id = int(sig_rec.get("message_id"))
@@ -2077,28 +2132,27 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
         sub = df.iloc[sig_idx + 1 : len(df) - 2]
 
         is_long = direction == "LONG"
-        sl_before = (not sub.empty) and (sub["low"].min() <= sl if is_long else sub["high"].max() >= sl)
+        sl_before = (not sub.empty) and (float(sub["low"].min()) <= sl if is_long else float(sub["high"].max()) >= sl)
         if sl_before:
             continue
 
-        hit_tp1_before = (not sub.empty) and (sub["high"].max() >= tp1 if is_long else sub["low"].min() <= tp1)
-        hit_tp2_before = (not sub.empty) and (sub["high"].max() >= tp2 if is_long else sub["low"].min() <= tp2)
-        hit_tp3_before = (not sub.empty) and (sub["high"].max() >= tp3 if is_long else sub["low"].min() <= tp3)
+        hit_tp1_before = (not sub.empty) and (float(sub["high"].max()) >= tp1 if is_long else float(sub["low"].min()) <= tp1)
+        hit_tp2_before = (not sub.empty) and (float(sub["high"].max()) >= tp2 if is_long else float(sub["low"].min()) <= tp2)
+        hit_tp3_before = (not sub.empty) and (float(sub["high"].max()) >= tp3 if is_long else float(sub["low"].min()) <= tp3)
 
-        sl_now = last_closed["low"] <= sl if is_long else last_closed["high"] >= sl
-        prev_sl = prev_closed is not None and (prev_closed["low"] <= sl if is_long else prev_closed["high"] >= sl)
+        sl_now = float(last_closed["low"]) <= sl if is_long else float(last_closed["high"]) >= sl
         if sl_now and not hit_tp1_before and "sl" not in reported_events:
-            if not prev_sl and send_sl_report(symbol, direction, entry, sl, reply_msg_id, related_msg_ids=symbol_msg_ids):
+            if send_sl_report(symbol, direction, entry, sl, reply_msg_id, related_msg_ids=symbol_msg_ids):
                 reports_sent += 1
                 reported_events.add("sl")
                 signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
-                print(f"SL report sent: {symbol}")
+                print(f"SL report sent: {symbol} (signal msg_id={reply_msg_id})")
             continue
 
         tp_checks = (
-            (3, last_closed["high"] >= tp3 if is_long else last_closed["low"] <= tp3, hit_tp3_before, tp3, ["tp1", "tp2", "tp3"]),
-            (2, last_closed["high"] >= tp2 if is_long else last_closed["low"] <= tp2, hit_tp2_before, tp2, ["tp1", "tp2"]),
-            (1, last_closed["high"] >= tp1 if is_long else last_closed["low"] <= tp1, hit_tp1_before, tp1, ["tp1"]),
+            (3, float(last_closed["high"]) >= tp3 if is_long else float(last_closed["low"]) <= tp3, hit_tp3_before, tp3, ["tp1", "tp2", "tp3"]),
+            (2, float(last_closed["high"]) >= tp2 if is_long else float(last_closed["low"]) <= tp2, hit_tp2_before, tp2, ["tp1", "tp2"]),
+            (1, float(last_closed["high"]) >= tp1 if is_long else float(last_closed["low"]) <= tp1, hit_tp1_before, tp1, ["tp1"]),
         )
         for lvl_num, cond_now, cond_before, target_px, add_set in tp_checks:
             tag = f"tp{lvl_num}"
@@ -2107,7 +2161,7 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
                     reports_sent += 1
                     reported_events.update(add_set)
                     signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
-                    print(f"TP{lvl_num} report sent: {symbol}")
+                    print(f"TP{lvl_num} report sent: {symbol} (signal msg_id={reply_msg_id})")
                     if lvl_num >= 2:
                         profit_pct = ((target_px - entry) / entry) * 100 if is_long else ((entry - target_px) / entry) * 100
                         x_wins.append({
@@ -2169,7 +2223,10 @@ def run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols):
         f"Windows: volume >= {TIKTOK_VOLUME_START_HOUR_UTC}:00 UTC, "
         f"structure >= {TIKTOK_STRUCTURE_START_HOUR_UTC}:00 UTC"
     )
-    print(f"[OK] Scenario B watch: {ENABLE_SCENARIO_B_WATCH} (24h move >={WATCHLIST_24H_MIN_MOVE_PCT}%, vol >=x{WATCHLIST_EARLY_VOL_MULT})")
+    print(
+        f"[OK] Quiet watch: {ENABLE_SCENARIO_B_WATCH} (24h move >={WATCHLIST_24H_MIN_MOVE_PCT}% or "
+        f"vol >=x{WATCHLIST_EARLY_VOL_MULT}, cooldown {WATCHLIST_COOLDOWN_HOURS}h)"
+    )
     print(f"[OK] Liquid crypto pairs ({mode_label}) >= ${MIN_24H_VOLUME:,}: {len(symbols)}, min TP1: {MIN_TP1_PCT}%")
     print(f"[OK] Exchange lists — Binance: {len(binance_coins)}, Bybit: {len(bybit_coins)}, MEXC: {len(mexc_coins)}")
     print("=== END DIAGNOSTICS ===")
@@ -2186,9 +2243,25 @@ def analyze_market():
     binance_coins = get_binance_coins()
     bybit_coins = get_bybit_coins(binance_coins)
     mexc_coins = get_mexc_coins()
+    okx_coins = {
+        str(s).split("/")[0].upper()
+        for s in (tickers or {}).keys()
+        if is_valid_crypto_perp(s, markets.get(s), require_major=False)
+    }
 
     symbols = get_top_symbols(tickers, markets)
     signals_state = load_json_state(SIGNALS_STATE_FILE, {})
+    # Clean any legacy non-crypto entries from state so stats/reports stay accurate
+    signals_state = {
+        k: v for k, v in (signals_state or {}).items()
+        if isinstance(v, dict) and is_valid_crypto_perp(str(v.get("symbol") or ""), require_major=False)
+    }
+    tracked_symbols = {
+        str(rec.get("symbol"))
+        for rec in signals_state.values()
+        if isinstance(rec, dict) and rec.get("message_id") and is_valid_crypto_perp(str(rec.get("symbol") or ""), require_major=False)
+    }
+
     is_manual = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
 
     try:
@@ -2206,19 +2279,21 @@ def analyze_market():
         candidate_signals = []
         x_wins = []
         seen_symbols = set()
+        checked_tracked_symbols = set()
         drop_stats = {}
         vol_snapshots = []
         scanned_cache = []
 
-        print(f"Scanning {len(symbols)} liquid crypto pairs...")
+        print(f"Scanning {len(symbols)} liquid crypto pairs (tracked active signals: {len(tracked_symbols)})...")
 
         for symbol in symbols:
             if not is_valid_crypto_perp(symbol, require_major=False):
                 continue
             try:
-                ohlcv = exchange.fetch_ohlcv(symbol, timeframe=TIMEFRAME, limit=180)
+                ohlcv = exchange.fetch_ohlcv(symbol, timeframe=TIMEFRAME, limit=240)
                 df = enrich_indicators(pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"]))
                 reports_sent += check_past_signals_tp(df, symbol, x_wins, signals_state)
+                checked_tracked_symbols.add(symbol)
 
                 last = df.iloc[-2]
                 vol_ma = last["vol_ma20"]
@@ -2268,6 +2343,18 @@ def analyze_market():
                 print(f"Error processing {symbol}: {e}")
                 continue
 
+        # Ensure tracked signals whose asset temporarily dipped below MIN_24H_VOLUME are still checked for TP/SL
+        for extra_sym in sorted(tracked_symbols - checked_tracked_symbols):
+            if not is_valid_crypto_perp(extra_sym, require_major=False):
+                continue
+            try:
+                ohlcv = exchange.fetch_ohlcv(extra_sym, timeframe=TIMEFRAME, limit=240)
+                if len(ohlcv) >= 3:
+                    df = enrich_indicators(pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"]))
+                    reports_sent += check_past_signals_tp(df, extra_sym, x_wins, signals_state)
+            except Exception as e:
+                print(f"Error checking tracked signal {extra_sym}: {e}")
+
         if drop_stats:
             print("Filter drop breakdown: " + ", ".join(f"{k}={v}" for k, v in sorted(drop_stats.items())))
         if vol_snapshots:
@@ -2286,7 +2373,8 @@ def analyze_market():
                     sig["symbol"], sig["direction"], sig["entry"],
                     sig["tp1"], sig["tp2"], sig["tp3"], sig["sl"],
                     sig["vol_ratio"], sig["rsi"], sig["adx"], sig["htf_text"],
-                    binance_coins, bybit_coins, mexc_coins, prior_signals=prior_sigs,
+                    binance_coins, bybit_coins, mexc_coins,
+                    okx_coins=okx_coins, rotation_idx=signals_sent, prior_signals=prior_sigs,
                 )
                 if msg_id is not None:
                     signals_sent += 1
