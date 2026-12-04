@@ -30,8 +30,8 @@ try:
 except Exception:
     gTTS = None
 
-TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
-CHANNEL_ID = os.environ["CHANNEL_ID"]
+TELEGRAM_TOKEN = (os.environ.get("TELEGRAM_TOKEN") or "").strip()
+CHANNEL_ID = (os.environ.get("CHANNEL_ID") or "").strip()
 TG_CHANNEL_URL = (os.environ.get("TG_CHANNEL_URL") or "https://t.me/CryptoSignalRadar2026").strip()
 
 TIKTOK_DRAFT_CHAT_ID = (os.environ.get("TIKTOK_DRAFT_CHAT_ID") or "").strip()
@@ -181,7 +181,7 @@ EDUCATIONAL_CARDS = [
     ),
 ]
 
-exchange = ccxt.okx({"options": {"defaultType": "swap"}})
+exchange = ccxt.okx({"options": {"defaultType": "swap"}, "enableRateLimit": True})
 
 
 def http_request_with_retry(
@@ -562,7 +562,7 @@ def estimate_usdt_volume(ticker_entry, market_entry=None):
 def get_top_symbols(tickers, markets=None):
     symbols = []
     markets = markets or {}
-    for s, d in tickers.items():
+    for s, d in (tickers or {}).items():
         mkt = markets.get(s)
         if not is_valid_crypto_perp(s, mkt, require_major=False):
             continue
@@ -571,14 +571,55 @@ def get_top_symbols(tickers, markets=None):
     return symbols
 
 
-def generate_chart(df, symbol, entry, tp1, tp2, tp3, sl, filename="chart.png"):
+def generate_chart(
+    df,
+    symbol,
+    entry,
+    tp1,
+    tp2,
+    tp3,
+    sl,
+    filename="chart.png",
+    breakeven_active=False,
+    initial_sl=None,
+):
     plot_df = df.tail(45).copy()
     plot_df.index = pd.to_datetime(plot_df["timestamp"], unit="ms")
+
+    line_vals = [entry, tp1, tp2, tp3]
+    line_cols = ["#2962FF", "#00C853", "#00A844", "#007E33"]
+    line_styles = ["--", "--", "--", "--"]
+    line_widths = [1.1, 1.1, 1.1, 1.1]
+    labels_spec = [
+        (entry, "BE (Entry)" if breakeven_active else "Entry", "#FF9100" if breakeven_active else "#2962FF"),
+        (tp1, "TP1", "#00C853"),
+        (tp2, "TP2", "#00A844"),
+        (tp3, "TP3", "#007E33"),
+    ]
+
+    if breakeven_active:
+        line_vals.append(entry)
+        line_cols.append("#FF9100")
+        line_styles.append("-")
+        line_widths.append(1.5)
+        if initial_sl is not None and abs(float(initial_sl) - float(entry)) > 1e-12:
+            line_vals.append(float(initial_sl))
+            line_cols.append("#90A4AE")
+            line_styles.append(":")
+            line_widths.append(1.0)
+            labels_spec.append((float(initial_sl), "Init SL", "#78909C"))
+    else:
+        line_vals.append(sl)
+        line_cols.append("#FF1744")
+        line_styles.append("--")
+        line_widths.append(1.1)
+        labels_spec.append((sl, "SL", "#FF1744"))
+
     hlines = dict(
-        hlines=[entry, tp1, tp2, tp3, sl],
-        colors=["#2962FF", "#00C853", "#00A844", "#007E33", "#FF1744"],
-        linestyle="--",
-        linewidths=1.1,
+        hlines=line_vals,
+        colors=line_cols,
+        linestyle=line_styles,
+        linewidths=line_widths,
     )
     fig, axes = mpf.plot(
         plot_df,
@@ -594,13 +635,7 @@ def generate_chart(df, symbol, entry, tp1, tp2, tp3, sl, filename="chart.png"):
     try:
         ax_price = axes[0]
         x_pos = len(plot_df) - 1
-        for price_val, tag, color in [
-            (entry, "Entry", "#2962FF"),
-            (tp1, "TP1", "#00C853"),
-            (tp2, "TP2", "#00A844"),
-            (tp3, "TP3", "#007E33"),
-            (sl, "SL", "#FF1744"),
-        ]:
+        for price_val, tag, color in labels_spec:
             ax_price.text(
                 x_pos,
                 price_val,
@@ -618,7 +653,16 @@ def generate_chart(df, symbol, entry, tp1, tp2, tp3, sl, filename="chart.png"):
         plt.close(fig)
 
 
-def generate_scanner_dark_chart(df, symbol, entry, tp1, sl, filename="tt_scanner_chart.png"):
+def generate_scanner_dark_chart(
+    df,
+    symbol,
+    entry,
+    tp1,
+    sl,
+    filename="tt_scanner_chart.png",
+    breakeven_active=False,
+    initial_sl=None,
+):
     plot_df = df.tail(36).copy()
     plot_df.index = pd.to_datetime(plot_df["timestamp"], unit="ms")
 
@@ -640,11 +684,40 @@ def generate_scanner_dark_chart(df, symbol, entry, tp1, sl, filename="tt_scanner
         y_on_right=True,
         rc={"axes.labelcolor": "#94A3B8", "xtick.color": "#64748B", "ytick.color": "#94A3B8"},
     )
+
+    h_vals = [entry, tp1]
+    h_cols = ["#38BDF8", "#10E08C"]
+    h_styles = ["--", "--"]
+    h_widths = [1.35, 1.35]
+    tag_badges = [
+        (entry, f"ENTRY {fmt_price(entry)}", "#38BDF8"),
+        (tp1, f"TP1 {fmt_price(tp1)}", "#10E08C"),
+    ]
+
+    if breakeven_active:
+        h_vals.append(entry)
+        h_cols.append("#F59E0B")
+        h_styles.append("-")
+        h_widths.append(1.6)
+        tag_badges.append((entry, f"BE SL {fmt_price(entry)}", "#F59E0B"))
+        if initial_sl is not None and abs(float(initial_sl) - float(entry)) > 1e-12:
+            h_vals.append(float(initial_sl))
+            h_cols.append("#64748B")
+            h_styles.append(":")
+            h_widths.append(1.1)
+            tag_badges.append((float(initial_sl), f"INIT SL {fmt_price(initial_sl)}", "#94A3B8"))
+    else:
+        h_vals.append(sl)
+        h_cols.append("#FF4E68")
+        h_styles.append("--")
+        h_widths.append(1.35)
+        tag_badges.append((sl, f"SL {fmt_price(sl)}", "#FF4E68"))
+
     hlines = dict(
-        hlines=[entry, tp1, sl],
-        colors=["#38BDF8", "#10E08C", "#FF4E68"],
-        linestyle="--",
-        linewidths=1.35,
+        hlines=h_vals,
+        colors=h_cols,
+        linestyle=h_styles,
+        linewidths=h_widths,
     )
     fig, axes = mpf.plot(
         plot_df,
@@ -659,11 +732,7 @@ def generate_scanner_dark_chart(df, symbol, entry, tp1, sl, filename="tt_scanner
     try:
         ax_p = axes[0]
         x_end = len(plot_df) - 1
-        for val, lbl, col in [
-            (entry, f"ENTRY {fmt_price(entry)}", "#38BDF8"),
-            (tp1, f"TP1 {fmt_price(tp1)}", "#10E08C"),
-            (sl, f"SL {fmt_price(sl)}", "#FF4E68"),
-        ]:
+        for val, lbl, col in tag_badges:
             ax_p.text(
                 0.985,
                 val,
@@ -929,15 +998,28 @@ def generate_x_deal_video(deal_info, video_path="x_deal_reel.mp4"):
     tp2 = deal_info["tp2"]
     tp3 = deal_info["tp3"]
     sl = deal_info["sl"]
+    be_active = bool(deal_info.get("breakeven_active", False))
+    init_sl = deal_info.get("initial_sl")
     tp_num = deal_info["tp_num"]
     profit_pct = deal_info["profit_pct"]
     vol_ratio = deal_info["vol_ratio"]
     rsi_val = deal_info["rsi"]
     adx_val = deal_info["adx"]
     target_price = deal_info["target_price"]
-    rr_val = calc_rr(entry, sl, target_price)
+    rr_val = calc_rr(entry, init_sl if init_sl is not None else sl, target_price)
 
-    generate_chart(deal_info["df"], deal_info["symbol"], entry, tp1, tp2, tp3, sl, filename="x_reel_chart.png")
+    generate_chart(
+        deal_info["df"],
+        deal_info["symbol"],
+        entry,
+        tp1,
+        tp2,
+        tp3,
+        sl,
+        filename="x_reel_chart.png",
+        breakeven_active=be_active,
+        initial_sl=init_sl,
+    )
 
     W, H = 1080, 1920
     bg_color = (12, 16, 26)
@@ -988,6 +1070,7 @@ def generate_x_deal_video(deal_info, video_path="x_deal_reel.mp4"):
     box_y = chart_y + chart_h + 28
     d2.rounded_rectangle([60, box_y, W - 60, H - 140], radius=32, fill=card_color, outline=border_soft, width=2)
     adx_str = f"{float(adx_val):.1f}" if pd.notna(adx_val) else "n/a"
+    sl_line = f"• Stop Loss (BE): {fmt_price(entry)}" if be_active else f"• Stop Loss (SL): {fmt_price(sl)}"
     d2.text((95, box_y + 32), "Confirmed levels & metrics:", fill=accent, font=f_body_b)
     d2.text(
         (95, box_y + 92),
@@ -995,7 +1078,7 @@ def generate_x_deal_video(deal_info, video_path="x_deal_reel.mp4"):
         f"• RSI (14): {rsi_val:.1f} | ADX (14): {adx_str}\n"
         f"• Entry: {fmt_price(entry)}\n"
         f"• Target TP{tp_num}: {fmt_price(target_price)} (+{profit_pct:.2f}%)\n"
-        f"• Stop Loss (SL): {fmt_price(sl)}",
+        f"{sl_line}",
         fill=text_main, font=f_body, spacing=16,
     )
 
@@ -1039,6 +1122,8 @@ def publish_tp_win_to_x(win_info):
     tp2 = win_info["tp2"]
     tp3 = win_info["tp3"]
     sl = win_info["sl"]
+    be_active = bool(win_info.get("breakeven_active", False))
+    init_sl = win_info.get("initial_sl")
     target_val = tp2 if tp_num == 2 else tp3
 
     clean_symbol = symbol.split("/")[0].upper()
@@ -1072,7 +1157,18 @@ def publish_tp_win_to_x(win_info):
 
         if media is None:
             x_chart_path = f"x_chart_{clean_symbol}_tp{tp_num}.png"
-            generate_chart(win_info["df"], symbol, entry, tp1, tp2, tp3, sl, filename=x_chart_path)
+            generate_chart(
+                win_info["df"],
+                symbol,
+                entry,
+                tp1,
+                tp2,
+                tp3,
+                sl,
+                filename=x_chart_path,
+                breakeven_active=be_active,
+                initial_sl=init_sl,
+            )
             media = api_v1.media_upload(filename=x_chart_path)
 
         client = tweepy.Client(
@@ -1772,7 +1868,7 @@ def send_tp_report(symbol, direction, entry, target_price, tp_num, reply_to_mess
     clean_symbol = symbol.split("/")[0].upper()
     profit_pct = ((target_price - entry) / entry) * 100 if direction == "LONG" else ((entry - target_price) / entry) * 100
     status_lines = {
-        1: ("TP1 hit — take partial profit and move SL to breakeven (Entry).", "Downside risk is reduced while keeping upside toward TP2 and TP3."),
+        1: ("TP1 hit — take partial profit and SL moved to breakeven (Entry).", "Stop is now at breakeven while keeping upside toward TP2 and TP3."),
         2: ("TP2 hit — strong momentum follow-through.", "Consider locking major profit or trailing remaining size toward TP3."),
         3: ("Final target TP3 hit — move completed in full.", "All signal targets reached; trade closed in profit."),
     }
@@ -1781,18 +1877,42 @@ def send_tp_report(symbol, direction, entry, target_price, tp_num, reply_to_mess
     use_reply = reply_to_message_id if len(related) <= 1 else None
     ref_line = _format_signal_ref_line(clean_symbol, direction, entry, reply_to_message_id, related)
 
+    be_line = f"🛡️ <b>New SL (Breakeven):</b> <code>{fmt_price(entry)}</code>\n" if tp_num == 1 else ""
     text = (
         f"✅ <b>TRADE UPDATE: #{clean_symbol} ({direction})</b>\n"
         f"{ref_line}\n\n"
         f"📌 <b>Status:</b> {status_line}\n"
         f"🎯 <b>TP{tp_num}:</b> <code>{fmt_price(target_price)}</code>\n"
         f"💰 <b>Entry:</b> <code>{fmt_price(entry)}</code>\n"
+        f"{be_line}"
         f"📈 <b>Move:</b> <b>+{profit_pct:.2f}%</b> (unleveraged)\n\n"
         f"<i>{advice}</i>"
     )
     r = post_channel_message(text, reply_to_message_id=use_reply)
     if not r.ok:
         print(f"TP{tp_num} report error {symbol}: {r.status_code} {r.text}")
+        return False
+    return True
+
+
+def send_breakeven_report(symbol, direction, entry, reply_to_message_id=None, related_msg_ids=None):
+    if not is_valid_crypto_perp(symbol, require_major=False):
+        return False
+    clean_symbol = symbol.split("/")[0].upper()
+    related = [int(m) for m in (related_msg_ids or []) if m]
+    use_reply = reply_to_message_id if len(related) <= 1 else None
+    ref_line = _format_signal_ref_line(clean_symbol, direction, entry, reply_to_message_id, related)
+
+    text = (
+        f"🛡️ <b>BREAKEVEN UPDATE: #{clean_symbol} ({direction})</b>\n"
+        f"{ref_line}\n\n"
+        f"📌 <b>Status:</b> Price returned to breakeven SL after TP1.\n"
+        f"💰 <b>Entry / BE SL:</b> <code>{fmt_price(entry)}</code>\n\n"
+        f"<i>Partial profit was locked at TP1 and remaining size exited at breakeven.</i>"
+    )
+    r = post_channel_message(text, reply_to_message_id=use_reply)
+    if not r.ok:
+        print(f"Breakeven report error {symbol}: {r.status_code} {r.text}")
         return False
     return True
 
@@ -1903,22 +2023,25 @@ def send_24h_watchlist_radar(watch_hits):
 
 def _simulate_outcome_on_bars(future_df, direction, entry, tp1, tp2, tp3, sl):
     hit_tp1 = hit_tp2 = hit_tp3 = False
+    active_sl = sl
     for _, bar in future_df.iterrows():
         hi, lo = float(bar["high"]), float(bar["low"])
         if direction == "LONG":
-            if not hit_tp1 and lo <= sl:
-                return "SL"
+            if lo <= active_sl:
+                return "BE" if hit_tp1 else "SL"
             if hi >= tp1:
                 hit_tp1 = True
+                active_sl = max(active_sl, entry)
             if hi >= tp2:
                 hit_tp2 = True
             if hi >= tp3:
                 hit_tp3 = True
         else:
-            if not hit_tp1 and hi >= sl:
-                return "SL"
+            if hi >= active_sl:
+                return "BE" if hit_tp1 else "SL"
             if lo <= tp1:
                 hit_tp1 = True
+                active_sl = min(active_sl, entry)
             if lo <= tp2:
                 hit_tp2 = True
             if lo <= tp3:
@@ -1933,11 +2056,13 @@ def _fmt_backtest_stats(label, stats):
     closed = total - stats["OPEN"]
     pct_all = lambda k: (stats[k] / total) * 100.0
     pct_cl = lambda k: (stats[k] / closed) * 100.0 if closed > 0 else 0.0
+    be_cnt = stats.get("BE", 0)
     return (
         f"  [{label}] entries={total} (closed={closed}, open={stats['OPEN']}) | "
         f"TP1={stats['TP1']} ({pct_all('TP1'):.1f}% all / {pct_cl('TP1'):.1f}% closed) | "
         f"TP2={stats['TP2']} ({pct_all('TP2'):.1f}% all / {pct_cl('TP2'):.1f}% closed) | "
         f"TP3={stats['TP3']} ({pct_all('TP3'):.1f}% all / {pct_cl('TP3'):.1f}% closed) | "
+        f"BE={be_cnt} ({pct_all('BE'):.1f}% all / {pct_cl('BE'):.1f}% closed) | "
         f"SL={stats['SL']} ({pct_all('SL'):.1f}% all / {pct_cl('SL'):.1f}% closed)"
     )
 
@@ -1955,8 +2080,8 @@ def maybe_run_24h_reverse_backtest(symbols, force=False):
         except Exception:
             pass
 
-    strict_stats = {"total": 0, "TP1": 0, "TP2": 0, "TP3": 0, "SL": 0, "OPEN": 0}
-    scen_b_stats = {"total": 0, "TP1": 0, "TP2": 0, "TP3": 0, "SL": 0, "OPEN": 0}
+    strict_stats = {"total": 0, "TP1": 0, "TP2": 0, "TP3": 0, "BE": 0, "SL": 0, "OPEN": 0}
+    scen_b_stats = {"total": 0, "TP1": 0, "TP2": 0, "TP3": 0, "BE": 0, "SL": 0, "OPEN": 0}
     watch_24h_coins = 0
     window_bars = LOOKBACK_24H_BARS
     scanned_pairs = 0
@@ -2032,7 +2157,7 @@ def send_quiet_educational_card(tickers):
 def collect_published_signal_stats(signals_state, window_hours):
     now_ts = datetime.now(timezone.utc).timestamp()
     cutoff_ts = now_ts - (window_hours * 3600.0)
-    total = tp1 = tp2 = tp3 = sl = 0
+    total = tp1 = tp2 = tp3 = be = sl = 0
     for rec in (signals_state or {}).values():
         if not isinstance(rec, dict) or not rec.get("message_id"):
             continue
@@ -2057,9 +2182,11 @@ def collect_published_signal_stats(signals_state, window_hours):
             tp2 += 1
         if "tp3" in reported:
             tp3 += 1
+        if "be" in reported:
+            be += 1
         if "sl" in reported and "tp1" not in reported:
             sl += 1
-    return {"total": total, "tp1": tp1, "tp2": tp2, "tp3": tp3, "sl": sl}
+    return {"total": total, "tp1": tp1, "tp2": tp2, "tp3": tp3, "be": be, "sl": sl}
 
 
 def format_tp_line(label, hits, total):
@@ -2122,13 +2249,13 @@ def send_scheduled_digests(tickers, symbols, signals_state=None):
         print(f"Digest already sent for slot {slot_key} (UTC {now_utc.strftime('%H:%M')}).")
         return False, False
 
-    btc = tickers.get("BTC/USDT:USDT", {})
-    eth = tickers.get("ETH/USDT:USDT", {})
+    btc = (tickers or {}).get("BTC/USDT:USDT", {})
+    eth = (tickers or {}).get("ETH/USDT:USDT", {})
     btc_price, btc_chg = float(btc.get("last") or 0), float(btc.get("percentage") or 0)
     eth_price, eth_chg = float(eth.get("last") or 0), float(eth.get("percentage") or 0)
 
     movers = []
-    for s, d in tickers.items():
+    for s, d in (tickers or {}).items():
         if not is_valid_crypto_perp(s, require_major=True):
             continue
         vol = float(d.get("quoteVolume") or 0) or (float(d.get("baseVolume") or 0) * float(d.get("last") or 0))
@@ -2153,9 +2280,9 @@ def send_scheduled_digests(tickers, symbols, signals_state=None):
         header = "🗓️ <b>WEEKLY SUMMARY (UTC)</b>"
         tp_stats_txt = (
             f"📊 <b>Published Signals Stats ({TIMEFRAME}):</b>\n"
-            f"• <b>24h ({s_24h['total']} sig):</b> TP1 {s_24h['tp1']} | TP2 {s_24h['tp2']} | TP3 {s_24h['tp3']} | SL {s_24h['sl']}\n"
-            f"• <b>7d ({s_7d['total']} sig):</b> TP1 {s_7d['tp1']} | TP2 {s_7d['tp2']} | TP3 {s_7d['tp3']} | SL {s_7d['sl']}\n"
-            f"• <b>30d ({s_30d['total']} sig):</b> TP1 {s_30d['tp1']} | TP2 {s_30d['tp2']} | TP3 {s_30d['tp3']} | SL {s_30d['sl']}"
+            f"• <b>24h ({s_24h['total']} sig):</b> TP1 {s_24h['tp1']} | TP2 {s_24h['tp2']} | TP3 {s_24h['tp3']} | BE {s_24h['be']} | SL {s_24h['sl']}\n"
+            f"• <b>7d ({s_7d['total']} sig):</b> TP1 {s_7d['tp1']} | TP2 {s_7d['tp2']} | TP3 {s_7d['tp3']} | BE {s_7d['be']} | SL {s_7d['sl']}\n"
+            f"• <b>30d ({s_30d['total']} sig):</b> TP1 {s_30d['tp1']} | TP2 {s_30d['tp2']} | TP3 {s_30d['tp3']} | BE {s_30d['be']} | SL {s_30d['sl']}"
         )
     else:
         header = "🌆 <b>MARKET WRAP (UTC)</b>" if is_evening else "☀️ <b>MARKET BRIEF (UTC)</b>"
@@ -2164,7 +2291,7 @@ def send_scheduled_digests(tickers, symbols, signals_state=None):
             f"{format_tp_line('TP1 Hit', s_24h['tp1'], s_24h['total'])}\n"
             f"{format_tp_line('TP2 Hit', s_24h['tp2'], s_24h['total'])}\n"
             f"{format_tp_line('TP3 Hit', s_24h['tp3'], s_24h['total'])}\n"
-            f"<i>7d: {s_7d['total']} sig (TP1 {s_7d['tp1']}) • 30d: {s_30d['total']} sig (TP1 {s_30d['tp1']})</i>"
+            f"<i>BE: {s_24h['be']} • SL: {s_24h['sl']} • 7d: {s_7d['total']} sig (TP1 {s_7d['tp1']}) • 30d: {s_30d['total']} sig (TP1 {s_30d['tp1']})</i>"
         )
 
     text = (
@@ -2203,6 +2330,15 @@ def _resolve_signal_bar_index(df, candle_ts):
     return best_idx
 
 
+def _apply_breakeven_on_tp1(sig_rec, entry, sl):
+    updated = dict(sig_rec)
+    if "initial_sl" not in updated:
+        updated["initial_sl"] = float(sl)
+    updated["sl"] = float(entry)
+    updated["breakeven_active"] = True
+    return updated
+
+
 def check_past_signals_tp(df, symbol, x_wins, signals_state):
     if not is_valid_crypto_perp(symbol, require_major=False):
         return 0
@@ -2224,7 +2360,11 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
         direction = sig_rec.get("direction")
         candle_ts = int(sig_rec.get("candle_ts") or 0)
         entry = float(sig_rec.get("entry") or 0)
-        tp1, tp2, tp3, sl = float(sig_rec.get("tp1") or 0), float(sig_rec.get("tp2") or 0), float(sig_rec.get("tp3") or 0), float(sig_rec.get("sl") or 0)
+        tp1 = float(sig_rec.get("tp1") or 0)
+        tp2 = float(sig_rec.get("tp2") or 0)
+        tp3 = float(sig_rec.get("tp3") or 0)
+        initial_sl = float(sig_rec.get("initial_sl") if sig_rec.get("initial_sl") is not None else (sig_rec.get("sl") or 0))
+        current_sl = float(sig_rec.get("sl") or initial_sl)
 
         if direction not in ("LONG", "SHORT") or entry <= 0:
             continue
@@ -2237,23 +2377,53 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
         sub = df.iloc[sig_idx + 1 : len(df) - 2]
 
         is_long = direction == "LONG"
-        sl_before = (not sub.empty) and (float(sub["low"].min()) <= sl if is_long else float(sub["high"].max()) >= sl)
-        if sl_before:
-            continue
+        hit_tp1_before = (
+            "tp1" in reported_events
+            or bool(sig_rec.get("breakeven_active"))
+            or ((not sub.empty) and (float(sub["high"].max()) >= tp1 if is_long else float(sub["low"].min()) <= tp1))
+        )
+        hit_tp2_before = (
+            "tp2" in reported_events
+            or ((not sub.empty) and (float(sub["high"].max()) >= tp2 if is_long else float(sub["low"].min()) <= tp2))
+        )
+        hit_tp3_before = (
+            "tp3" in reported_events
+            or ((not sub.empty) and (float(sub["high"].max()) >= tp3 if is_long else float(sub["low"].min()) <= tp3))
+        )
 
-        hit_tp1_before = (not sub.empty) and (float(sub["high"].max()) >= tp1 if is_long else float(sub["low"].min()) <= tp1)
-        hit_tp2_before = (not sub.empty) and (float(sub["high"].max()) >= tp2 if is_long else float(sub["low"].min()) <= tp2)
-        hit_tp3_before = (not sub.empty) and (float(sub["high"].max()) >= tp3 if is_long else float(sub["low"].min()) <= tp3)
+        # If TP1 was already hit earlier, ensure SL is tracked at breakeven (entry)
+        active_sl = entry if hit_tp1_before else initial_sl
+        if hit_tp1_before and (not sig_rec.get("breakeven_active") or abs(current_sl - entry) > 1e-12):
+            sig_rec = _apply_breakeven_on_tp1(sig_rec, entry, initial_sl)
+            signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
+            save_json_state(SIGNALS_STATE_FILE, signals_state)
 
-        sl_now = float(last_closed["low"]) <= sl if is_long else float(last_closed["high"]) >= sl
-        if sl_now and not hit_tp1_before and "sl" not in reported_events:
-            if send_sl_report(symbol, direction, entry, sl, reply_msg_id, related_msg_ids=symbol_msg_ids):
-                reports_sent += 1
-                reported_events.add("sl")
-                signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
-                save_json_state(SIGNALS_STATE_FILE, signals_state)
-                print(f"SL report sent: {symbol} (signal msg_id={reply_msg_id})")
-            continue
+        # Check pre-TP1 initial SL on historical bars
+        if not sub.empty:
+            sl_before = float(sub["low"].min()) <= initial_sl if is_long else float(sub["high"].max()) >= initial_sl
+            if sl_before and not hit_tp1_before:
+                continue
+
+        # Check SL on last closed bar: if TP1 was already hit, SL is breakeven (entry)
+        sl_hit_now = float(last_closed["low"]) <= active_sl if is_long else float(last_closed["high"]) >= active_sl
+        if sl_hit_now:
+            if hit_tp1_before:
+                if "be" not in reported_events:
+                    if send_breakeven_report(symbol, direction, entry, reply_msg_id, related_msg_ids=symbol_msg_ids):
+                        reports_sent += 1
+                        reported_events.add("be")
+                        signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
+                        save_json_state(SIGNALS_STATE_FILE, signals_state)
+                        print(f"Breakeven report sent: {symbol} (signal msg_id={reply_msg_id})")
+                continue
+            elif "sl" not in reported_events:
+                if send_sl_report(symbol, direction, entry, initial_sl, reply_msg_id, related_msg_ids=symbol_msg_ids):
+                    reports_sent += 1
+                    reported_events.add("sl")
+                    signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
+                    save_json_state(SIGNALS_STATE_FILE, signals_state)
+                    print(f"SL report sent: {symbol} (signal msg_id={reply_msg_id})")
+                continue
 
         tp_checks = (
             (3, float(last_closed["high"]) >= tp3 if is_long else float(last_closed["low"]) <= tp3, hit_tp3_before, tp3, ["tp1", "tp2", "tp3"]),
@@ -2266,14 +2436,19 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
                 if send_tp_report(symbol, direction, entry, target_px, lvl_num, reply_msg_id, related_msg_ids=symbol_msg_ids):
                     reports_sent += 1
                     reported_events.update(add_set)
-                    signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
+                    updated_rec = {**sig_rec, "reported": sorted(reported_events)}
+                    if lvl_num >= 1:
+                        updated_rec = _apply_breakeven_on_tp1(updated_rec, entry, initial_sl)
+                    signals_state[sig_key] = updated_rec
                     save_json_state(SIGNALS_STATE_FILE, signals_state)
                     print(f"TP{lvl_num} report sent: {symbol} (signal msg_id={reply_msg_id})")
                     if lvl_num >= 2:
                         profit_pct = ((target_px - entry) / entry) * 100 if is_long else ((entry - target_px) / entry) * 100
                         x_wins.append({
                             "symbol": symbol, "df": df, "direction": direction,
-                            "entry": entry, "tp1": tp1, "tp2": tp2, "tp3": tp3, "sl": sl,
+                            "entry": entry, "tp1": tp1, "tp2": tp2, "tp3": tp3, "sl": updated_rec["sl"],
+                            "initial_sl": updated_rec.get("initial_sl", initial_sl),
+                            "breakeven_active": bool(updated_rec.get("breakeven_active", False)),
                             "tp_num": lvl_num, "target_price": target_px, "profit_pct": profit_pct,
                             "vol_ratio": float(sig_rec.get("vol_ratio") or 1.0),
                             "rsi": float(sig_rec.get("rsi") or 50.0),
@@ -2342,6 +2517,11 @@ def run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols):
 
 
 def analyze_market():
+    signals_state = {}
+    if not TELEGRAM_TOKEN or not CHANNEL_ID:
+        print("Missing TELEGRAM_TOKEN or CHANNEL_ID environment variables; aborting run.")
+        return
+
     raw_state = load_json_state(SIGNALS_STATE_FILE, {})
     signals_state = {
         k: v for k, v in (raw_state or {}).items()
@@ -2398,10 +2578,12 @@ def analyze_market():
         print(f"Scanning {len(symbols)} liquid crypto pairs (tracked active signals: {len(tracked_symbols)})...")
 
         for symbol in symbols:
-            if not is_valid_crypto_perp(symbol, require_major=False):
+            if not is_valid_crypto_perp(symbol, markets.get(symbol), require_major=False):
                 continue
             try:
                 ohlcv = exchange.fetch_ohlcv(symbol, timeframe=TIMEFRAME, limit=240)
+                if not ohlcv or len(ohlcv) < 25:
+                    continue
                 df = enrich_indicators(pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"]))
                 reports_sent += check_past_signals_tp(df, symbol, x_wins, signals_state)
                 checked_tracked_symbols.add(symbol)
@@ -2455,7 +2637,7 @@ def analyze_market():
                 continue
 
         for extra_sym in sorted(tracked_symbols - checked_tracked_symbols):
-            if not is_valid_crypto_perp(extra_sym, require_major=False):
+            if not is_valid_crypto_perp(extra_sym, markets.get(extra_sym), require_major=False):
                 continue
             try:
                 ohlcv = exchange.fetch_ohlcv(extra_sym, timeframe=TIMEFRAME, limit=240)
@@ -2478,24 +2660,41 @@ def analyze_market():
             try:
                 sig_key = f"{sig['symbol']}:{sig['direction']}:{sig['candle_ts']}"
                 prior_sigs = find_prior_signals_for_symbol(signals_state, sig["symbol"], exclude_key=sig_key)
-                generate_chart(sig["df"], sig["symbol"], sig["entry"], sig["tp1"], sig["tp2"], sig["tp3"], sig["sl"])
+                existing = signals_state.get(sig_key, {}) if isinstance(signals_state.get(sig_key), dict) else {}
+                be_active = bool(existing.get("breakeven_active", False))
+                init_sl = float(existing.get("initial_sl") if existing.get("initial_sl") is not None else sig["sl"])
+                active_sl = float(sig["entry"]) if be_active else float(sig["sl"])
+
+                generate_chart(
+                    sig["df"],
+                    sig["symbol"],
+                    sig["entry"],
+                    sig["tp1"],
+                    sig["tp2"],
+                    sig["tp3"],
+                    active_sl,
+                    breakeven_active=be_active,
+                    initial_sl=init_sl,
+                )
                 msg_id = send_telegram_signal(
                     sig["symbol"], sig["direction"], sig["entry"],
-                    sig["tp1"], sig["tp2"], sig["tp3"], sig["sl"],
+                    sig["tp1"], sig["tp2"], sig["tp3"], active_sl,
                     sig["vol_ratio"], sig["rsi"], sig["adx"], sig["htf_text"],
                     binance_coins, bybit_coins, mexc_coins,
                     okx_coins=okx_coins, rotation_idx=signals_sent, prior_signals=prior_sigs,
                 )
                 if msg_id is not None:
                     signals_sent += 1
-                    existing = signals_state.get(sig_key, {}) if isinstance(signals_state.get(sig_key), dict) else {}
                     adx_num = float(sig["adx"]) if pd.notna(sig.get("adx")) else None
                     signals_state[sig_key] = {
                         "symbol": sig["symbol"], "direction": sig["direction"],
                         "candle_ts": int(sig["candle_ts"]),
                         "published_at": float(existing.get("published_at") or now_pub_ts),
                         "entry": float(sig["entry"]), "tp1": float(sig["tp1"]),
-                        "tp2": float(sig["tp2"]), "tp3": float(sig["tp3"]), "sl": float(sig["sl"]),
+                        "tp2": float(sig["tp2"]), "tp3": float(sig["tp3"]),
+                        "sl": active_sl,
+                        "initial_sl": init_sl,
+                        "breakeven_active": be_active,
                         "vol_ratio": float(sig["vol_ratio"]), "rsi": float(sig["rsi"]),
                         "adx": adx_num, "message_id": int(msg_id),
                         "reported": existing.get("reported", []),
@@ -2533,9 +2732,9 @@ def analyze_market():
     except Exception as e:
         print(f"Top-level market scan error: {e}")
     finally:
-        save_json_state(SIGNALS_STATE_FILE, signals_state)
+        if signals_state:
+            save_json_state(SIGNALS_STATE_FILE, signals_state)
 
 
 if __name__ == "__main__":
     analyze_market()
-Оброблено й проаналізовано в коді
