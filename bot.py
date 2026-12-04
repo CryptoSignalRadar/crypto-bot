@@ -1,9 +1,3 @@
-
-
-Gemini — это ИИ. Он может ошибаться.
-
-Значок PY-файла
-bot
 import asyncio
 import hashlib
 import json
