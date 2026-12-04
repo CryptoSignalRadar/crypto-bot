@@ -1,3 +1,9 @@
+
+
+Gemini — это ИИ. Он может ошибаться.
+
+Значок PY-файла
+bot
 import asyncio
 import hashlib
 import json
@@ -854,7 +860,7 @@ def render_animated_slides_to_mp4(s1, s2, s3, video_path, narration_text=None, t
     if has_voice:
         cmd = [
             "ffmpeg", "-y", *base_inputs, "-i", audio_path,
-            "-filter_complex", filter_complex + ";[3:a]apad=whole_dur=12.0[a]",
+            "-filter_complex", filter_complex + ";[3:a]apad[a]",
             "-map", "[v]", "-map", "[a]",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "128k", "-t", "12.0", video_path,
@@ -1286,7 +1292,7 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
             if has_vo:
                 seg_dur = round(max(3.6, get_media_duration(raw_mp3, default_dur=4.0) + 0.35), 2)
                 a_prep = subprocess.run(
-                    ["ffmpeg", "-y", "-i", raw_mp3, "-af", "apad", "-ar", "44100", "-ac", "2", "-t", str(seg_dur), seg_wav],
+                    ["ffmpeg", "-y", "-i", raw_mp3, "-ar", "44100", "-ac", "2", "-t", str(seg_dur), seg_wav],
                     capture_output=True, text=True,
                 )
                 if a_prep.returncode != 0:
@@ -2538,3 +2544,4 @@ def analyze_market():
 
 if __name__ == "__main__":
     analyze_market()
+Оброблено й проаналізовано в коді
