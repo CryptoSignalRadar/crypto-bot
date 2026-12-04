@@ -30,5 +30,41 @@
     "adx": 20.256620468121703,
     "message_id": 259,
     "reported": []
+  },
+  "ENS/USDT:USDT:SHORT:1796413500000": {
+    "symbol": "ENS/USDT:USDT",
+    "direction": "SHORT",
+    "candle_ts": 1796413500000,
+    "published_at": 1796414767.436708,
+    "entry": 3.013,
+    "tp1": 2.959557,
+    "tp2": 2.919475,
+    "tp3": 2.872713,
+    "sl": 3.073051,
+    "initial_sl": 3.073051,
+    "breakeven_active": false,
+    "vol_ratio": 2.0906854087967477,
+    "rsi": 38.67861912073133,
+    "adx": 21.681818377739955,
+    "message_id": 261,
+    "reported": []
+  },
+  "YFI/USDT:USDT:SHORT:1796413500000": {
+    "symbol": "YFI/USDT:USDT",
+    "direction": "SHORT",
+    "candle_ts": 1796413500000,
+    "published_at": 1796414767.436708,
+    "entry": 1451.0,
+    "tp1": 1429.630429,
+    "tp2": 1413.603251,
+    "tp3": 1394.904877,
+    "sl": 1475.011953,
+    "initial_sl": 1475.011953,
+    "breakeven_active": false,
+    "vol_ratio": 2.0236129219180063,
+    "rsi": 35.335373210375124,
+    "adx": 21.971584192247466,
+    "message_id": 262,
+    "reported": []
   }
 }
