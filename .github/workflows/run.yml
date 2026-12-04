@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: crypto-signal-radar-scan
+  cancel-in-progress: false
+
 jobs:
   scan:
     runs-on: ubuntu-latest
@@ -61,7 +65,7 @@ jobs:
           fi
 
           sudo cp /usr/local/bin/ffmpeg-static/ffmpeg /usr/local/bin/ffmpeg
-          sudo cp /usr/local/bin/ffmpeg-static/ffprobe /usr/local/bin/ffprobe
+          sudo cp /usr/local/bin/ffmpeg-static/ffprobe /usr/local/bin/ffmpeg
           ffmpeg -version | head -n 1
           ffprobe -version | head -n 1
 
@@ -92,13 +96,13 @@ jobs:
         run: python bot.py
 
       - name: Persist state files
+        if: always()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
           STATE_FILES=".active_signals.json .last_digest_slot.txt .last_radar_ts.txt .last_24h_watch_ts.txt .last_24h_backtest_date.txt .last_tt_volume_date.txt .last_tt_structure_date.txt .digest_history.json"
 
-          # Backup runtime state files before rebasing onto latest remote HEAD
           TMP_STATE_DIR=$(mktemp -d)
           for f in $STATE_FILES; do
             if [ -f "$f" ]; then
@@ -107,9 +111,8 @@ jobs:
           done
 
           git fetch origin main || true
-          git rebase origin/main || git rebase --abort || true
+          git reset --hard origin/main || true
 
-          # Restore runtime state files generated during this run
           for f in $STATE_FILES; do
             if [ -f "$TMP_STATE_DIR/$f" ]; then
               cp "$TMP_STATE_DIR/$f" "./$f"
