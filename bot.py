@@ -931,9 +931,9 @@ def render_animated_slides_to_mp4(s1, s2, s3, video_path, narration_text=None, t
     else:
         cmd = [
             "ffmpeg", "-y", *base_inputs,
-            "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
-            "-filter_complex", filter_complex,
-            "-map", "[v]", "-map", "3:a",
+            "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo",
+            "-filter_complex", filter_complex + ";[3:a]atrim=0:12.0,asetpts=PTS-STARTPTS,c:a=pcm_s16le[a_raw]",
+            "-map", "[v]", "-map", "[a_raw]",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "96k", "-t", "12.0", video_path,
         ]
@@ -1382,7 +1382,13 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
             if has_vo:
                 seg_dur = round(max(3.6, get_media_duration(raw_mp3, default_dur=4.0) + 0.35), 2)
                 a_prep = subprocess.run(
-                    ["ffmpeg", "-y", "-i", raw_mp3, "-ar", "44100", "-ac", "2", "-t", str(seg_dur), seg_wav],
+                    [
+                        "ffmpeg", "-y",
+                        "-i", raw_mp3,
+                        "-af", f"apad,atrim=0:{seg_dur},asetpts=PTS-STARTPTS",
+                        "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le",
+                        seg_wav,
+                    ],
                     capture_output=True, text=True,
                 )
                 if a_prep.returncode != 0:
@@ -1390,10 +1396,19 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
                     return False
             else:
                 seg_dur = 4.2
-                subprocess.run(
-                    ["ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100", "-t", str(seg_dur), seg_wav],
+                a_sil = subprocess.run(
+                    [
+                        "ffmpeg", "-y",
+                        "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo",
+                        "-t", str(seg_dur),
+                        "-c:a", "pcm_s16le",
+                        seg_wav,
+                    ],
                     capture_output=True, text=True,
                 )
+                if a_sil.returncode != 0:
+                    print(f"TikTok silence prep error slide {idx + 1}: {a_sil.stderr}")
+                    return False
 
             seg_mp4 = os.path.join(tmp_dir, f"vid_{idx + 1}.mp4")
             if not render_fast_segment(spec, idx, seg_dur, fps, seg_mp4, tmp_dir):
@@ -1408,9 +1423,12 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
             [
                 "ffmpeg", "-y", "-i", audio_files[0], "-i", audio_files[1], "-i", audio_files[2],
                 "-filter_complex",
-                f"[0:a][1:a]acrossfade=d={cut_dur}:c1=tri:c2=tri[a01];"
-                f"[a01][2:a]acrossfade=d={cut_dur}:c1=tri:c2=tri[aout]",
-                "-map", "[aout]", merged_audio,
+                f"[0:a]aformat=sample_fmts=s16:sample_rates=44100:channel_layouts=stereo[a0];"
+                f"[1:a]aformat=sample_fmts=s16:sample_rates=44100:channel_layouts=stereo[a1];"
+                f"[2:a]aformat=sample_fmts=s16:sample_rates=44100:channel_layouts=stereo[a2];"
+                f"[a0][a1]acrossfade=d={cut_dur}:c1=tri:c2=tri[a01];"
+                f"[a01][a2]acrossfade=d={cut_dur}:c1=tri:c2=tri[aout]",
+                "-map", "[aout]", "-c:a", "pcm_s16le", merged_audio,
             ],
             capture_output=True, text=True,
         )
