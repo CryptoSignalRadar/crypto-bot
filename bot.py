@@ -240,7 +240,8 @@ def load_json_state(path, default):
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
             return data if isinstance(data, type(default)) else default
-    except Exception:
+    except Exception as e:
+        print(f"Failed to load state {path}: {e}")
         return default
 
 
@@ -1285,7 +1286,7 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
             if has_vo:
                 seg_dur = round(max(3.6, get_media_duration(raw_mp3, default_dur=4.0) + 0.35), 2)
                 a_prep = subprocess.run(
-                    ["ffmpeg", "-y", "-i", raw_mp3, "-af", "apad=pad_dur=0.45", "-ar", "44100", "-ac", "2", "-t", str(seg_dur), seg_wav],
+                    ["ffmpeg", "-y", "-i", raw_mp3, "-af", "apad", "-ar", "44100", "-ac", "2", "-t", str(seg_dur), seg_wav],
                     capture_output=True, text=True,
                 )
                 if a_prep.returncode != 0:
@@ -1709,7 +1710,12 @@ def send_telegram_signal(
         if not r.ok:
             print(f"Signal send error {symbol}: {r.status_code} {r.text}")
             return None
-        return r.json().get("result", {}).get("message_id")
+        res_json = r.json()
+        msg_id = (res_json.get("result") or {}).get("message_id")
+        if msg_id is None:
+            print(f"Signal sent for {symbol} but Telegram returned no message_id: {res_json}")
+            return None
+        return int(msg_id)
     except Exception as e:
         print(f"Signal send exception {symbol}: {e}")
         return None
@@ -2141,6 +2147,7 @@ def send_scheduled_digests(tickers, symbols, signals_state=None):
     s_24h = collect_published_signal_stats(state_ref, 24)
     s_7d = collect_published_signal_stats(state_ref, 24 * 7)
     s_30d = collect_published_signal_stats(state_ref, 24 * 30)
+    print(f"Digest signal stats ({slot_key}): 24h={s_24h}, 7d={s_7d}, 30d={s_30d}")
 
     if is_weekly:
         header = "🗓️ <b>WEEKLY SUMMARY (UTC)</b>"
@@ -2244,6 +2251,7 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
                 reports_sent += 1
                 reported_events.add("sl")
                 signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
+                save_json_state(SIGNALS_STATE_FILE, signals_state)
                 print(f"SL report sent: {symbol} (signal msg_id={reply_msg_id})")
             continue
 
@@ -2259,6 +2267,7 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
                     reports_sent += 1
                     reported_events.update(add_set)
                     signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
+                    save_json_state(SIGNALS_STATE_FILE, signals_state)
                     print(f"TP{lvl_num} report sent: {symbol} (signal msg_id={reply_msg_id})")
                     if lvl_num >= 2:
                         profit_pct = ((target_px - entry) / entry) * 100 if is_long else ((entry - target_px) / entry) * 100
@@ -2333,11 +2342,13 @@ def run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols):
 
 
 def analyze_market():
-    signals_state = load_json_state(SIGNALS_STATE_FILE, {})
+    raw_state = load_json_state(SIGNALS_STATE_FILE, {})
     signals_state = {
-        k: v for k, v in (signals_state or {}).items()
+        k: v for k, v in (raw_state or {}).items()
         if isinstance(v, dict) and is_valid_crypto_perp(str(v.get("symbol") or ""), require_major=False)
     }
+    with_msg_count = sum(1 for v in signals_state.values() if v.get("message_id"))
+    print(f"Active signals loaded from {SIGNALS_STATE_FILE}: total={len(signals_state)}, with_message_id={with_msg_count}")
 
     try:
         markets = {}
@@ -2489,6 +2500,7 @@ def analyze_market():
                         "adx": adx_num, "message_id": int(msg_id),
                         "reported": existing.get("reported", []),
                     }
+                    save_json_state(SIGNALS_STATE_FILE, signals_state)
                     print(f"Signal sent: {sig['symbol']} (msg_id={msg_id})")
             except Exception as e:
                 print(f"Signal send error {sig['symbol']}: {e}")
