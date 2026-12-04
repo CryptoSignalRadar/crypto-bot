@@ -19,6 +19,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: main
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -110,8 +112,8 @@ jobs:
             fi
           done
 
-          git fetch origin main || true
-          git reset --hard origin/main || true
+          git fetch origin main
+          git checkout -B main origin/main
 
           for f in $STATE_FILES; do
             if [ -f "$TMP_STATE_DIR/$f" ]; then
@@ -123,10 +125,7 @@ jobs:
           git add -f $STATE_FILES || true
           if ! git diff --staged --quiet; then
             git commit -m "chore: update bot state [skip ci]"
-            if ! git push; then
-              git pull --rebase --autostash origin main || true
-              git push
-            fi
+            git push origin HEAD:main
             echo "State files persisted to remote."
           else
             echo "No state changes to persist."
