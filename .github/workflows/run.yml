@@ -115,14 +115,19 @@ jobs:
           git fetch origin main
           git checkout -B main origin/main
 
+          EXISTING_STATE_FILES=""
           for f in $STATE_FILES; do
             if [ -f "$TMP_STATE_DIR/$f" ]; then
               cp "$TMP_STATE_DIR/$f" "./$f"
+              EXISTING_STATE_FILES="$EXISTING_STATE_FILES $f"
             fi
           done
           rm -rf "$TMP_STATE_DIR"
 
-          git add -f $STATE_FILES || true
+          if [ -n "$EXISTING_STATE_FILES" ]; then
+            git add -f $EXISTING_STATE_FILES
+          fi
+
           if ! git diff --staged --quiet; then
             git commit -m "chore: update bot state [skip ci]"
             git push origin HEAD:main
