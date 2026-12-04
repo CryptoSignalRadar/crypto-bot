@@ -22,6 +22,7 @@ import pandas_ta as ta
 import requests
 import tweepy
 from PIL import Image, ImageDraw, ImageFont
+from requests.exceptions import ChunkedEncodingError, ConnectionError as ReqConnectionError, Timeout as ReqTimeout
 
 try:
     from gtts import gTTS
@@ -180,6 +181,43 @@ EDUCATIONAL_CARDS = [
 ]
 
 exchange = ccxt.okx({"options": {"defaultType": "swap"}})
+
+
+def http_request_with_retry(
+    method,
+    url,
+    *,
+    max_attempts=4,
+    base_delay=1.2,
+    timeout=20,
+    file_factory=None,
+    **kwargs,
+):
+    last_exc = None
+    for attempt in range(1, max_attempts + 1):
+        req_kwargs = dict(kwargs)
+        if file_factory is not None:
+            req_kwargs["files"] = file_factory()
+        try:
+            resp = requests.request(method, url, timeout=timeout, **req_kwargs)
+            if resp.status_code == 429 or resp.status_code >= 500:
+                if attempt < max_attempts:
+                    sleep_s = base_delay * (2 ** (attempt - 1))
+                    print(f"HTTP {resp.status_code} on {url}, retry {attempt}/{max_attempts - 1} in {sleep_s:.1f}s")
+                    time.sleep(sleep_s)
+                    continue
+            return resp
+        except (ReqConnectionError, ChunkedEncodingError, ReqTimeout, OSError) as exc:
+            last_exc = exc
+            if attempt < max_attempts:
+                sleep_s = base_delay * (2 ** (attempt - 1))
+                print(f"Network error on {url} ({exc}), retry {attempt}/{max_attempts - 1} in {sleep_s:.1f}s")
+                time.sleep(sleep_s)
+                continue
+            raise
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError(f"Request failed after {max_attempts} attempts: {url}")
 
 
 def load_json_state(path, default):
@@ -413,7 +451,7 @@ def is_valid_crypto_perp(symbol, market=None, require_major=False):
 
 def get_binance_coins():
     try:
-        resp = requests.get("https://data-api.binance.vision/api/v3/exchangeInfo", timeout=12)
+        resp = http_request_with_retry("GET", "https://data-api.binance.vision/api/v3/exchangeInfo", timeout=12)
         data = resp.json()
         return {
             s["baseAsset"].upper()
@@ -430,7 +468,8 @@ def get_binance_coins():
 
 def get_bybit_coins(binance_coins):
     try:
-        resp = requests.get(
+        resp = http_request_with_retry(
+            "GET",
             "https://api.coingecko.com/api/v3/exchanges/bybit_derivatives/tickers",
             params={"page": 1},
             headers={"User-Agent": "Mozilla/5.0"},
@@ -841,7 +880,8 @@ def dispatch_x_draft_to_telegram(tweet_text, context_label="X POST"):
         return False
     msg_text = f"𝕏 <b>ЧЕРНОВИК ПОСТА ДЛЯ X ({context_label})</b>\n\n<code>{tweet_text}</code>"
     try:
-        r = requests.post(
+        r = http_request_with_retry(
+            "POST",
             f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage",
             json={
                 "chat_id": TIKTOK_DRAFT_CHAT_ID,
@@ -1410,7 +1450,7 @@ def publish_to_tiktok(video_path="tiktok_reel.mp4", caption_path="tiktok_caption
         payload = {"source_info": {"source": "FILE_UPLOAD", "video_size": file_size, "chunk_size": file_size, "total_chunk_count": 1}}
 
     try:
-        init_resp = requests.post(endpoint, headers=headers_init, json=payload, timeout=30)
+        init_resp = http_request_with_retry("POST", endpoint, headers=headers_init, json=payload, timeout=30)
         init_data = init_resp.json()
         if not init_resp.ok or init_data.get("error", {}).get("code") not in (None, "ok"):
             print(f"TikTok init error: {init_resp.status_code} {init_resp.text}")
@@ -1421,11 +1461,14 @@ def publish_to_tiktok(video_path="tiktok_reel.mp4", caption_path="tiktok_caption
             print(f"TikTok missing upload_url: {init_data}")
             return False
         with open(video_path, "rb") as f_vid:
-            up_resp = requests.put(
-                upload_url,
-                headers={"Content-Type": "video/mp4", "Content-Range": f"bytes 0-{file_size - 1}/{file_size}"},
-                data=f_vid, timeout=90,
-            )
+            vid_bytes = f_vid.read()
+        up_resp = http_request_with_retry(
+            "PUT",
+            upload_url,
+            headers={"Content-Type": "video/mp4", "Content-Range": f"bytes 0-{file_size - 1}/{file_size}"},
+            data=vid_bytes,
+            timeout=90,
+        )
         if not up_resp.ok:
             print(f"TikTok upload error: {up_resp.status_code} {up_resp.text}")
             return False
@@ -1446,17 +1489,22 @@ def dispatch_tiktok_draft(video_path="tiktok_reel.mp4", caption_path="tiktok_cap
         f"<b>Режим:</b> {TIKTOK_PUBLISH_MODE} (сканер + график, синхронизировано)\n\n"
         f"<b>Описание:</b>\n<code>{tt_caption}</code>"
     )
-    with open(video_path, "rb") as vid:
-        r = requests.post(
+    try:
+        r = http_request_with_retry(
+            "POST",
             f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendVideo",
             data={"chat_id": TIKTOK_DRAFT_CHAT_ID, "caption": msg_text, "parse_mode": "HTML"},
-            files={"video": vid}, timeout=45,
+            file_factory=lambda: {"video": open(video_path, "rb")},
+            timeout=45,
         )
         if not r.ok:
             print(f"TikTok draft send error: {r.status_code} {r.text}")
             return False
-    print("TikTok draft dispatched.")
-    return True
+        print("TikTok draft dispatched.")
+        return True
+    except Exception as e:
+        print(f"TikTok draft send exception: {e}")
+        return False
 
 
 def _cleanup_tiktok_artifacts(video_path="tiktok_reel.mp4", caption_path="tiktok_caption.txt"):
@@ -1621,21 +1669,28 @@ def send_telegram_signal(
         clean_symbol, binance_coins, bybit_coins, mexc_coins,
         okx_coins=okx_coins, rotation_idx=rotation_idx,
     )
-    with open("chart.png", "rb") as photo:
-        payload = {"chat_id": CHANNEL_ID, "caption": caption, "parse_mode": "HTML"}
-        if reply_to_id:
-            payload["reply_to_message_id"] = reply_to_id
-            payload["allow_sending_without_reply"] = True
-        if reply_markup:
-            payload["reply_markup"] = json.dumps(reply_markup)
-        r = requests.post(
+    payload = {"chat_id": CHANNEL_ID, "caption": caption, "parse_mode": "HTML"}
+    if reply_to_id:
+        payload["reply_to_message_id"] = reply_to_id
+        payload["allow_sending_without_reply"] = True
+    if reply_markup:
+        payload["reply_markup"] = json.dumps(reply_markup)
+
+    try:
+        r = http_request_with_retry(
+            "POST",
             f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendPhoto",
-            data=payload, files={"photo": photo}, timeout=20,
+            data=payload,
+            file_factory=lambda: {"photo": open("chart.png", "rb")},
+            timeout=25,
         )
         if not r.ok:
             print(f"Signal send error {symbol}: {r.status_code} {r.text}")
             return None
         return r.json().get("result", {}).get("message_id")
+    except Exception as e:
+        print(f"Signal send exception {symbol}: {e}")
+        return None
 
 
 def post_channel_message(text, reply_to_message_id=None):
@@ -1650,7 +1705,20 @@ def post_channel_message(text, reply_to_message_id=None):
         body["reply_to_message_id"] = msg_id
         body["allow_sending_without_reply"] = True
         body["reply_parameters"] = {"message_id": msg_id, "allow_sending_without_reply": True}
-    return requests.post(f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage", json=body, timeout=20)
+    try:
+        return http_request_with_retry(
+            "POST",
+            f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage",
+            json=body,
+            timeout=20,
+        )
+    except Exception as e:
+        print(f"Telegram sendMessage exception: {e}")
+        class _ErrResp:
+            ok = False
+            status_code = 599
+            text = str(e)
+        return _ErrResp()
 
 
 def _format_signal_ref_line(clean_symbol, direction, entry, primary_msg_id, related_msg_ids=None):
@@ -2087,7 +2155,6 @@ def _resolve_signal_bar_index(df, candle_ts):
     ts_to_idx = {ts: idx for idx, ts in enumerate(ts_list)}
     if candle_ts in ts_to_idx:
         return ts_to_idx[candle_ts]
-    # Fallback: nearest candle within 15m (900_000 ms) if timestamps align closely
     best_idx = None
     best_diff = 900_000
     for idx, ts in enumerate(ts_list):
@@ -2180,7 +2247,7 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
 def run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols):
     print("=== MANUAL RUN DIAGNOSTICS ===")
     try:
-        me_resp = requests.get(f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getMe", timeout=15)
+        me_resp = http_request_with_retry("GET", f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getMe", timeout=15)
         me_data = me_resp.json()
         if me_resp.ok and me_data.get("ok"):
             print(f"[OK] Telegram Bot API ready (@{me_data['result'].get('username', 'unknown')})")
@@ -2190,9 +2257,11 @@ def run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols):
         print(f"[FAIL] Telegram API error: {e}")
 
     try:
-        chat_resp = requests.post(
+        chat_resp = http_request_with_retry(
+            "POST",
             f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getChat",
-            json={"chat_id": CHANNEL_ID}, timeout=15,
+            json={"chat_id": CHANNEL_ID},
+            timeout=15,
         )
         chat_data = chat_resp.json()
         if chat_resp.ok and chat_data.get("ok"):
@@ -2251,7 +2320,6 @@ def analyze_market():
 
     symbols = get_top_symbols(tickers, markets)
     signals_state = load_json_state(SIGNALS_STATE_FILE, {})
-    # Clean any legacy non-crypto entries from state so stats/reports stay accurate
     signals_state = {
         k: v for k, v in (signals_state or {}).items()
         if isinstance(v, dict) and is_valid_crypto_perp(str(v.get("symbol") or ""), require_major=False)
@@ -2343,7 +2411,6 @@ def analyze_market():
                 print(f"Error processing {symbol}: {e}")
                 continue
 
-        # Ensure tracked signals whose asset temporarily dipped below MIN_24H_VOLUME are still checked for TP/SL
         for extra_sym in sorted(tracked_symbols - checked_tracked_symbols):
             if not is_valid_crypto_perp(extra_sym, require_major=False):
                 continue
