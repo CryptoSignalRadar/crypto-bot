@@ -24,12 +24,16 @@
     "tp1": 2.97936,
     "tp2": 2.937631,
     "tp3": 2.888946,
-    "sl": 3.09752,
+    "sl": 3.035,
     "vol_ratio": 2.2827328322429365,
     "rsi": 42.935030693604,
     "adx": 20.256620468121703,
     "message_id": 259,
-    "reported": []
+    "reported": [
+      "be"
+    ],
+    "initial_sl": 3.09752,
+    "breakeven_active": true
   },
   "ENS/USDT:USDT:SHORT:1796413500000": {
     "symbol": "ENS/USDT:USDT",
@@ -40,14 +44,16 @@
     "tp1": 2.959557,
     "tp2": 2.919475,
     "tp3": 2.872713,
-    "sl": 3.073051,
+    "sl": 3.013,
     "initial_sl": 3.073051,
-    "breakeven_active": false,
+    "breakeven_active": true,
     "vol_ratio": 2.0906854087967477,
     "rsi": 38.67861912073133,
     "adx": 21.681818377739955,
     "message_id": 264,
-    "reported": []
+    "reported": [
+      "be"
+    ]
   },
   "YFI/USDT:USDT:SHORT:1796413500000": {
     "symbol": "YFI/USDT:USDT",
