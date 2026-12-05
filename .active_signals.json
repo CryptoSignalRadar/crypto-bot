@@ -116,14 +116,16 @@
     "tp1": 0.505009,
     "tp2": 0.489341,
     "tp3": 0.471061,
-    "sl": 0.549374,
+    "sl": 0.5259,
     "initial_sl": 0.549374,
-    "breakeven_active": false,
+    "breakeven_active": true,
     "vol_ratio": 7.556880133750091,
     "rsi": 31.167440206601775,
     "adx": 47.93581096892426,
     "message_id": 274,
-    "reported": []
+    "reported": [
+      "be"
+    ]
   },
   "VVV/USDT:USDT:SHORT:1796424300000": {
     "symbol": "VVV/USDT:USDT",
@@ -134,13 +136,33 @@
     "tp1": 20.456912,
     "tp2": 19.937846,
     "tp3": 19.332268,
-    "sl": 21.926666,
+    "sl": 21.149,
     "initial_sl": 21.926666,
-    "breakeven_active": false,
+    "breakeven_active": true,
     "vol_ratio": 4.9958911933372265,
     "rsi": 28.02453042025164,
     "adx": 25.943741968497385,
     "message_id": 275,
+    "reported": [
+      "be"
+    ]
+  },
+  "SSV/USDT:USDT:SHORT:1796427900000": {
+    "symbol": "SSV/USDT:USDT",
+    "direction": "SHORT",
+    "candle_ts": 1796427900000,
+    "published_at": 1796429356.009609,
+    "entry": 1.85,
+    "tp1": 1.774824,
+    "tp2": 1.718442,
+    "tp3": 1.652663,
+    "sl": 1.934472,
+    "initial_sl": 1.934472,
+    "breakeven_active": false,
+    "vol_ratio": 2.5379412947936513,
+    "rsi": 30.397522856287296,
+    "adx": 38.4715111936994,
+    "message_id": 279,
     "reported": []
   }
 }
