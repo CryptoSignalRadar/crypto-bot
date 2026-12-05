@@ -174,14 +174,15 @@
     "tp1": 1369.490342,
     "tp2": 1352.495598,
     "tp3": 1332.668397,
-    "sl": 1417.611562,
+    "sl": 1392.15,
     "initial_sl": 1417.611562,
-    "breakeven_active": false,
+    "breakeven_active": true,
     "vol_ratio": 4.2565251062523295,
     "rsi": 39.40750453880307,
     "adx": 24.71853772938696,
     "message_id": 282,
     "reported": [
+      "be",
       "sl"
     ]
   },
@@ -214,9 +215,9 @@
     "tp1": 2.689112,
     "tp2": 2.650947,
     "tp3": 2.60642,
-    "sl": 2.79718,
+    "sl": 2.74,
     "initial_sl": 2.79718,
-    "breakeven_active": false,
+    "breakeven_active": true,
     "vol_ratio": 3.1373023412171883,
     "rsi": 44.202175764303476,
     "adx": 23.093573184870124,
@@ -232,14 +233,16 @@
     "tp1": 0.477308,
     "tp2": 0.470789,
     "tp3": 0.463183,
-    "sl": 0.495767,
+    "sl": 0.486,
     "initial_sl": 0.495767,
-    "breakeven_active": false,
+    "breakeven_active": true,
     "vol_ratio": 2.633182982618413,
     "rsi": 35.54593204743762,
     "adx": 29.786144978642426,
     "message_id": 288,
-    "reported": []
+    "reported": [
+      "be"
+    ]
   },
   "TRB/USDT:USDT:SHORT:1796465700000": {
     "symbol": "TRB/USDT:USDT",
@@ -250,14 +253,16 @@
     "tp1": 10.41625,
     "tp2": 10.278438,
     "tp3": 10.117656,
-    "sl": 10.806471,
+    "sl": 10.6,
     "initial_sl": 10.806471,
-    "breakeven_active": false,
+    "breakeven_active": true,
     "vol_ratio": 2.5443112675769726,
     "rsi": 32.043923913548014,
     "adx": 29.279480738092897,
     "message_id": 289,
-    "reported": []
+    "reported": [
+      "be"
+    ]
   },
   "HYPE/USDT:USDT:SHORT:1796465700000": {
     "symbol": "HYPE/USDT:USDT",
@@ -268,13 +273,15 @@
     "tp1": 55.807933,
     "tp2": 54.877133,
     "tp3": 53.7912,
-    "sl": 58.443527,
+    "sl": 57.049,
     "initial_sl": 58.443527,
-    "breakeven_active": false,
+    "breakeven_active": true,
     "vol_ratio": 2.196595703738796,
     "rsi": 29.637314020112026,
     "adx": 22.03525627728329,
     "message_id": 290,
-    "reported": []
+    "reported": [
+      "be"
+    ]
   }
 }
