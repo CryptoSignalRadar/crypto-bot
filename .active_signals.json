@@ -183,7 +183,10 @@
     "message_id": 282,
     "reported": [
       "be",
-      "sl"
+      "sl",
+      "tp1",
+      "tp2",
+      "tp3"
     ]
   },
   "TRB/USDT:USDT:SHORT:1796462100000": {
@@ -222,7 +225,11 @@
     "rsi": 44.202175764303476,
     "adx": 23.093573184870124,
     "message_id": 284,
-    "reported": []
+    "reported": [
+      "tp1",
+      "tp2",
+      "tp3"
+    ]
   },
   "AXS/USDT:USDT:SHORT:1796465700000": {
     "symbol": "AXS/USDT:USDT",
@@ -241,7 +248,9 @@
     "adx": 29.786144978642426,
     "message_id": 288,
     "reported": [
-      "be"
+      "be",
+      "tp1",
+      "tp2"
     ]
   },
   "TRB/USDT:USDT:SHORT:1796465700000": {
@@ -261,7 +270,9 @@
     "adx": 29.279480738092897,
     "message_id": 289,
     "reported": [
-      "be"
+      "be",
+      "tp1",
+      "tp2"
     ]
   },
   "HYPE/USDT:USDT:SHORT:1796465700000": {
