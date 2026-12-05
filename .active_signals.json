@@ -163,7 +163,9 @@
     "rsi": 30.397522856287296,
     "adx": 38.4715111936994,
     "message_id": 279,
-    "reported": []
+    "reported": [
+      "be"
+    ]
   },
   "ETH/USDT:USDT:SHORT:1796462100000": {
     "symbol": "ETH/USDT:USDT",
