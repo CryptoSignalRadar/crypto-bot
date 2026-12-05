@@ -181,7 +181,9 @@
     "rsi": 39.40750453880307,
     "adx": 24.71853772938696,
     "message_id": 282,
-    "reported": []
+    "reported": [
+      "sl"
+    ]
   },
   "TRB/USDT:USDT:SHORT:1796462100000": {
     "symbol": "TRB/USDT:USDT",
@@ -192,14 +194,16 @@
     "tp1": 10.628583,
     "tp2": 10.49252,
     "tp3": 10.33378,
-    "sl": 11.01385,
+    "sl": 10.81,
     "initial_sl": 11.01385,
-    "breakeven_active": false,
+    "breakeven_active": true,
     "vol_ratio": 3.5526708496427086,
     "rsi": 40.50831201497089,
     "adx": 27.150294386975087,
     "message_id": 283,
-    "reported": []
+    "reported": [
+      "tp1"
+    ]
   },
   "ENS/USDT:USDT:SHORT:1796462100000": {
     "symbol": "ENS/USDT:USDT",
@@ -217,6 +221,60 @@
     "rsi": 44.202175764303476,
     "adx": 23.093573184870124,
     "message_id": 284,
+    "reported": []
+  },
+  "AXS/USDT:USDT:SHORT:1796465700000": {
+    "symbol": "AXS/USDT:USDT",
+    "direction": "SHORT",
+    "candle_ts": 1796465700000,
+    "published_at": 1796467248.823844,
+    "entry": 0.486,
+    "tp1": 0.477308,
+    "tp2": 0.470789,
+    "tp3": 0.463183,
+    "sl": 0.495767,
+    "initial_sl": 0.495767,
+    "breakeven_active": false,
+    "vol_ratio": 2.633182982618413,
+    "rsi": 35.54593204743762,
+    "adx": 29.786144978642426,
+    "message_id": 288,
+    "reported": []
+  },
+  "TRB/USDT:USDT:SHORT:1796465700000": {
+    "symbol": "TRB/USDT:USDT",
+    "direction": "SHORT",
+    "candle_ts": 1796465700000,
+    "published_at": 1796467248.823844,
+    "entry": 10.6,
+    "tp1": 10.41625,
+    "tp2": 10.278438,
+    "tp3": 10.117656,
+    "sl": 10.806471,
+    "initial_sl": 10.806471,
+    "breakeven_active": false,
+    "vol_ratio": 2.5443112675769726,
+    "rsi": 32.043923913548014,
+    "adx": 29.279480738092897,
+    "message_id": 289,
+    "reported": []
+  },
+  "HYPE/USDT:USDT:SHORT:1796465700000": {
+    "symbol": "HYPE/USDT:USDT",
+    "direction": "SHORT",
+    "candle_ts": 1796465700000,
+    "published_at": 1796467248.823844,
+    "entry": 57.049,
+    "tp1": 55.807933,
+    "tp2": 54.877133,
+    "tp3": 53.7912,
+    "sl": 58.443527,
+    "initial_sl": 58.443527,
+    "breakeven_active": false,
+    "vol_ratio": 2.196595703738796,
+    "rsi": 29.637314020112026,
+    "adx": 22.03525627728329,
+    "message_id": 290,
     "reported": []
   }
 }
