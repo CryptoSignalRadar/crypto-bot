@@ -328,13 +328,15 @@
     "tp1": 2.126812,
     "tp2": 2.096446,
     "tp3": 2.06102,
-    "sl": 2.212794,
+    "sl": 2.1673,
     "initial_sl": 2.212794,
-    "breakeven_active": false,
+    "breakeven_active": true,
     "vol_ratio": 2.1591037818508334,
     "rsi": 46.74719109077508,
     "adx": 41.248297455348556,
     "message_id": 309,
-    "reported": []
+    "reported": [
+      "tp1"
+    ]
   }
 }
