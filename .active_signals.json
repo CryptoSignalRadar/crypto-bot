@@ -339,5 +339,23 @@
       "be",
       "tp1"
     ]
+  },
+  "AAVE/USDT:USDT:LONG:1796598000000": {
+    "symbol": "AAVE/USDT:USDT",
+    "direction": "LONG",
+    "candle_ts": 1796598000000,
+    "published_at": 1796598982.094581,
+    "entry": 85.47,
+    "tp1": 86.532449,
+    "tp2": 87.329286,
+    "tp3": 88.258929,
+    "sl": 84.276177,
+    "initial_sl": 84.276177,
+    "breakeven_active": false,
+    "vol_ratio": 2.1120447124626365,
+    "rsi": 60.909561487374134,
+    "adx": 36.730956350716525,
+    "message_id": 314,
+    "reported": []
   }
 }
