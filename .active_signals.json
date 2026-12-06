@@ -318,5 +318,23 @@
     "reported": [
       "sl"
     ]
+  },
+  "LIT/USDT:USDT:SHORT:1796566500000": {
+    "symbol": "LIT/USDT:USDT",
+    "direction": "SHORT",
+    "candle_ts": 1796566500000,
+    "published_at": 1796567409.552668,
+    "entry": 2.1673,
+    "tp1": 2.126812,
+    "tp2": 2.096446,
+    "tp3": 2.06102,
+    "sl": 2.212794,
+    "initial_sl": 2.212794,
+    "breakeven_active": false,
+    "vol_ratio": 2.1591037818508334,
+    "rsi": 46.74719109077508,
+    "adx": 41.248297455348556,
+    "message_id": 309,
+    "reported": []
   }
 }
