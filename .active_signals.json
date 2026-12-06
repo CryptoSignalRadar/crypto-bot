@@ -297,5 +297,23 @@
     "reported": [
       "be"
     ]
+  },
+  "NEAR/USDT:USDT:SHORT:1796523300000": {
+    "symbol": "NEAR/USDT:USDT",
+    "direction": "SHORT",
+    "candle_ts": 1796523300000,
+    "published_at": 1796524538.004994,
+    "entry": 2.803,
+    "tp1": 2.743604,
+    "tp2": 2.699057,
+    "tp3": 2.647086,
+    "sl": 2.86974,
+    "initial_sl": 2.86974,
+    "breakeven_active": false,
+    "vol_ratio": 2.2499566300880023,
+    "rsi": 51.033117187889054,
+    "adx": 24.923157716739603,
+    "message_id": 304,
+    "reported": []
   }
 }
