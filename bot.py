@@ -1696,20 +1696,19 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
             has_vo = bool(vo_text) and generate_voiceover_audio(vo_text, raw_mp3, voice=TIKTOK_TTS_VOICE, rate=TIKTOK_TTS_RATE)
 
             if has_vo:
-                seg_dur = round(max(3.6, get_media_duration(raw_mp3, default_dur=4.0) + 0.35), 2)
-                af_chain = f"apad,atrim=0:{seg_dur},asetpts=PTS-STARTPTS"
+                vo_dur = get_media_duration(raw_mp3, default_dur=4.0)
+                seg_dur = round(max(3.6, vo_dur + 0.35), 2)
                 a_prep = subprocess.run(
                     [
                         "ffmpeg", "-y",
                         "-i", raw_mp3,
-                        "-af", af_chain,
                         "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le",
                         seg_wav,
                     ],
                     capture_output=True, text=True,
                 )
                 if a_prep.returncode != 0:
-                    print(f"TikTok audio prep error slide {idx + 1}: {a_prep.stderr}")
+                    print(f"TikTok audio prep error slide {idx + 1}: {a_prep.stderr[-400:]}")
                     return False
             else:
                 seg_dur = 4.2
@@ -1724,7 +1723,7 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
                     capture_output=True, text=True,
                 )
                 if a_sil.returncode != 0:
-                    print(f"TikTok silence prep error slide {idx + 1}: {a_sil.stderr}")
+                    print(f"TikTok silence prep error slide {idx + 1}: {a_sil.stderr[-400:]}")
                     return False
 
             seg_mp4 = os.path.join(tmp_dir, f"vid_{idx + 1}.mp4")
@@ -1756,6 +1755,7 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
         d0, d1, d2 = durations
         off1 = round(d0 - cut_dur, 3)
         off2 = round(off1 + d1 - cut_dur, 3)
+        total_dur = round(off2 + d2, 3)
         v_res = subprocess.run(
             [
                 "ffmpeg", "-y", "-i", video_segs[0], "-i", video_segs[1], "-i", video_segs[2], "-i", merged_audio,
@@ -1764,7 +1764,9 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
                 f"[v01][2:v]xfade=transition=fade:duration={cut_dur}:offset={off2},format=yuv420p[v]",
                 "-map", "[v]", "-map", "3:a",
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-b:a", "128k", "-shortest", video_path,
+                "-c:a", "aac", "-b:a", "128k",
+                "-t", str(total_dur),
+                video_path,
             ],
             capture_output=True, text=True,
         )
@@ -1772,7 +1774,7 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
             print(f"TikTok ffmpeg error: {v_res.stderr}")
             return False
 
-        print(f"TikTok fast reel rendered ({round(off2 + d2, 1)}s, scanner + real chart).")
+        print(f"TikTok fast reel rendered ({total_dur}s, scanner + real chart).")
         return os.path.exists(video_path) and os.path.getsize(video_path) > 0
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
