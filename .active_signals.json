@@ -469,12 +469,13 @@
     "sl": 2.252,
     "initial_sl": 2.222184,
     "breakeven_active": true,
-    "closed": false,
+    "closed": true,
     "vol_ratio": 3.0135475841750132,
     "rsi": 47.73461040705529,
     "adx": 35.772469732431425,
     "message_id": 323,
     "reported": [
+      "be",
       "tp1"
     ],
     "okx_trade": {
@@ -486,11 +487,11 @@
       "entry_order_id": "4165940664175718401",
       "entry_price": 2.252,
       "initial_contracts": 444.0,
-      "remaining_contracts": 294.0,
+      "remaining_contracts": 0.0,
       "sl_order_id": null,
       "tp1_taken": true,
       "tp2_taken": false,
-      "closed_on_okx": false
+      "closed_on_okx": true
     }
   },
   "TRUMP/USDT:USDT:LONG:1796655600000": {
@@ -505,12 +506,13 @@
     "sl": 0.7534,
     "initial_sl": 0.738056,
     "breakeven_active": true,
-    "closed": false,
+    "closed": true,
     "vol_ratio": 2.785183295820061,
     "rsi": 64.46748287658697,
     "adx": 22.48679066527157,
     "message_id": 324,
     "reported": [
+      "be",
       "tp1"
     ],
     "okx_trade": {
@@ -522,11 +524,11 @@
       "entry_order_id": "4165940728164020225",
       "entry_price": 0.7534,
       "initial_contracts": 1327.0,
-      "remaining_contracts": 876.0,
+      "remaining_contracts": 0.0,
       "sl_order_id": null,
       "tp1_taken": true,
       "tp2_taken": false,
-      "closed_on_okx": false
+      "closed_on_okx": true
     }
   },
   "VVV/USDT:USDT:LONG:1796658300000": {
