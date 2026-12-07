@@ -288,7 +288,6 @@ def _place_stop_loss_order(tx, symbol, direction, amount, stop_price, is_breakev
     trig_px = float(px_str)
 
     if is_breakeven:
-        # Use conditional/algo order for post-TP1 breakeven stop so trigger side works at/above entry
         inst_id = tx.market(symbol).get("id")
         if inst_id:
             algo_params = {
@@ -1203,17 +1202,31 @@ def _run_tts_attempt(text, audio_path, voice, rate):
     return os.path.exists(audio_path) and os.path.getsize(audio_path) > 0
 
 
-def _run_gtts_fallback(text, audio_path):
+def _run_gtts_fallback(text, audio_path, lang="ru"):
     if gTTS is None:
         return False
     try:
         if os.path.exists(audio_path):
             os.remove(audio_path)
-        gTTS(text=text, lang="ru", slow=False).save(audio_path)
+        gTTS(text=text, lang=lang, slow=False).save(audio_path)
         return os.path.exists(audio_path) and os.path.getsize(audio_path) > 0
     except Exception as e:
         print(f"gTTS fallback error: {e}")
         return False
+
+
+def _create_fallback_audio(audio_path, duration_sec=4.2):
+    """Creates a valid mp3 via gTTS without calling ffmpeg lavfi (which fails on some custom ffmpeg builds)."""
+    if gTTS is not None:
+        try:
+            if os.path.exists(audio_path):
+                os.remove(audio_path)
+            gTTS(text=".", lang="ru", slow=False).save(audio_path)
+            if os.path.exists(audio_path) and os.path.getsize(audio_path) > 0:
+                return True
+        except Exception:
+            pass
+    return False
 
 
 def get_media_duration(media_path, default_dur=4.0):
@@ -1260,11 +1273,12 @@ def generate_voiceover_audio(narration_text, audio_path="voiceover.mp3", voice=N
                     last_err = e
                     time.sleep(1.0 * (attempt + 1))
 
-    if primary_voice.startswith("ru-RU") and _run_gtts_fallback(spoken_text, audio_path):
-        print("TTS succeeded via gTTS fallback.")
+    fallback_lang = "ru" if primary_voice.startswith("ru-RU") else "en"
+    if _run_gtts_fallback(spoken_text, audio_path, lang=fallback_lang):
+        print(f"TTS succeeded via gTTS ({fallback_lang}) fallback.")
         return True
 
-    print(f"TTS voiceover fallback (silent audio): {last_err}")
+    print(f"TTS voiceover fallback (silent/no-audio): {last_err}")
     return False
 
 
@@ -1304,11 +1318,11 @@ def render_animated_slides_to_mp4(s1, s2, s3, video_path, narration_text=None, t
     else:
         cmd = [
             "ffmpeg", "-y", *base_inputs,
-            "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo",
             "-filter_complex", filter_complex,
-            "-map", "[v]", "-map", "3:a?",
+            "-map", "[v]",
+            "-an",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "96k", "-t", "12.0", video_path,
+            "-t", "12.0", video_path,
         ]
 
     res = subprocess.run(cmd, capture_output=True, text=True)
@@ -1731,8 +1745,7 @@ def render_fast_segment(spec, step_idx, seg_dur, fps, out_mp4, tmp_dir):
         "ffmpeg", "-y",
         "-framerate", str(anim_fps),
         "-i", os.path.join(f_dir, "f_%04d.png"),
-        "-r", str(fps),
-        "-filter:v", f"fps={fps},format=yuv420p",
+        "-vf", f"fps={fps},format=yuv420p",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
         "-t", str(seg_dur), out_mp4,
     ]
@@ -1752,6 +1765,7 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
             specs.append(specs[-1])
 
         video_segs, audio_files, durations = [], [], []
+        has_any_audio = True
         for idx, spec in enumerate(specs):
             vo_text = sanitize_canvas_text(spec.get("voiceover", ""))
             raw_mp3 = os.path.join(tmp_dir, f"vo_{idx + 1}.mp3")
@@ -1763,21 +1777,11 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
                 audio_files.append(raw_mp3)
             else:
                 seg_dur = 4.2
-                sil_mp3 = os.path.join(tmp_dir, f"sil_{idx + 1}.mp3")
-                a_sil = subprocess.run(
-                    [
-                        "ffmpeg", "-y",
-                        "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono",
-                        "-t", str(seg_dur),
-                        "-q:a", "9",
-                        sil_mp3,
-                    ],
-                    capture_output=True, text=True,
-                )
-                if a_sil.returncode != 0:
-                    print(f"TikTok silence prep error slide {idx + 1}: {a_sil.stderr[-300:]}")
-                    return False
-                audio_files.append(sil_mp3)
+                fb_mp3 = os.path.join(tmp_dir, f"fb_{idx + 1}.mp3")
+                if _create_fallback_audio(fb_mp3, duration_sec=seg_dur):
+                    audio_files.append(fb_mp3)
+                else:
+                    has_any_audio = False
 
             seg_mp4 = os.path.join(tmp_dir, f"vid_{idx + 1}.mp4")
             if not render_fast_segment(spec, idx, seg_dur, fps, seg_mp4, tmp_dir):
@@ -1786,37 +1790,55 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
             video_segs.append(seg_mp4)
             durations.append(seg_dur)
 
-        concat_txt = os.path.join(tmp_dir, "audio_list.txt")
-        with open(concat_txt, "w", encoding="utf-8") as f_list:
-            for af in audio_files:
-                f_list.write(f"file '{af}'\n")
-
-        merged_audio = os.path.join(tmp_dir, "merged.mp3")
-        a_res = subprocess.run(
-            ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_txt, "-c", "copy", merged_audio],
-            capture_output=True, text=True,
-        )
-        if a_res.returncode != 0:
-            merged_audio = audio_files[0]
-
         d0, d1, d2 = durations
         off1 = round(d0 - cut_dur, 3)
         off2 = round(off1 + d1 - cut_dur, 3)
         total_dur = round(off2 + d2, 3)
-        v_res = subprocess.run(
-            [
-                "ffmpeg", "-y", "-i", video_segs[0], "-i", video_segs[1], "-i", video_segs[2], "-i", merged_audio,
-                "-filter_complex",
-                f"[0:v][1:v]xfade=transition=fade:duration={cut_dur}:offset={off1}[v01];"
-                f"[v01][2:v]xfade=transition=fade:duration={cut_dur}:offset={off2},format=yuv420p[v]",
-                "-map", "[v]", "-map", "3:a?",
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-b:a", "128k",
-                "-t", str(total_dur),
-                video_path,
-            ],
-            capture_output=True, text=True,
-        )
+
+        if has_any_audio and len(audio_files) == 3:
+            concat_txt = os.path.join(tmp_dir, "audio_list.txt")
+            with open(concat_txt, "w", encoding="utf-8") as f_list:
+                for af in audio_files:
+                    f_list.write(f"file '{af}'\n")
+
+            merged_audio = os.path.join(tmp_dir, "merged.mp3")
+            a_res = subprocess.run(
+                ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_txt, "-c", "copy", merged_audio],
+                capture_output=True, text=True,
+            )
+            if a_res.returncode != 0:
+                merged_audio = audio_files[0]
+
+            v_res = subprocess.run(
+                [
+                    "ffmpeg", "-y", "-i", video_segs[0], "-i", video_segs[1], "-i", video_segs[2], "-i", merged_audio,
+                    "-filter_complex",
+                    f"[0:v][1:v]xfade=transition=fade:duration={cut_dur}:offset={off1}[v01];"
+                    f"[v01][2:v]xfade=transition=fade:duration={cut_dur}:offset={off2},format=yuv420p[v]",
+                    "-map", "[v]", "-map", "3:a?",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-b:a", "128k",
+                    "-t", str(total_dur),
+                    video_path,
+                ],
+                capture_output=True, text=True,
+            )
+        else:
+            v_res = subprocess.run(
+                [
+                    "ffmpeg", "-y", "-i", video_segs[0], "-i", video_segs[1], "-i", video_segs[2],
+                    "-filter_complex",
+                    f"[0:v][1:v]xfade=transition=fade:duration={cut_dur}:offset={off1}[v01];"
+                    f"[v01][2:v]xfade=transition=fade:duration={cut_dur}:offset={off2},format=yuv420p[v]",
+                    "-map", "[v]",
+                    "-an",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
+                    "-t", str(total_dur),
+                    video_path,
+                ],
+                capture_output=True, text=True,
+            )
+
         if v_res.returncode != 0:
             print(f"TikTok ffmpeg error: {v_res.stderr[-500:]}")
             return False
