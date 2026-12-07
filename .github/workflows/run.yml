@@ -85,6 +85,9 @@ jobs:
           BYBIT_REF_LINK: ${{ secrets.BYBIT_REF_LINK }}
           MEXC_REF_LINK: ${{ secrets.MEXC_REF_LINK }}
           OKX_REF_LINK: ${{ secrets.OKX_REF_LINK }}
+          OKX_API_KEY: ${{ secrets.OKX_API_KEY }}
+          OKX_SECRET_KEY: ${{ secrets.OKX_SECRET_KEY }}
+          OKX_PASSPHRASE: ${{ secrets.OKX_PASSPHRASE }}
           X_API_KEY: ${{ secrets.X_API_KEY }}
           X_API_SECRET: ${{ secrets.X_API_SECRET }}
           X_ACCESS_TOKEN: ${{ secrets.X_ACCESS_TOKEN }}
