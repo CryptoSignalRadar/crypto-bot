@@ -571,6 +571,29 @@ def get_top_symbols(tickers, markets=None):
     return symbols
 
 
+def _spread_y_labels(ax, labels_spec):
+    """Avoid overlapping text badges on price axis when levels are close."""
+    y_min, y_max = ax.get_ylim()
+    span = max(abs(float(y_max) - float(y_min)), 1e-12)
+    min_gap = span * 0.032
+
+    indexed = sorted(
+        [(idx, float(p), tag, col) for idx, (p, tag, col) in enumerate(labels_spec)],
+        key=lambda item: item[1],
+    )
+    adjusted = []
+    last_y = None
+    for idx, price_val, tag, col in indexed:
+        y_pos = price_val
+        if last_y is not None and (y_pos - last_y) < min_gap:
+            y_pos = last_y + min_gap
+        adjusted.append((idx, price_val, y_pos, tag, col))
+        last_y = y_pos
+
+    adjusted.sort(key=lambda item: item[0])
+    return [(price_val, y_pos, tag, col) for _, price_val, y_pos, tag, col in adjusted]
+
+
 def generate_chart(
     df,
     symbol,
@@ -635,17 +658,17 @@ def generate_chart(
     try:
         ax_price = axes[0]
         x_pos = len(plot_df) - 1
-        for price_val, tag, color in labels_spec:
+        for price_val, y_label_pos, tag, color in _spread_y_labels(ax_price, labels_spec):
             ax_price.text(
                 x_pos,
-                price_val,
+                y_label_pos,
                 f" {tag}",
                 color=color,
                 fontsize=8.5,
                 fontweight="bold",
                 va="center",
                 ha="left",
-                bbox=dict(boxstyle="round,pad=0.15", facecolor="white", edgecolor="none", alpha=0.75),
+                bbox=dict(boxstyle="round,pad=0.15", facecolor="white", edgecolor="none", alpha=0.8),
             )
 
         fig.savefig(filename, dpi=150, bbox_inches="tight")
@@ -732,10 +755,10 @@ def generate_scanner_dark_chart(
     try:
         ax_p = axes[0]
         x_end = len(plot_df) - 1
-        for val, lbl, col in tag_badges:
+        for _, y_pos, lbl, col in _spread_y_labels(ax_p, tag_badges):
             ax_p.text(
                 0.985,
-                val,
+                y_pos,
                 f" {lbl} ",
                 transform=ax_p.get_yaxis_transform(),
                 color="#070B12",
@@ -1783,8 +1806,8 @@ def send_telegram_signal(
             reply_to_id = int(first_msg_id)
         first_link = build_signal_permalink(first_msg_id)
         ref_txt = (
-            f"<a href=\"{first_link}\">initial #{clean_symbol} signal @ {fmt_price(first_sig.get('entry') or entry)}</a>"
-            if first_link else f"initial #{clean_symbol} signal (msg #{first_msg_id})"
+            f'<a href="{first_link}">initial #{clean_symbol} signal @ {fmt_price(first_sig.get("entry") or entry)}</a>'
+            if first_link else f"initial #{clean_symbol} signal @ {fmt_price(first_sig.get('entry') or entry)}"
         )
         reentry_block = f"♻️ <i>Asset shows a re-entry opportunity — ref: {ref_txt}</i>\n"
 
@@ -1869,15 +1892,15 @@ def _format_signal_ref_line(clean_symbol, direction, entry, primary_msg_id, rela
     related = [int(m) for m in (related_msg_ids or []) if m]
     if len(related) > 1:
         links = [
-            f"<a href=\"{build_signal_permalink(mid)}\">#{idx} (msg #{mid})</a>" if build_signal_permalink(mid)
-            else f"#{idx} (msg #{mid})"
+            f'<a href="{build_signal_permalink(mid)}">#{idx}</a>' if build_signal_permalink(mid)
+            else f"#{idx}"
             for idx, mid in enumerate(related, start=1)
         ]
         return f"🔗 <b>Signals ({clean_symbol} {direction}):</b> " + " • ".join(links)
     link = build_signal_permalink(primary_msg_id)
     if link:
-        return f"🔗 <b>Entry Signal:</b> <a href=\"{link}\">#{clean_symbol} {direction} @ {fmt_price(entry)}</a>"
-    return f"🔗 <b>Entry Signal:</b> #{clean_symbol} {direction} (msg #{int(primary_msg_id)})" if primary_msg_id else f"🔗 <b>Entry Signal:</b> #{clean_symbol} {direction}"
+        return f'🔗 <b>Entry Signal:</b> <a href="{link}">#{clean_symbol} {direction} @ {fmt_price(entry)}</a>'
+    return f"🔗 <b>Entry Signal:</b> #{clean_symbol} {direction} @ {fmt_price(entry)}"
 
 
 def send_tp_report(symbol, direction, entry, target_price, tp_num, reply_to_message_id=None, related_msg_ids=None):
@@ -1971,7 +1994,9 @@ def _cooldown_passed(state_file, cooldown_hours, now_ts):
         return True
 
 
-def send_market_radar(radar_hits):
+def send_market_radar(radar_hits, has_activity=False):
+    if has_activity:
+        return False
     crypto_hits = [
         h for h in (radar_hits or [])
         if is_valid_crypto_perp(f"{str(h.get('sym') or '').upper()}/USDT:USDT", require_major=False)
@@ -2285,8 +2310,8 @@ def send_scheduled_digests(tickers, symbols, signals_state=None):
     strongest = max(movers, key=lambda x: abs(x[1])) if movers else None
 
     highlight_txt = f"⚡️ <b>Top 24h Move:</b> <b>#{strongest[0]}</b> ({strongest[1]:+.1f}%)\n\n" if strongest else ""
-    gainers_txt = "\n".join([f"🟢 <b>#{sym}</b>: {chg:+.1f}%" for sym, chg, _ in top_gainers]) or "—"
-    losers_txt = "\n".join([f"🔴 <b>#{sym}</b>: {chg:+.1f}%" for sym, chg, _ in top_losers]) or "—"
+    gainers_txt = "\n".join([f"🟢 <b>#{sym}</b>: {chg:+.1f}%" for sym, chg, _ in top_gainers]) or "No major advancers in 24h"
+    losers_txt = "\n".join([f"🔴 <b>#{sym}</b>: {chg:+.1f}%" for sym, chg, _ in top_losers]) or "No major decliners in 24h"
 
     state_ref = signals_state or {}
     s_24h = collect_published_signal_stats(state_ref, 24)
@@ -2375,6 +2400,12 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
     for sig_key, sig_rec in list(signals_state.items()):
         if not isinstance(sig_rec, dict) or sig_rec.get("symbol") != symbol or not sig_rec.get("message_id"):
             continue
+        reported_events = set(sig_rec.get("reported", []))
+        if bool(sig_rec.get("closed")) or "tp3" in reported_events or "be" in reported_events or (
+            "sl" in reported_events and "tp1" not in reported_events
+        ):
+            continue
+
         direction = sig_rec.get("direction")
         candle_ts = int(sig_rec.get("candle_ts") or 0)
         entry = float(sig_rec.get("entry") or 0)
@@ -2391,7 +2422,6 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
             continue
 
         reply_msg_id = int(sig_rec.get("message_id"))
-        reported_events = set(sig_rec.get("reported", []))
         sub = df.iloc[sig_idx + 1 : len(df) - 2]
 
         is_long = direction == "LONG"
@@ -2409,20 +2439,26 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
             or ((not sub.empty) and (float(sub["high"].max()) >= tp3 if is_long else float(sub["low"].min()) <= tp3))
         )
 
-        # If TP1 was already hit earlier, ensure SL is tracked at breakeven (entry)
+        if hit_tp3_before:
+            reported_events.update(["tp1", "tp2", "tp3"])
+            signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events), "closed": True}
+            save_json_state(SIGNALS_STATE_FILE, signals_state)
+            continue
+
         active_sl = entry if hit_tp1_before else initial_sl
         if hit_tp1_before and (not sig_rec.get("breakeven_active") or abs(current_sl - entry) > 1e-12):
             sig_rec = _apply_breakeven_on_tp1(sig_rec, entry, initial_sl)
             signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
             save_json_state(SIGNALS_STATE_FILE, signals_state)
 
-        # Check pre-TP1 initial SL on historical bars
         if not sub.empty:
             sl_before = float(sub["low"].min()) <= initial_sl if is_long else float(sub["high"].max()) >= initial_sl
             if sl_before and not hit_tp1_before:
+                reported_events.add("sl")
+                signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events), "closed": True}
+                save_json_state(SIGNALS_STATE_FILE, signals_state)
                 continue
 
-        # Check SL on last closed bar: if TP1 was already hit, SL is breakeven (entry)
         sl_hit_now = float(last_closed["low"]) <= active_sl if is_long else float(last_closed["high"]) >= active_sl
         if sl_hit_now:
             if hit_tp1_before:
@@ -2430,7 +2466,7 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
                     if send_breakeven_report(symbol, direction, entry, reply_msg_id, related_msg_ids=symbol_msg_ids):
                         reports_sent += 1
                         reported_events.add("be")
-                        signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
+                        signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events), "closed": True}
                         save_json_state(SIGNALS_STATE_FILE, signals_state)
                         print(f"Breakeven report sent: {symbol} (signal msg_id={reply_msg_id})")
                 continue
@@ -2438,7 +2474,7 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
                 if send_sl_report(symbol, direction, entry, initial_sl, reply_msg_id, related_msg_ids=symbol_msg_ids):
                     reports_sent += 1
                     reported_events.add("sl")
-                    signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
+                    signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events), "closed": True}
                     save_json_state(SIGNALS_STATE_FILE, signals_state)
                     print(f"SL report sent: {symbol} (signal msg_id={reply_msg_id})")
                 continue
@@ -2457,6 +2493,8 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
                     updated_rec = {**sig_rec, "reported": sorted(reported_events)}
                     if lvl_num >= 1:
                         updated_rec = _apply_breakeven_on_tp1(updated_rec, entry, initial_sl)
+                    if lvl_num >= 3:
+                        updated_rec["closed"] = True
                     signals_state[sig_key] = updated_rec
                     save_json_state(SIGNALS_STATE_FILE, signals_state)
                     print(f"TP{lvl_num} report sent: {symbol} (signal msg_id={reply_msg_id})")
@@ -2569,7 +2607,10 @@ def analyze_market():
         tracked_symbols = {
             str(rec.get("symbol"))
             for rec in signals_state.values()
-            if isinstance(rec, dict) and rec.get("message_id") and is_valid_crypto_perp(str(rec.get("symbol") or ""), require_major=False)
+            if isinstance(rec, dict)
+            and rec.get("message_id")
+            and not rec.get("closed")
+            and is_valid_crypto_perp(str(rec.get("symbol") or ""), require_major=False)
         }
 
         is_manual = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
@@ -2713,6 +2754,7 @@ def analyze_market():
                         "sl": active_sl,
                         "initial_sl": init_sl,
                         "breakeven_active": be_active,
+                        "closed": bool(existing.get("closed", False)),
                         "vol_ratio": float(sig["vol_ratio"]), "rsi": float(sig["rsi"]),
                         "adx": adx_num, "message_id": int(msg_id),
                         "reported": existing.get("reported", []),
@@ -2729,7 +2771,8 @@ def analyze_market():
 
         reels_created = maybe_generate_tiktok_reels(symbols, candidate_signals=candidate_signals, scanned_cache=scanned_cache)
 
-        radar_sent = 1 if send_market_radar(radar_hits) else 0
+        has_run_activity = (signals_sent > 0) or (reports_sent > 0)
+        radar_sent = 1 if send_market_radar(radar_hits, has_activity=has_run_activity) else 0
         watch_sent = 0
         if signals_sent == 0 and reports_sent == 0 and radar_sent == 0:
             if send_24h_watchlist_radar(watch_24h_hits):
