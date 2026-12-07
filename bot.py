@@ -70,6 +70,8 @@ OKX_MARGIN_MODE = (os.environ.get("OKX_MARGIN_MODE") or "isolated").strip().lowe
 OKX_MAX_OPEN_POSITIONS = int(float(os.environ.get("OKX_MAX_OPEN_POSITIONS") or "3"))
 OKX_TP1_CLOSE_RATIO = 0.34
 OKX_TP2_CLOSE_RATIO = 0.33
+# Buffer in profit direction on breakeven SL so exit fee doesn't eat remaining size
+OKX_BE_BUFFER_PCT = float(os.environ.get("OKX_BE_BUFFER_PCT") or "0.25")
 
 # Voiceover settings: English for X, energetic Russian voice for TikTok with fallback
 TTS_VOICE = "en-US-AndrewNeural"
@@ -271,15 +273,52 @@ def _calc_contracts_for_margin(tx, symbol, entry_price, margin_usd=OKX_MARGIN_US
     return contracts
 
 
-def _place_stop_loss_order(tx, symbol, direction, amount, stop_price):
+def calc_fee_protected_be_price(entry_price, direction, buffer_pct=OKX_BE_BUFFER_PCT):
+    entry_f = float(entry_price)
+    buf = max(0.0, float(buffer_pct)) / 100.0
+    if direction == "LONG":
+        return entry_f * (1.0 + buf)
+    return max(1e-12, entry_f * (1.0 - buf))
+
+
+def _place_stop_loss_order(tx, symbol, direction, amount, stop_price, is_breakeven=False):
     close_side = "sell" if direction == "LONG" else "buy"
     px_str = tx.price_to_precision(symbol, float(stop_price))
     amt_str = tx.amount_to_precision(symbol, float(amount))
+    trig_px = float(px_str)
+
+    if is_breakeven:
+        # Use conditional/algo order for post-TP1 breakeven stop so trigger side works at/above entry
+        inst_id = tx.market(symbol).get("id")
+        if inst_id:
+            algo_params = {
+                "instId": inst_id,
+                "tdMode": OKX_MARGIN_MODE,
+                "side": close_side,
+                "ordType": "conditional",
+                "sz": str(amt_str),
+                "reduceOnly": True,
+                "slTriggerPx": str(trig_px),
+                "slOrdPx": "-1",
+            }
+            if OKX_MARGIN_MODE == "isolated":
+                algo_params["posSide"] = "net"
+            try:
+                res = tx.privatePostTradeOrderAlgo(algo_params)
+                data_list = (res or {}).get("data") or []
+                first = data_list[0] if data_list else {}
+                s_code = str(first.get("sCode") or "0")
+                if s_code == "0" and first.get("algoId"):
+                    return str(first["algoId"])
+                print(f"OKX BE algo order rejected for {symbol} @ {px_str}: {res}")
+            except Exception as e:
+                print(f"OKX BE algo order error for {symbol} @ {px_str}: {e}")
+
     params = {
         "tdMode": OKX_MARGIN_MODE,
         "reduceOnly": True,
         "stopLoss": {
-            "triggerPrice": float(px_str),
+            "triggerPrice": trig_px,
         },
     }
     try:
@@ -293,6 +332,11 @@ def _place_stop_loss_order(tx, symbol, direction, amount, stop_price):
 def _cancel_order_safe(tx, order_id, symbol):
     if not order_id:
         return
+    try:
+        tx.privatePostTradeCancelAlgos([{"algoId": str(order_id), "instId": tx.market(symbol).get("id")}])
+        return
+    except Exception:
+        pass
     try:
         tx.cancel_order(str(order_id), symbol=symbol, params={"ordType": "conditional"})
     except Exception:
@@ -351,7 +395,7 @@ def execute_okx_entry_for_signal(sig, markets=None):
         if filled_amt <= 0:
             filled_amt = contracts
 
-        sl_order_id = _place_stop_loss_order(tx, symbol, direction, filled_amt, sl)
+        sl_order_id = _place_stop_loss_order(tx, symbol, direction, filled_amt, sl, is_breakeven=False)
         print(
             f"OKX LIVE ENTRY: {symbol} {direction} | margin=${OKX_MARGIN_USD:.2f} x{OKX_LEVERAGE} "
             f"| qty={filled_amt} @ ~{fmt_price(avg_px)} | order_id={order_id} | sl_id={sl_order_id}"
@@ -367,6 +411,7 @@ def execute_okx_entry_for_signal(sig, markets=None):
             "initial_contracts": filled_amt,
             "remaining_contracts": filled_amt,
             "sl_order_id": sl_order_id,
+            "be_stop_price": None,
             "tp1_taken": False,
             "tp2_taken": False,
             "closed_on_okx": False,
@@ -419,10 +464,22 @@ def sync_okx_trade_on_tp1(sig_rec, entry_price):
 
         rem = float(updated_trade.get("remaining_contracts") or 0.0)
         if rem > 0 and not updated_trade.get("closed_on_okx"):
-            _cancel_order_safe(tx, updated_trade.get("sl_order_id"), symbol)
-            new_sl_id = _place_stop_loss_order(tx, symbol, direction, rem, float(entry_price))
-            updated_trade["sl_order_id"] = new_sl_id
-            print(f"OKX SL moved to breakeven ({fmt_price(entry_price)}) for {symbol}, rem={rem}")
+            base_entry = float(updated_trade.get("entry_price") or entry_price)
+            be_target_px = calc_fee_protected_be_price(base_entry, direction, OKX_BE_BUFFER_PCT)
+            new_sl_id = _place_stop_loss_order(tx, symbol, direction, rem, be_target_px, is_breakeven=True)
+            if new_sl_id:
+                _cancel_order_safe(tx, updated_trade.get("sl_order_id"), symbol)
+                updated_trade["sl_order_id"] = new_sl_id
+                updated_trade["be_stop_price"] = be_target_px
+                print(
+                    f"OKX SL moved to fee-protected BE ({fmt_price(be_target_px)}, +{OKX_BE_BUFFER_PCT:.2f}% buf) "
+                    f"for {symbol}, rem={rem}, sl_id={new_sl_id}"
+                )
+            else:
+                print(
+                    f"OKX BE stop placement failed for {symbol} @ {fmt_price(be_target_px)}; "
+                    f"keeping prior sl_id={updated_trade.get('sl_order_id')} active, rem={rem}"
+                )
     except Exception as e:
         print(f"OKX TP1/BE sync error for {symbol}: {e}")
     return updated_trade
@@ -1677,7 +1734,11 @@ def render_fast_segment(spec, step_idx, seg_dur, fps, out_mp4, tmp_dir):
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
         "-t", str(seg_dur), out_mp4,
     ]
-    return subprocess.run(cmd, capture_output=True, text=True).returncode == 0
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0:
+        print(f"TikTok ffmpeg segment {step_idx + 1} stderr: {res.stderr[-400:]}")
+        return False
+    return True
 
 
 def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
@@ -2836,7 +2897,8 @@ def run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols):
             open_pos = _count_open_swap_positions(trading_exchange)
             print(
                 f"[OK] OKX Auto-Trade ready (margin=${OKX_MARGIN_USD:.2f}, lev={OKX_LEVERAGE}x, "
-                f"mode={OKX_MARGIN_MODE}, free_usdt=${free_usdt:.2f}, open_pos={open_pos})"
+                f"mode={OKX_MARGIN_MODE}, be_buf={OKX_BE_BUFFER_PCT:.2f}%, "
+                f"free_usdt=${free_usdt:.2f}, open_pos={open_pos})"
             )
         except Exception as e:
             print(f"[WARN] OKX trading account check failed: {e}")
