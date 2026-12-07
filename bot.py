@@ -278,9 +278,9 @@ def _place_stop_loss_order(tx, symbol, direction, amount, stop_price):
     params = {
         "tdMode": OKX_MARGIN_MODE,
         "reduceOnly": True,
-        "stopLossPrice": float(px_str),
-        "slTriggerPx": str(px_str),
-        "slOrdPx": "-1",
+        "stopLoss": {
+            "triggerPrice": float(px_str),
+        },
     }
     try:
         order = tx.create_order(symbol, "market", close_side, float(amt_str), None, params)
@@ -1697,11 +1697,12 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
 
             if has_vo:
                 seg_dur = round(max(3.6, get_media_duration(raw_mp3, default_dur=4.0) + 0.35), 2)
+                af_chain = f"apad,atrim=0:{seg_dur},asetpts=PTS-STARTPTS"
                 a_prep = subprocess.run(
                     [
                         "ffmpeg", "-y",
                         "-i", raw_mp3,
-                        "-af", f"apad,atrim=0:{seg_dur},asetpts=PTS-STARTPTS",
+                        "-af", af_chain,
                         "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le",
                         seg_wav,
                     ],
@@ -3043,7 +3044,8 @@ def analyze_market():
 
                 okx_trade_rec = existing.get("okx_trade")
                 trade_note = None
-                if not isinstance(okx_trade_rec, dict) or not okx_trade_rec.get("entry_order_id"):
+                already_entered = isinstance(okx_trade_rec, dict) and bool(okx_trade_rec.get("entry_order_id"))
+                if not already_entered:
                     placed = execute_okx_entry_for_signal(sig, markets=markets)
                     if placed:
                         okx_trade_rec = placed
