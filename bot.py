@@ -1216,7 +1216,7 @@ def _run_gtts_fallback(text, audio_path, lang="ru"):
 
 
 def _create_fallback_audio(audio_path, duration_sec=4.2):
-    """Creates a valid mp3 via gTTS without calling ffmpeg lavfi (which fails on some custom ffmpeg builds)."""
+    """Creates a valid mp3 via gTTS without calling ffmpeg lavfi."""
     if gTTS is not None:
         try:
             if os.path.exists(audio_path):
@@ -1745,7 +1745,8 @@ def render_fast_segment(spec, step_idx, seg_dur, fps, out_mp4, tmp_dir):
         "ffmpeg", "-y",
         "-framerate", str(anim_fps),
         "-i", os.path.join(f_dir, "f_%04d.png"),
-        "-vf", f"fps={fps},format=yuv420p",
+        "-filter_complex", f"[0:v]fps={fps},format=yuv420p[v]",
+        "-map", "[v]",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
         "-t", str(seg_dur), out_mp4,
     ]
@@ -2942,7 +2943,7 @@ def run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols):
         print(f"[OK] {name}: valid URL ({cleaned})" if cleaned else f"[WARN] {name}: invalid URL")
 
     ff_check = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True)
-    print("[OK] ffmpeg available" if ff_check.returncode == 0 else "[WARN] ffmpeg not found")
+    print(f"[OK] ffmpeg available ({shutil.which('ffmpeg')})" if ff_check.returncode == 0 else "[WARN] ffmpeg not found")
 
     mode_label = "STRICT_WHITELIST" if STRICT_CRYPTO_WHITELIST else "DYNAMIC_CRYPTO_PERP"
     print(
