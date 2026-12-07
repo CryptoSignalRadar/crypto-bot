@@ -563,12 +563,14 @@
     "sl": 1450.442294,
     "initial_sl": 1450.442294,
     "breakeven_active": false,
-    "closed": false,
+    "closed": true,
     "vol_ratio": 2.0232797074851683,
     "rsi": 53.76874607659166,
     "adx": 27.561379807219986,
     "message_id": 328,
-    "reported": [],
+    "reported": [
+      "sl"
+    ],
     "okx_trade": null
   }
 }
