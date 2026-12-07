@@ -435,12 +435,14 @@
     "sl": 47181.4,
     "initial_sl": 46437.030123,
     "breakeven_active": true,
-    "closed": false,
+    "closed": true,
     "vol_ratio": 3.2977480201653364,
     "rsi": 50.8242331931729,
     "adx": 36.67013750421698,
     "message_id": 322,
-    "reported": [],
+    "reported": [
+      "be"
+    ],
     "okx_trade": {
       "enabled": true,
       "symbol": "BTC/USDT:USDT",
@@ -450,11 +452,11 @@
       "entry_order_id": "4165940597737943041",
       "entry_price": 47181.4,
       "initial_contracts": 0.21,
-      "remaining_contracts": 0.13,
+      "remaining_contracts": 0.0,
       "sl_order_id": null,
       "tp1_taken": true,
       "tp2_taken": false,
-      "closed_on_okx": false
+      "closed_on_okx": true
     }
   },
   "ORDI/USDT:USDT:LONG:1796655600000": {
@@ -543,12 +545,14 @@
     "sl": 24.052271,
     "initial_sl": 24.052271,
     "breakeven_active": false,
-    "closed": false,
+    "closed": true,
     "vol_ratio": 2.655535741443968,
     "rsi": 63.79075942434037,
     "adx": 29.793108809897927,
     "message_id": 327,
-    "reported": [],
+    "reported": [
+      "sl"
+    ],
     "okx_trade": null
   },
   "ETH/USDT:USDT:LONG:1796657400000": {
