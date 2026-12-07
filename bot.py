@@ -2064,7 +2064,6 @@ def send_telegram_signal(
     vol_ratio, rsi_val, adx_val, htf_text,
     binance_coins, bybit_coins, mexc_coins,
     okx_coins=None, rotation_idx=0, prior_signals=None,
-    trade_exec_note=None,
 ):
     if not is_valid_crypto_perp(symbol, require_major=False):
         return None
@@ -2092,8 +2091,6 @@ def send_telegram_signal(
         )
         reentry_block = f"♻️ <i>Asset shows a re-entry opportunity — ref: {ref_txt}</i>\n"
 
-    exec_block = f"🤖 <b>OKX Auto-Trade:</b> {trade_exec_note}\n\n" if trade_exec_note else "\n"
-
     caption = (
         f"{emoji} <b>SIGNAL: #{clean_symbol} ({direction})</b>\n"
         f"🧭 <i>{htf_text} (1H + ADX filter)</i>\n"
@@ -2104,7 +2101,7 @@ def send_telegram_signal(
         f"🎯 <b>TP1:</b> <code>{fmt_price(tp1)}</code> (<code>{pct_tp1:+.2f}%</code> | net R:R 1:{rr1:.1f})\n"
         f"🎯 <b>TP2:</b> <code>{fmt_price(tp2)}</code> (<code>{pct_tp2:+.2f}%</code> | net R:R 1:{rr2:.1f})\n"
         f"🎯 <b>TP3:</b> <code>{fmt_price(tp3)}</code> (<code>{pct_tp3:+.2f}%</code> | net R:R 1:{rr3:.1f})\n"
-        f"🛑 <b>SL:</b> <code>{fmt_price(sl)}</code> (<code>{pct_sl:+.2f}%</code>){exec_block}"
+        f"🛑 <b>SL:</b> <code>{fmt_price(sl)}</code> (<code>{pct_sl:+.2f}%</code>)\n\n"
         f"<i>⚠️ Not financial advice (est. fee buffer {FEE_BUFFER_PCT:.2f}%/side). Risk 1–2% per trade.</i>"
     )
 
@@ -3029,16 +3026,11 @@ def analyze_market():
                 active_sl = float(sig["entry"]) if be_active else float(sig["sl"])
 
                 okx_trade_rec = existing.get("okx_trade")
-                trade_note = None
                 already_entered = isinstance(okx_trade_rec, dict) and bool(okx_trade_rec.get("entry_order_id"))
                 if not already_entered:
                     placed = execute_okx_entry_for_signal(sig, markets=markets)
                     if placed:
                         okx_trade_rec = placed
-                        trade_note = (
-                            f"<code>${placed['margin_usd']:.0f}</code> margin × <code>{placed['leverage']}x</code> "
-                            f"({OKX_MARGIN_MODE}) @ <code>{fmt_price(placed['entry_price'])}</code>"
-                        )
 
                 generate_chart(
                     sig["df"],
@@ -3057,7 +3049,6 @@ def analyze_market():
                     sig["vol_ratio"], sig["rsi"], sig["adx"], sig["htf_text"],
                     binance_coins, bybit_coins, mexc_coins,
                     okx_coins=okx_coins, rotation_idx=signals_sent, prior_signals=prior_sigs,
-                    trade_exec_note=trade_note,
                 )
                 if msg_id is not None:
                     signals_sent += 1
