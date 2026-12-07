@@ -28,46 +28,10 @@ jobs:
           python-version: "3.12"
           cache: "pip"
 
-      - name: Cache ffmpeg binary
-        id: cache-ffmpeg
-        uses: actions/cache@v4
-        with:
-          path: /usr/local/bin/ffmpeg-static
-          key: ffmpeg-static-v2-${{ runner.os }}-${{ runner.arch }}
-
       - name: Install system dependencies (ffmpeg)
         run: |
-          mkdir -p /usr/local/bin/ffmpeg-static
-          if [ ! -x /usr/local/bin/ffmpeg-static/ffmpeg ] || [ ! -x /usr/local/bin/ffmpeg-static/ffprobe ]; then
-            ARCH=$(uname -m)
-            if [ "$ARCH" = "x86_64" ]; then
-              URL="https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz"
-            elif [ "$ARCH" = "aarch64" ]; then
-              URL="https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-arm64-static.tar.xz"
-            else
-              URL=""
-            fi
-
-            if [ -n "$URL" ]; then
-              curl -fsSL "$URL" -o /tmp/ffmpeg.tar.xz
-              tar -xf /tmp/ffmpeg.tar.xz -C /tmp
-              FF_DIR=$(find /tmp -maxdepth 1 -type d -name "ffmpeg-*-static" | head -n 1)
-              cp "$FF_DIR/ffmpeg" /usr/local/bin/ffmpeg-static/ffmpeg
-              cp "$FF_DIR/ffprobe" /usr/local/bin/ffmpeg-static/ffprobe
-              chmod +x /usr/local/bin/ffmpeg-static/ffmpeg /usr/local/bin/ffmpeg-static/ffprobe
-              rm -rf /tmp/ffmpeg.tar.xz "$FF_DIR"
-            else
-              sudo apt-get update
-              sudo apt-get install -y ffmpeg
-              cp "$(command -v ffmpeg)" /usr/local/bin/ffmpeg-static/ffmpeg
-              if command -v ffprobe >/dev/null 2>&1; then
-                cp "$(command -v ffprobe)" /usr/local/bin/ffmpeg-static/ffprobe
-              fi
-            fi
-          fi
-
-          sudo cp /usr/local/bin/ffmpeg-static/ffmpeg /usr/local/bin/ffmpeg
-          sudo cp /usr/local/bin/ffmpeg-static/ffprobe /usr/local/bin/ffmpeg
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
           ffmpeg -version | head -n 1
           ffprobe -version | head -n 1
 
