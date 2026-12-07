@@ -1352,6 +1352,30 @@ def _format_x_error(exc):
     return " | ".join(parts)
 
 
+def _fit_tweet_280(body_lines, footer_text):
+    footer = (footer_text or "").strip()
+    max_body = 280 - len(footer) - (2 if footer else 0)
+    if max_body < 40:
+        return footer[:280]
+
+    kept = []
+    for line in body_lines:
+        clean_line = re.sub(r"\s+", " ", str(line or "")).strip()
+        if not clean_line:
+            continue
+        trial = "\n".join(kept + [clean_line])
+        if len(trial) <= max_body:
+            kept.append(clean_line)
+        else:
+            break
+
+    body = "\n".join(kept).strip()
+    if not body and body_lines:
+        first = re.sub(r"\s+", " ", str(body_lines[0] or "")).strip()
+        body = first[: max(1, max_body - 1)].rstrip() + "…"
+    return f"{body}\n\n{footer}".strip() if footer else body
+
+
 def dispatch_x_draft_to_telegram(tweet_text, context_label="X POST"):
     if not TIKTOK_DRAFT_CHAT_ID:
         return False
@@ -1512,15 +1536,24 @@ def publish_tp_win_to_x(win_info):
     be_active = bool(win_info.get("breakeven_active", False))
     init_sl = win_info.get("initial_sl")
     target_val = tp2 if tp_num == 2 else tp3
+    rr_val = calc_rr(entry, init_sl if init_sl is not None else sl, target_val)
+
+    vol_ratio = float(win_info.get("vol_ratio") or 1.0)
+    rsi_val = float(win_info.get("rsi") or 50.0)
+    adx_raw = win_info.get("adx")
+    adx_part = f" | ADX {float(adx_raw):.0f}" if pd.notna(adx_raw) else ""
 
     clean_symbol = symbol.split("/")[0].upper()
     tg_link = clean_url(TG_CHANNEL_URL) or "https://t.me/CryptoSignalRadar2026"
-    tweet_text = (
-        f"${clean_symbol} {direction} — TP{tp_num} hit (+{profit_pct:.2f}%) on {TIMEFRAME}\n\n"
-        f"Entry: {fmt_price(entry)} | TP{tp_num}: {fmt_price(target_val)}\n"
-        f"Real-time alerts & full logs: {tg_link}\n"
-        f"#Crypto #Trading #CryptoTrading"
-    )[:280]
+    side_icon = "🟢" if direction == "LONG" else "🔴"
+
+    body_lines = [
+        f"{side_icon} ${clean_symbol} {direction}: +{profit_pct:.2f}% (TP{tp_num} hit on {TIMEFRAME})",
+        f"Trigger: Vol x{vol_ratio:.1f} + 1H trend (RSI {rsi_val:.0f}{adx_part})",
+        f"Plan: {fmt_price(entry)} → {fmt_price(target_val)} (R:R 1:{rr_val:.1f}, SL at BE)",
+        f"Real-time scanner & full logs: {tg_link}",
+    ]
+    tweet_text = _fit_tweet_280(body_lines, "#Crypto #Trading")
 
     dispatch_x_draft_to_telegram(tweet_text, context_label=f"${clean_symbol} TP{tp_num}")
 
@@ -1573,16 +1606,45 @@ def publish_tp_win_to_x(win_info):
 
 
 def publish_digest_to_x(digest_html_text):
-    clean_txt = strip_html_tags(digest_html_text).strip()
+    raw_lines = [ln.strip() for ln in strip_html_tags(digest_html_text).splitlines() if ln.strip()]
     tg_link = clean_url(TG_CHANNEL_URL) or "https://t.me/CryptoSignalRadar2026"
-    footer = f"\n\nLive alerts & logs: {tg_link}\n#Crypto #Trading #Bitcoin"
 
-    max_body_len = 280 - len(footer)
-    body_part = clean_txt
-    if len(body_part) > max_body_len:
-        body_part = body_part[: max_body_len - 1].rstrip() + "…"
+    btc_line = next((ln.replace("₿ ", "") for ln in raw_lines if "BTC:" in ln), "")
+    eth_line = next((ln.replace("Ξ ", "") for ln in raw_lines if "ETH:" in ln), "")
+    stats_line = next((ln for ln in raw_lines if ln.startswith("TP1 Hit:")), "")
 
-    tweet_text = body_part + footer
+    gainers = []
+    losers = []
+    mode = None
+    for ln in raw_lines:
+        if "Top Gainers" in ln:
+            mode = "gain"
+            continue
+        if "Top Losers" in ln:
+            mode = "lose"
+            continue
+        if ln.startswith(("Published Signals", "TP1 Hit", "TP2 Hit", "TP3 Hit", "BE:", "Top 24h Move:")):
+            mode = None
+            continue
+        m = re.match(r"^[🟢🔴]?\s*#?([A-Z0-9]+):\s*([+-]?\d+(?:\.\d+)?)%$", ln)
+        if m and mode == "gain" and len(gainers) < 3:
+            gainers.append(f"${m.group(1)} {m.group(2)}%")
+        elif m and mode == "lose" and len(losers) < 3:
+            losers.append(f"${m.group(1)} {m.group(2)}%")
+
+    body_lines = ["📡 CRYPTO MOMENTUM SCAN (UTC)"]
+    majors_pair = " | ".join([x for x in (btc_line, eth_line) if x])
+    if majors_pair:
+        body_lines.append(majors_pair)
+    if gainers:
+        body_lines.append("Liquidity leaders (24h): " + ", ".join(gainers))
+    if losers:
+        body_lines.append("Weakest majors (24h): " + ", ".join(losers))
+    if stats_line:
+        body_lines.append(f"24h Scanner {stats_line}")
+    body_lines.append(f"Live 15m setups & entries: {tg_link}")
+
+    tweet_text = _fit_tweet_280(body_lines, "#Crypto #Trading")
     dispatch_x_draft_to_telegram(tweet_text, context_label="DIGEST")
 
     if not ENABLE_X_AUTO_POST:
