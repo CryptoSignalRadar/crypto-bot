@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -51,6 +52,24 @@ X_ACCESS_TOKEN = (os.environ.get("X_ACCESS_TOKEN") or "").strip()
 X_ACCESS_TOKEN_SECRET = (os.environ.get("X_ACCESS_TOKEN_SECRET") or "").strip()
 ENABLE_X_AUTO_POST = False
 X_VIDEO_MIN_PROFIT_PCT = 3.5
+
+# OKX live execution settings ($100 account, $10 fixed margin, 10x isolated leverage)
+OKX_API_KEY = (os.environ.get("OKX_API_KEY") or "").strip()
+OKX_SECRET_KEY = (os.environ.get("OKX_SECRET_KEY") or "").strip()
+OKX_PASSPHRASE = (os.environ.get("OKX_PASSPHRASE") or "").strip()
+OKX_AUTO_TRADE_DEFAULT = True
+ENABLE_OKX_AUTO_TRADE = (
+    (os.environ.get("ENABLE_AUTO_TRADE") or ("true" if OKX_AUTO_TRADE_DEFAULT else "false"))
+    .strip()
+    .lower()
+    in ("1", "true", "yes", "on")
+)
+OKX_MARGIN_USD = float(os.environ.get("OKX_MARGIN_USD") or "10.0")
+OKX_LEVERAGE = int(float(os.environ.get("OKX_LEVERAGE") or "10"))
+OKX_MARGIN_MODE = (os.environ.get("OKX_MARGIN_MODE") or "isolated").strip().lower()
+OKX_MAX_OPEN_POSITIONS = int(float(os.environ.get("OKX_MAX_OPEN_POSITIONS") or "3"))
+OKX_TP1_CLOSE_RATIO = 0.34
+OKX_TP2_CLOSE_RATIO = 0.33
 
 # Voiceover settings: English for X, energetic Russian voice for TikTok with fallback
 TTS_VOICE = "en-US-AndrewNeural"
@@ -182,6 +201,281 @@ EDUCATIONAL_CARDS = [
 ]
 
 exchange = ccxt.okx({"options": {"defaultType": "swap"}, "enableRateLimit": True})
+
+
+def _build_trading_exchange():
+    if not ENABLE_OKX_AUTO_TRADE:
+        return None
+    if not (OKX_API_KEY and OKX_SECRET_KEY and OKX_PASSPHRASE):
+        print("OKX auto-trade enabled, but OKX_API_KEY / OKX_SECRET_KEY / OKX_PASSPHRASE are missing.")
+        return None
+    return ccxt.okx({
+        "apiKey": OKX_API_KEY,
+        "secret": OKX_SECRET_KEY,
+        "password": OKX_PASSPHRASE,
+        "options": {"defaultType": "swap"},
+        "enableRateLimit": True,
+    })
+
+
+trading_exchange = _build_trading_exchange()
+
+
+def _get_free_usdt_balance(tx):
+    bal = tx.fetch_balance({"type": "swap"})
+    usdt = bal.get("USDT") or {}
+    free_val = usdt.get("free")
+    if free_val is None:
+        free_val = (bal.get("free") or {}).get("USDT", 0.0)
+    return float(free_val or 0.0)
+
+
+def _count_open_swap_positions(tx):
+    positions = tx.fetch_positions()
+    count = 0
+    for pos in (positions or []):
+        contracts = abs(float(pos.get("contracts") or 0.0))
+        if contracts > 0:
+            count += 1
+    return count
+
+
+def _ensure_margin_and_leverage(tx, symbol, leverage=OKX_LEVERAGE, margin_mode=OKX_MARGIN_MODE):
+    try:
+        tx.set_margin_mode(margin_mode, symbol=symbol, params={"lever": str(leverage)})
+    except Exception as e:
+        msg = str(e).lower()
+        if "no modification necessary" not in msg and "same" not in msg:
+            print(f"OKX margin mode warning for {symbol}: {e}")
+    try:
+        tx.set_leverage(leverage, symbol=symbol, params={"mgnMode": margin_mode})
+    except Exception as e:
+        msg = str(e).lower()
+        if "no modification necessary" not in msg and "same" not in msg:
+            print(f"OKX leverage warning for {symbol}: {e}")
+
+
+def _calc_contracts_for_margin(tx, symbol, entry_price, margin_usd=OKX_MARGIN_USD, leverage=OKX_LEVERAGE):
+    market = tx.market(symbol)
+    contract_size = float(market.get("contractSize") or 1.0)
+    notional_usd = float(margin_usd) * float(leverage)
+    unit_value = max(float(entry_price) * contract_size, 1e-12)
+    raw_contracts = notional_usd / unit_value
+    min_amt = float(((market.get("limits") or {}).get("amount") or {}).get("min") or 0.0)
+    if min_amt > 0 and raw_contracts < min_amt:
+        return 0.0
+    amt_str = tx.amount_to_precision(symbol, raw_contracts)
+    contracts = float(amt_str)
+    if min_amt > 0 and contracts < min_amt:
+        contracts = float(tx.amount_to_precision(symbol, math.ceil(min_amt / max(contract_size, 1e-12)) * contract_size))
+    return contracts
+
+
+def _place_stop_loss_order(tx, symbol, direction, amount, stop_price):
+    close_side = "sell" if direction == "LONG" else "buy"
+    px_str = tx.price_to_precision(symbol, float(stop_price))
+    amt_str = tx.amount_to_precision(symbol, float(amount))
+    params = {
+        "tdMode": OKX_MARGIN_MODE,
+        "reduceOnly": True,
+        "stopLossPrice": float(px_str),
+        "slTriggerPx": str(px_str),
+        "slOrdPx": "-1",
+    }
+    try:
+        order = tx.create_order(symbol, "market", close_side, float(amt_str), None, params)
+        return (order or {}).get("id")
+    except Exception as e:
+        print(f"OKX SL order error for {symbol} @ {px_str}: {e}")
+        return None
+
+
+def _cancel_order_safe(tx, order_id, symbol):
+    if not order_id:
+        return
+    try:
+        tx.cancel_order(str(order_id), symbol=symbol, params={"ordType": "conditional"})
+    except Exception:
+        try:
+            tx.cancel_order(str(order_id), symbol=symbol)
+        except Exception:
+            pass
+
+
+def execute_okx_entry_for_signal(sig, markets=None):
+    tx = trading_exchange
+    if tx is None:
+        return None
+    symbol = sig["symbol"]
+    direction = sig["direction"]
+    entry = float(sig["entry"])
+    sl = float(sig["sl"])
+    if not is_valid_crypto_perp(symbol, (markets or {}).get(symbol), require_major=False):
+        return None
+
+    try:
+        if not tx.markets:
+            tx.load_markets()
+        if symbol not in tx.markets:
+            print(f"OKX trading market not found for {symbol}; skipping auto-trade.")
+            return None
+
+        open_count = _count_open_swap_positions(tx)
+        if open_count >= OKX_MAX_OPEN_POSITIONS:
+            print(f"OKX max open positions reached ({open_count}/{OKX_MAX_OPEN_POSITIONS}); skipping {symbol}.")
+            return None
+
+        free_usdt = _get_free_usdt_balance(tx)
+        if free_usdt < OKX_MARGIN_USD:
+            print(f"OKX insufficient free USDT ({free_usdt:.2f} < {OKX_MARGIN_USD:.2f}); skipping {symbol}.")
+            return None
+
+        _ensure_margin_and_leverage(tx, symbol, leverage=OKX_LEVERAGE, margin_mode=OKX_MARGIN_MODE)
+        contracts = _calc_contracts_for_margin(tx, symbol, entry, margin_usd=OKX_MARGIN_USD, leverage=OKX_LEVERAGE)
+        if contracts <= 0:
+            print(f"OKX calculated contract size is 0 for {symbol} with ${OKX_MARGIN_USD} margin; skipping.")
+            return None
+
+        side = "buy" if direction == "LONG" else "sell"
+        order = tx.create_order(
+            symbol,
+            "market",
+            side,
+            contracts,
+            None,
+            {"tdMode": OKX_MARGIN_MODE},
+        )
+        order_id = (order or {}).get("id")
+        avg_px = float((order or {}).get("average") or (order or {}).get("price") or entry)
+        filled_amt = float((order or {}).get("filled") or contracts)
+        if filled_amt <= 0:
+            filled_amt = contracts
+
+        sl_order_id = _place_stop_loss_order(tx, symbol, direction, filled_amt, sl)
+        print(
+            f"OKX LIVE ENTRY: {symbol} {direction} | margin=${OKX_MARGIN_USD:.2f} x{OKX_LEVERAGE} "
+            f"| qty={filled_amt} @ ~{fmt_price(avg_px)} | order_id={order_id} | sl_id={sl_order_id}"
+        )
+        return {
+            "enabled": True,
+            "symbol": symbol,
+            "direction": direction,
+            "margin_usd": float(OKX_MARGIN_USD),
+            "leverage": int(OKX_LEVERAGE),
+            "entry_order_id": order_id,
+            "entry_price": avg_px,
+            "initial_contracts": filled_amt,
+            "remaining_contracts": filled_amt,
+            "sl_order_id": sl_order_id,
+            "tp1_taken": False,
+            "tp2_taken": False,
+            "closed_on_okx": False,
+        }
+    except Exception as e:
+        print(f"OKX entry execution failed for {symbol}: {e}")
+        return None
+
+
+def _close_partial_on_okx(tx, symbol, direction, ratio, trade_rec):
+    rem = float(trade_rec.get("remaining_contracts") or 0.0)
+    if rem <= 0:
+        return 0.0
+    raw_qty = rem * float(ratio)
+    amt_str = tx.amount_to_precision(symbol, raw_qty)
+    qty = float(amt_str)
+    if qty <= 0 or qty > rem:
+        qty = float(tx.amount_to_precision(symbol, rem))
+    if qty <= 0:
+        return 0.0
+    close_side = "sell" if direction == "LONG" else "buy"
+    tx.create_order(symbol, "market", close_side, qty, None, {"tdMode": OKX_MARGIN_MODE, "reduceOnly": True})
+    new_rem = max(0.0, float(tx.amount_to_precision(symbol, max(0.0, rem - qty))))
+    trade_rec["remaining_contracts"] = new_rem
+    if new_rem <= 0:
+        trade_rec["closed_on_okx"] = True
+        _cancel_order_safe(tx, trade_rec.get("sl_order_id"), symbol)
+        trade_rec["sl_order_id"] = None
+    return qty
+
+
+def sync_okx_trade_on_tp1(sig_rec, entry_price):
+    trade_rec = sig_rec.get("okx_trade")
+    if not isinstance(trade_rec, dict) or not trade_rec.get("enabled") or trade_rec.get("closed_on_okx"):
+        return trade_rec
+    tx = trading_exchange
+    if tx is None:
+        return trade_rec
+
+    symbol = sig_rec["symbol"]
+    direction = sig_rec["direction"]
+    updated_trade = dict(trade_rec)
+    try:
+        if not tx.markets:
+            tx.load_markets()
+        if not updated_trade.get("tp1_taken"):
+            closed_qty = _close_partial_on_okx(tx, symbol, direction, OKX_TP1_CLOSE_RATIO, updated_trade)
+            updated_trade["tp1_taken"] = True
+            print(f"OKX TP1 partial close: {symbol} qty={closed_qty}, rem={updated_trade.get('remaining_contracts')}")
+
+        rem = float(updated_trade.get("remaining_contracts") or 0.0)
+        if rem > 0 and not updated_trade.get("closed_on_okx"):
+            _cancel_order_safe(tx, updated_trade.get("sl_order_id"), symbol)
+            new_sl_id = _place_stop_loss_order(tx, symbol, direction, rem, float(entry_price))
+            updated_trade["sl_order_id"] = new_sl_id
+            print(f"OKX SL moved to breakeven ({fmt_price(entry_price)}) for {symbol}, rem={rem}")
+    except Exception as e:
+        print(f"OKX TP1/BE sync error for {symbol}: {e}")
+    return updated_trade
+
+
+def sync_okx_trade_on_tp2_or_tp3(sig_rec, tp_num):
+    trade_rec = sig_rec.get("okx_trade")
+    if not isinstance(trade_rec, dict) or not trade_rec.get("enabled") or trade_rec.get("closed_on_okx"):
+        return trade_rec
+    tx = trading_exchange
+    if tx is None:
+        return trade_rec
+
+    symbol = sig_rec["symbol"]
+    direction = sig_rec["direction"]
+    updated_trade = dict(trade_rec)
+    try:
+        if not tx.markets:
+            tx.load_markets()
+        if tp_num == 2 and not updated_trade.get("tp2_taken"):
+            rem = float(updated_trade.get("remaining_contracts") or 0.0)
+            base_qty = float(updated_trade.get("initial_contracts") or rem)
+            ratio = min(1.0, (base_qty * OKX_TP2_CLOSE_RATIO) / max(rem, 1e-12)) if rem > 0 else 0.0
+            closed_qty = _close_partial_on_okx(tx, symbol, direction, ratio, updated_trade)
+            updated_trade["tp2_taken"] = True
+            print(f"OKX TP2 partial close: {symbol} qty={closed_qty}, rem={updated_trade.get('remaining_contracts')}")
+        elif tp_num >= 3:
+            closed_qty = _close_partial_on_okx(tx, symbol, direction, 1.0, updated_trade)
+            updated_trade["remaining_contracts"] = 0.0
+            updated_trade["closed_on_okx"] = True
+            print(f"OKX TP3 full close: {symbol} qty={closed_qty}")
+    except Exception as e:
+        print(f"OKX TP{tp_num} sync error for {symbol}: {e}")
+    return updated_trade
+
+
+def sync_okx_trade_on_exit(sig_rec):
+    trade_rec = sig_rec.get("okx_trade")
+    if not isinstance(trade_rec, dict) or not trade_rec.get("enabled") or trade_rec.get("closed_on_okx"):
+        return trade_rec
+    tx = trading_exchange
+    if tx is None:
+        return trade_rec
+    symbol = sig_rec["symbol"]
+    updated_trade = dict(trade_rec)
+    try:
+        _cancel_order_safe(tx, updated_trade.get("sl_order_id"), symbol)
+        updated_trade["sl_order_id"] = None
+        updated_trade["remaining_contracts"] = 0.0
+        updated_trade["closed_on_okx"] = True
+    except Exception as e:
+        print(f"OKX exit cleanup error for {symbol}: {e}")
+    return updated_trade
 
 
 def http_request_with_retry(
@@ -572,7 +866,6 @@ def get_top_symbols(tickers, markets=None):
 
 
 def _spread_y_labels(ax, labels_spec):
-    """Avoid overlapping text badges on price axis when levels are close."""
     y_min, y_max = ax.get_ylim()
     span = max(abs(float(y_max) - float(y_min)), 1e-12)
     min_gap = span * 0.032
@@ -1784,6 +2077,7 @@ def send_telegram_signal(
     vol_ratio, rsi_val, adx_val, htf_text,
     binance_coins, bybit_coins, mexc_coins,
     okx_coins=None, rotation_idx=0, prior_signals=None,
+    trade_exec_note=None,
 ):
     if not is_valid_crypto_perp(symbol, require_major=False):
         return None
@@ -1811,6 +2105,8 @@ def send_telegram_signal(
         )
         reentry_block = f"♻️ <i>Asset shows a re-entry opportunity — ref: {ref_txt}</i>\n"
 
+    exec_block = f"🤖 <b>OKX Auto-Trade:</b> {trade_exec_note}\n\n" if trade_exec_note else "\n"
+
     caption = (
         f"{emoji} <b>SIGNAL: #{clean_symbol} ({direction})</b>\n"
         f"🧭 <i>{htf_text} (1H + ADX filter)</i>\n"
@@ -1821,7 +2117,7 @@ def send_telegram_signal(
         f"🎯 <b>TP1:</b> <code>{fmt_price(tp1)}</code> (<code>{pct_tp1:+.2f}%</code> | net R:R 1:{rr1:.1f})\n"
         f"🎯 <b>TP2:</b> <code>{fmt_price(tp2)}</code> (<code>{pct_tp2:+.2f}%</code> | net R:R 1:{rr2:.1f})\n"
         f"🎯 <b>TP3:</b> <code>{fmt_price(tp3)}</code> (<code>{pct_tp3:+.2f}%</code> | net R:R 1:{rr3:.1f})\n"
-        f"🛑 <b>SL:</b> <code>{fmt_price(sl)}</code> (<code>{pct_sl:+.2f}%</code>)\n\n"
+        f"🛑 <b>SL:</b> <code>{fmt_price(sl)}</code> (<code>{pct_sl:+.2f}%</code>){exec_block}"
         f"<i>⚠️ Not financial advice (est. fee buffer {FEE_BUFFER_PCT:.2f}%/side). Risk 1–2% per trade.</i>"
     )
 
@@ -2440,22 +2736,25 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
         )
 
         if hit_tp3_before:
+            synced_okx = sync_okx_trade_on_tp2_or_tp3(sig_rec, 3)
             reported_events.update(["tp1", "tp2", "tp3"])
-            signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events), "closed": True}
+            signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx, "reported": sorted(reported_events), "closed": True}
             save_json_state(SIGNALS_STATE_FILE, signals_state)
             continue
 
         active_sl = entry if hit_tp1_before else initial_sl
         if hit_tp1_before and (not sig_rec.get("breakeven_active") or abs(current_sl - entry) > 1e-12):
             sig_rec = _apply_breakeven_on_tp1(sig_rec, entry, initial_sl)
-            signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
+            synced_okx = sync_okx_trade_on_tp1(sig_rec, entry)
+            signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx, "reported": sorted(reported_events)}
             save_json_state(SIGNALS_STATE_FILE, signals_state)
 
         if not sub.empty:
             sl_before = float(sub["low"].min()) <= initial_sl if is_long else float(sub["high"].max()) >= initial_sl
             if sl_before and not hit_tp1_before:
+                synced_okx = sync_okx_trade_on_exit(sig_rec)
                 reported_events.add("sl")
-                signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events), "closed": True}
+                signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx, "reported": sorted(reported_events), "closed": True}
                 save_json_state(SIGNALS_STATE_FILE, signals_state)
                 continue
 
@@ -2464,17 +2763,19 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
             if hit_tp1_before:
                 if "be" not in reported_events:
                     if send_breakeven_report(symbol, direction, entry, reply_msg_id, related_msg_ids=symbol_msg_ids):
+                        synced_okx = sync_okx_trade_on_exit(sig_rec)
                         reports_sent += 1
                         reported_events.add("be")
-                        signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events), "closed": True}
+                        signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx, "reported": sorted(reported_events), "closed": True}
                         save_json_state(SIGNALS_STATE_FILE, signals_state)
                         print(f"Breakeven report sent: {symbol} (signal msg_id={reply_msg_id})")
                 continue
             elif "sl" not in reported_events:
                 if send_sl_report(symbol, direction, entry, initial_sl, reply_msg_id, related_msg_ids=symbol_msg_ids):
+                    synced_okx = sync_okx_trade_on_exit(sig_rec)
                     reports_sent += 1
                     reported_events.add("sl")
-                    signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events), "closed": True}
+                    signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx, "reported": sorted(reported_events), "closed": True}
                     save_json_state(SIGNALS_STATE_FILE, signals_state)
                     print(f"SL report sent: {symbol} (signal msg_id={reply_msg_id})")
                 continue
@@ -2493,6 +2794,9 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
                     updated_rec = {**sig_rec, "reported": sorted(reported_events)}
                     if lvl_num >= 1:
                         updated_rec = _apply_breakeven_on_tp1(updated_rec, entry, initial_sl)
+                        updated_rec["okx_trade"] = sync_okx_trade_on_tp1(updated_rec, entry)
+                    if lvl_num >= 2:
+                        updated_rec["okx_trade"] = sync_okx_trade_on_tp2_or_tp3(updated_rec, lvl_num)
                     if lvl_num >= 3:
                         updated_rec["closed"] = True
                     signals_state[sig_key] = updated_rec
@@ -2541,6 +2845,19 @@ def run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols):
             print(f"[FAIL] Channel access error ({CHANNEL_ID}): {chat_resp.status_code} {chat_resp.text}")
     except Exception as e:
         print(f"[FAIL] CHANNEL_ID check error: {e}")
+
+    if ENABLE_OKX_AUTO_TRADE and trading_exchange is not None:
+        try:
+            free_usdt = _get_free_usdt_balance(trading_exchange)
+            open_pos = _count_open_swap_positions(trading_exchange)
+            print(
+                f"[OK] OKX Auto-Trade ready (margin=${OKX_MARGIN_USD:.2f}, lev={OKX_LEVERAGE}x, "
+                f"mode={OKX_MARGIN_MODE}, free_usdt=${free_usdt:.2f}, open_pos={open_pos})"
+            )
+        except Exception as e:
+            print(f"[WARN] OKX trading account check failed: {e}")
+    else:
+        print("[WARN] OKX Auto-Trade disabled or credentials missing")
 
     print("[OK] X (Twitter) API credentials configured" if (X_API_KEY and X_API_SECRET and X_ACCESS_TOKEN and X_ACCESS_TOKEN_SECRET) else "[WARN] X (Twitter) API credentials missing")
 
@@ -2724,6 +3041,17 @@ def analyze_market():
                 init_sl = float(existing.get("initial_sl") if existing.get("initial_sl") is not None else sig["sl"])
                 active_sl = float(sig["entry"]) if be_active else float(sig["sl"])
 
+                okx_trade_rec = existing.get("okx_trade")
+                trade_note = None
+                if not isinstance(okx_trade_rec, dict) or not okx_trade_rec.get("entry_order_id"):
+                    placed = execute_okx_entry_for_signal(sig, markets=markets)
+                    if placed:
+                        okx_trade_rec = placed
+                        trade_note = (
+                            f"<code>${placed['margin_usd']:.0f}</code> margin × <code>{placed['leverage']}x</code> "
+                            f"({OKX_MARGIN_MODE}) @ <code>{fmt_price(placed['entry_price'])}</code>"
+                        )
+
                 generate_chart(
                     sig["df"],
                     sig["symbol"],
@@ -2741,6 +3069,7 @@ def analyze_market():
                     sig["vol_ratio"], sig["rsi"], sig["adx"], sig["htf_text"],
                     binance_coins, bybit_coins, mexc_coins,
                     okx_coins=okx_coins, rotation_idx=signals_sent, prior_signals=prior_sigs,
+                    trade_exec_note=trade_note,
                 )
                 if msg_id is not None:
                     signals_sent += 1
@@ -2758,6 +3087,7 @@ def analyze_market():
                         "vol_ratio": float(sig["vol_ratio"]), "rsi": float(sig["rsi"]),
                         "adx": adx_num, "message_id": int(msg_id),
                         "reported": existing.get("reported", []),
+                        "okx_trade": okx_trade_rec,
                     }
                     save_json_state(SIGNALS_STATE_FILE, signals_state)
                     print(f"Signal sent: {sig['symbol']} (msg_id={msg_id})")
