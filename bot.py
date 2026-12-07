@@ -1728,9 +1728,11 @@ def render_fast_segment(spec, step_idx, seg_dur, fps, out_mp4, tmp_dir):
         frame.save(os.path.join(f_dir, f"f_{i:04d}.png"))
 
     cmd = [
-        "ffmpeg", "-y", "-framerate", str(anim_fps),
+        "ffmpeg", "-y",
+        "-framerate", str(anim_fps),
         "-i", os.path.join(f_dir, "f_%04d.png"),
-        "-vf", f"fps={fps},format=yuv420p",
+        "-r", str(fps),
+        "-filter:v", f"fps={fps},format=yuv420p",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
         "-t", str(seg_dur), out_mp4,
     ]
