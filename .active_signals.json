@@ -600,5 +600,45 @@
       "tp3"
     ],
     "okx_trade": null
+  },
+  "AR/USDT:USDT:SHORT:1796717700000": {
+    "symbol": "AR/USDT:USDT",
+    "direction": "SHORT",
+    "candle_ts": 1796717700000,
+    "published_at": 1796718652.064965,
+    "entry": 1.908,
+    "tp1": 1.891989,
+    "tp2": 1.879981,
+    "tp3": 1.865971,
+    "sl": 1.925991,
+    "initial_sl": 1.925991,
+    "breakeven_active": false,
+    "closed": false,
+    "vol_ratio": 2.582630258756474,
+    "rsi": 49.65156883698544,
+    "adx": 35.773249410312566,
+    "message_id": 339,
+    "reported": [],
+    "okx_trade": null
+  },
+  "ZETA/USDT:USDT:LONG:1796717700000": {
+    "symbol": "ZETA/USDT:USDT",
+    "direction": "LONG",
+    "candle_ts": 1796717700000,
+    "published_at": 1796718652.064965,
+    "entry": 0.08907,
+    "tp1": 0.099132,
+    "tp2": 0.106678,
+    "tp3": 0.115483,
+    "sl": 0.077764,
+    "initial_sl": 0.077764,
+    "breakeven_active": false,
+    "closed": false,
+    "vol_ratio": 2.143596441748116,
+    "rsi": 71.96467927901192,
+    "adx": 53.74490587571425,
+    "message_id": 340,
+    "reported": [],
+    "okx_trade": null
   }
 }
