@@ -772,7 +772,7 @@
       "entry_order_id": "4168115920055332866",
       "entry_price": 5.761758620689656,
       "initial_contracts": 17.4,
-      "remaining_contracts": 11.5,
+      "remaining_contracts": 0.1,
       "sl_order_id": "4168261204605431809",
       "be_stop_price": 5.766976,
       "tp1_taken": true,
@@ -827,12 +827,14 @@
     "sl": 2.971244,
     "initial_sl": 2.971244,
     "breakeven_active": false,
-    "closed": false,
+    "closed": true,
     "vol_ratio": 6.097904306316691,
     "rsi": 71.32479619308248,
     "adx": 20.403091360815967,
     "message_id": 352,
-    "reported": [],
+    "reported": [
+      "sl"
+    ],
     "okx_trade": {
       "enabled": true,
       "symbol": "NEAR/USDT:USDT",
@@ -842,12 +844,12 @@
       "entry_order_id": "4168159169235152897",
       "entry_price": 3.026,
       "initial_contracts": 3.3,
-      "remaining_contracts": 3.3,
-      "sl_order_id": "4168159181012758529",
+      "remaining_contracts": 0.0,
+      "sl_order_id": null,
       "be_stop_price": null,
       "tp1_taken": false,
       "tp2_taken": false,
-      "closed_on_okx": false
+      "closed_on_okx": true
     }
   }
 }
