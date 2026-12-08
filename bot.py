@@ -78,6 +78,8 @@ OKX_TP2_TRAIL_TP1_CUSHION_PCT = float(os.environ.get("OKX_TP2_TRAIL_TP1_CUSHION_
 OKX_FALLBACK_SL_BUFFER_PCT = float(os.environ.get("OKX_FALLBACK_SL_BUFFER_PCT") or "0.60")
 # Place real reduceOnly conditional TP orders on OKX for TP1, TP2, TP3
 OKX_PLACE_EXCHANGE_TP_ORDERS = True
+# Prevent stacking multiple open entries on the same symbol while a position is still active
+PREVENT_REENTRY_WHILE_OPEN = True
 
 # Voiceover settings: English for X, energetic Russian voice for TikTok with fallback
 TTS_VOICE = "en-US-AndrewNeural"
@@ -100,7 +102,8 @@ MIN_RSI_SHORT = 31.0
 REQUIRE_HTF_TREND = True
 REQUIRE_ADX_FILTER = True
 MIN_ADX = 17.5
-MAX_SIGNALS_PER_RUN = 3
+# Pick only the single highest-probability setup per scan run to protect capital & margin
+MAX_SIGNALS_PER_RUN = 1
 
 # Scenario B: quiet 24h movers & early volume watch layer (disabled in main channel to keep feed clean)
 ENABLE_SCENARIO_B_WATCH = False
@@ -248,6 +251,61 @@ def _count_open_swap_positions(tx):
         if contracts > 0:
             count += 1
     return count
+
+
+def _get_live_open_symbols(tx):
+    open_syms = set()
+    if tx is None:
+        return open_syms
+    try:
+        positions = tx.fetch_positions() or []
+        for pos in positions:
+            contracts = abs(float(pos.get("contracts") or 0.0))
+            if contracts > 0 and pos.get("symbol"):
+                open_syms.add(str(pos["symbol"]))
+    except Exception:
+        pass
+    return open_syms
+
+
+def has_active_position_for_symbol(signals_state, symbol, live_open_symbols=None):
+    if not PREVENT_REENTRY_WHILE_OPEN:
+        return False
+    sym_str = str(symbol or "")
+    if live_open_symbols and sym_str in live_open_symbols:
+        return True
+    for rec in (signals_state or {}).values():
+        if not isinstance(rec, dict) or str(rec.get("symbol") or "") != sym_str:
+            continue
+        if bool(rec.get("closed")):
+            continue
+        reported = set(rec.get("reported") or [])
+        if "tp3" in reported or "be" in reported or ("sl" in reported and "tp1" not in reported):
+            continue
+        tr = rec.get("okx_trade") or {}
+        if isinstance(tr, dict) and tr.get("enabled") and not tr.get("closed_on_okx"):
+            if float(tr.get("remaining_contracts") or 0.0) > 0:
+                return True
+        if rec.get("message_id"):
+            return True
+    return False
+
+
+def calc_signal_quality_score(sig):
+    vol_ratio = max(0.0, float(sig.get("vol_ratio") or 1.0))
+    adx_raw = sig.get("adx")
+    adx_val = float(adx_raw) if pd.notna(adx_raw) else float(MIN_ADX)
+    rsi_val = float(sig.get("rsi") or 50.0)
+    entry = float(sig.get("entry") or 0.0)
+    tp1 = float(sig.get("tp1") or entry)
+    tp1_pct = abs((tp1 - entry) / entry) * 100.0 if entry > 0 else 0.0
+
+    # Reward strong volume & trend strength, healthy TP1 move, and non-extreme RSI
+    vol_score = min(vol_ratio, 6.0) * 1.35
+    adx_score = min(max(adx_val, 0.0), 60.0) * 0.08
+    tp1_score = min(tp1_pct, 4.0) * 0.65
+    rsi_penalty = max(0.0, abs(rsi_val - 55.0) - 12.0) * 0.04
+    return vol_score + adx_score + tp1_score - rsi_penalty
 
 
 def _ensure_margin_and_leverage(tx, symbol, leverage=OKX_LEVERAGE, margin_mode=OKX_MARGIN_MODE):
@@ -3403,7 +3461,8 @@ def run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols):
             print(
                 f"[OK] OKX Auto-Trade ready (margin=${OKX_MARGIN_USD:.2f}, min_req=${min_req:.2f}, "
                 f"lev={OKX_LEVERAGE}x, mode={OKX_MARGIN_MODE}, be_buf={OKX_BE_BUFFER_PCT:.2f}%, "
-                f"tp_orders={OKX_PLACE_EXCHANGE_TP_ORDERS}, free_usdt=${free_usdt:.2f}, open_pos={open_pos})"
+                f"tp_orders={OKX_PLACE_EXCHANGE_TP_ORDERS}, no_reentry={PREVENT_REENTRY_WHILE_OPEN}, "
+                f"max_per_run={MAX_SIGNALS_PER_RUN}, free_usdt=${free_usdt:.2f}, open_pos={open_pos})"
             )
         except Exception as e:
             print(f"[WARN] OKX trading account check failed: {e}")
@@ -3585,10 +3644,20 @@ def analyze_market():
             vol_snapshots.sort(key=lambda item: item[1], reverse=True)
             print("Top vol ratios (last closed 15m): " + ", ".join(f"{sym}:x{vr:.2f}" for sym, vr in vol_snapshots[:5]))
 
-        candidate_signals.sort(key=lambda item: item["vol_ratio"], reverse=True)
+        live_open_syms = _get_live_open_symbols(trading_exchange)
+        eligible_candidates = []
+        for c in candidate_signals:
+            if has_active_position_for_symbol(signals_state, c["symbol"], live_open_symbols=live_open_syms):
+                print(f"Skipping duplicate/re-entry candidate {c['symbol']} while position is active.")
+                continue
+            c_copy = dict(c)
+            c_copy["quality_score"] = calc_signal_quality_score(c_copy)
+            eligible_candidates.append(c_copy)
+
+        eligible_candidates.sort(key=lambda item: item["quality_score"], reverse=True)
         now_pub_ts = datetime.now(timezone.utc).timestamp()
 
-        for sig in candidate_signals[:MAX_SIGNALS_PER_RUN]:
+        for sig in eligible_candidates[:MAX_SIGNALS_PER_RUN]:
             try:
                 sig_key = f"{sig['symbol']}:{sig['direction']}:{sig['candle_ts']}"
                 prior_sigs = find_prior_signals_for_symbol(signals_state, sig["symbol"], exclude_key=sig_key)
@@ -3641,7 +3710,7 @@ def analyze_market():
                         "okx_trade": okx_trade_rec,
                     }
                     save_json_state(SIGNALS_STATE_FILE, signals_state)
-                    print(f"Signal sent: {sig['symbol']} (msg_id={msg_id})")
+                    print(f"Signal sent: {sig['symbol']} (score={sig['quality_score']:.2f}, msg_id={msg_id})")
             except Exception as e:
                 print(f"Signal send error {sig['symbol']}: {e}")
 
