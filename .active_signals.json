@@ -678,12 +678,13 @@
     "sl": 190.08,
     "initial_sl": 187.859421,
     "breakeven_active": true,
-    "closed": false,
+    "closed": true,
     "vol_ratio": 3.9731186270707735,
     "rsi": 70.16073226093502,
     "adx": 30.316645605472047,
     "message_id": 344,
     "reported": [
+      "be",
       "tp1"
     ],
     "okx_trade": {
@@ -751,15 +752,17 @@
     "tp1": 5.786615,
     "tp2": 5.818576,
     "tp3": 5.855864,
-    "sl": 5.696116,
+    "sl": 5.744,
     "initial_sl": 5.696116,
-    "breakeven_active": false,
+    "breakeven_active": true,
     "closed": false,
     "vol_ratio": 3.1785550813801646,
     "rsi": 71.28216675193104,
     "adx": 27.697483104551683,
     "message_id": 347,
-    "reported": [],
+    "reported": [
+      "tp1"
+    ],
     "okx_trade": {
       "enabled": true,
       "symbol": "AVAX/USDT:USDT",
@@ -769,10 +772,10 @@
       "entry_order_id": "4168115920055332866",
       "entry_price": 5.744,
       "initial_contracts": 17.4,
-      "remaining_contracts": 17.4,
-      "sl_order_id": "4168115931631611905",
-      "be_stop_price": null,
-      "tp1_taken": false,
+      "remaining_contracts": 11.4,
+      "sl_order_id": "4168261204605431809",
+      "be_stop_price": 5.766976,
+      "tp1_taken": true,
       "tp2_taken": false,
       "closed_on_okx": false
     }
