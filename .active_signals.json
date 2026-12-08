@@ -757,7 +757,7 @@
     "sl": 5.744,
     "initial_sl": 5.696116,
     "breakeven_active": true,
-    "closed": true,
+    "closed": false,
     "vol_ratio": 3.1785550813801646,
     "rsi": 71.28216675193104,
     "adx": 27.697483104551683,
@@ -775,12 +775,12 @@
       "entry_order_id": "4168115920055332866",
       "entry_price": 5.761758620689656,
       "initial_contracts": 17.4,
-      "remaining_contracts": 0.0,
-      "sl_order_id": null,
-      "be_stop_price": 5.766976,
+      "remaining_contracts": 0.1,
+      "sl_order_id": "4168702832939921409",
+      "be_stop_price": 5.7848056551724145,
       "tp1_taken": true,
       "tp2_taken": false,
-      "closed_on_okx": true
+      "closed_on_okx": false
     }
   },
   "ORDI/USDT:USDT:LONG:1796721300000": {
@@ -795,12 +795,14 @@
     "sl": 2.265921,
     "initial_sl": 2.265921,
     "breakeven_active": false,
-    "closed": false,
+    "closed": true,
     "vol_ratio": 2.318605048764511,
     "rsi": 68.14479262696749,
     "adx": 27.941539768662434,
     "message_id": 350,
-    "reported": [],
+    "reported": [
+      "sl"
+    ],
     "okx_trade": {
       "enabled": true,
       "symbol": "ORDI/USDT:USDT",
@@ -810,12 +812,12 @@
       "entry_order_id": "4168151132512481281",
       "entry_price": 2.274325581395349,
       "initial_contracts": 731.0,
-      "remaining_contracts": 731.0,
-      "sl_order_id": "4168151140867534849",
+      "remaining_contracts": 0.0,
+      "sl_order_id": null,
       "be_stop_price": null,
       "tp1_taken": false,
       "tp2_taken": false,
-      "closed_on_okx": false
+      "closed_on_okx": true
     }
   },
   "NEAR/USDT:USDT:LONG:1796722200000": {
@@ -934,9 +936,9 @@
     "tp1": 0.083148,
     "tp2": 0.091899,
     "tp3": 0.102108,
-    "sl": 0.058369,
+    "sl": 0.07148,
     "initial_sl": 0.058369,
-    "breakeven_active": false,
+    "breakeven_active": true,
     "closed": false,
     "vol_ratio": 1.9215614551834164,
     "rsi": 47.117375446957304,
@@ -952,10 +954,10 @@
       "entry_order_id": "4168622089467359233",
       "entry_price": 0.07148,
       "initial_contracts": 139.0,
-      "remaining_contracts": 139.0,
-      "sl_order_id": "4168622100976529409",
-      "be_stop_price": null,
-      "tp1_taken": false,
+      "remaining_contracts": 92.0,
+      "sl_order_id": "4168703139660984321",
+      "be_stop_price": 0.07176592,
+      "tp1_taken": true,
       "tp2_taken": false,
       "closed_on_okx": false
     }
