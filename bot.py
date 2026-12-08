@@ -72,6 +72,8 @@ OKX_TP1_CLOSE_RATIO = 0.34
 OKX_TP2_CLOSE_RATIO = 0.33
 # Buffer in profit direction on breakeven SL so exit fee doesn't eat remaining size
 OKX_BE_BUFFER_PCT = float(os.environ.get("OKX_BE_BUFFER_PCT") or "0.25")
+# Fallback distance from current market price if signal SL was already crossed before execution
+OKX_FALLBACK_SL_BUFFER_PCT = float(os.environ.get("OKX_FALLBACK_SL_BUFFER_PCT") or "0.60")
 
 # Voiceover settings: English for X, energetic Russian voice for TikTok with fallback
 TTS_VOICE = "en-US-AndrewNeural"
@@ -281,7 +283,34 @@ def calc_fee_protected_be_price(entry_price, direction, buffer_pct=OKX_BE_BUFFER
     return max(1e-12, entry_f * (1.0 - buf))
 
 
-def _place_stop_loss_order(tx, symbol, direction, amount, stop_price, is_breakeven=False):
+def _fetch_current_mark_or_last_price(tx, symbol, fallback_price=None):
+    try:
+        tkr = tx.fetch_ticker(symbol) or {}
+        for key in ("last", "mark", "close", "bid", "ask"):
+            val = tkr.get(key)
+            if val is not None and float(val) > 0:
+                return float(val)
+    except Exception:
+        pass
+    return float(fallback_price) if fallback_price and float(fallback_price) > 0 else None
+
+
+def _sanitize_stop_price_for_market(tx, symbol, direction, stop_price, ref_price, buf_pct=OKX_FALLBACK_SL_BUFFER_PCT):
+    px = float(stop_price)
+    if ref_price is None or float(ref_price) <= 0:
+        return px
+    cur = float(ref_price)
+    pad = max(0.001, float(buf_pct) / 100.0)
+    if direction == "LONG":
+        if px >= cur * (1.0 - 0.0005):
+            px = cur * (1.0 - pad)
+    else:
+        if px <= cur * (1.0 + 0.0005):
+            px = cur * (1.0 + pad)
+    return float(tx.price_to_precision(symbol, max(1e-12, px)))
+
+
+def _send_sl_order_attempt(tx, symbol, direction, amount, stop_price, is_breakeven=False):
     close_side = "sell" if direction == "LONG" else "buy"
     px_str = tx.price_to_precision(symbol, float(stop_price))
     amt_str = tx.amount_to_precision(symbol, float(amount))
@@ -302,16 +331,13 @@ def _place_stop_loss_order(tx, symbol, direction, amount, stop_price, is_breakev
             }
             if OKX_MARGIN_MODE == "isolated":
                 algo_params["posSide"] = "net"
-            try:
-                res = tx.privatePostTradeOrderAlgo(algo_params)
-                data_list = (res or {}).get("data") or []
-                first = data_list[0] if data_list else {}
-                s_code = str(first.get("sCode") or "0")
-                if s_code == "0" and first.get("algoId"):
-                    return str(first["algoId"])
-                print(f"OKX BE algo order rejected for {symbol} @ {px_str}: {res}")
-            except Exception as e:
-                print(f"OKX BE algo order error for {symbol} @ {px_str}: {e}")
+            res = tx.privatePostTradeOrderAlgo(algo_params)
+            data_list = (res or {}).get("data") or []
+            first = data_list[0] if data_list else {}
+            s_code = str(first.get("sCode") or "0")
+            if s_code == "0" and first.get("algoId"):
+                return str(first["algoId"]), None
+            raise RuntimeError(f"OKX BE algo rejected: {res}")
 
     params = {
         "tdMode": OKX_MARGIN_MODE,
@@ -320,12 +346,51 @@ def _place_stop_loss_order(tx, symbol, direction, amount, stop_price, is_breakev
             "triggerPrice": trig_px,
         },
     }
+    order = tx.create_order(symbol, "market", close_side, float(amt_str), None, params)
+    return (order or {}).get("id"), None
+
+
+def _place_stop_loss_order(tx, symbol, direction, amount, stop_price, is_breakeven=False, ref_price=None):
+    cur_px = _fetch_current_mark_or_last_price(tx, symbol, fallback_price=ref_price)
+    safe_stop = _sanitize_stop_price_for_market(tx, symbol, direction, stop_price, cur_px)
+
     try:
-        order = tx.create_order(symbol, "market", close_side, float(amt_str), None, params)
-        return (order or {}).get("id")
+        order_id, _ = _send_sl_order_attempt(tx, symbol, direction, amount, safe_stop, is_breakeven=is_breakeven)
+        return order_id
     except Exception as e:
-        print(f"OKX SL order error for {symbol} @ {px_str}: {e}")
+        err_str = str(e)
+        print(f"OKX SL order error for {symbol} @ {fmt_price(safe_stop)} (cur={cur_px}): {err_str}")
+        if "51053" in err_str or "higher than the primary order" in err_str.lower() or "lower than the primary order" in err_str.lower():
+            retry_px = _sanitize_stop_price_for_market(
+                tx,
+                symbol,
+                direction,
+                safe_stop,
+                cur_px or stop_price,
+                buf_pct=max(1.0, float(OKX_FALLBACK_SL_BUFFER_PCT) * 1.5),
+            )
+            try:
+                order_id, _ = _send_sl_order_attempt(tx, symbol, direction, amount, retry_px, is_breakeven=is_breakeven)
+                print(f"OKX SL order recovered for {symbol} @ {fmt_price(retry_px)} (sl_id={order_id})")
+                return order_id
+            except Exception as e2:
+                print(f"OKX SL retry also failed for {symbol} @ {fmt_price(retry_px)}: {e2}")
         return None
+
+
+def _emergency_close_unprotected_position(tx, symbol, direction, amount):
+    try:
+        amt_str = tx.amount_to_precision(symbol, float(amount))
+        qty = float(amt_str)
+        if qty <= 0:
+            return False
+        close_side = "sell" if direction == "LONG" else "buy"
+        tx.create_order(symbol, "market", close_side, qty, None, {"tdMode": OKX_MARGIN_MODE, "reduceOnly": True})
+        print(f"OKX EMERGENCY CLOSE: closed unprotected {symbol} {direction} qty={qty} after SL failure.")
+        return True
+    except Exception as e:
+        print(f"OKX EMERGENCY CLOSE failed for {symbol}: {e}")
+        return False
 
 
 def _cancel_order_safe(tx, order_id, symbol):
@@ -393,7 +458,14 @@ def execute_okx_entry_for_signal(sig, markets=None):
         if filled_amt <= 0:
             filled_amt = contracts
 
-        sl_order_id = _place_stop_loss_order(tx, symbol, direction, filled_amt, sl, is_breakeven=False)
+        sl_order_id = _place_stop_loss_order(
+            tx, symbol, direction, filled_amt, sl, is_breakeven=False, ref_price=avg_px
+        )
+        if not sl_order_id:
+            closed_ok = _emergency_close_unprotected_position(tx, symbol, direction, filled_amt)
+            if closed_ok:
+                return None
+
         print(
             f"OKX LIVE ENTRY: {symbol} {direction} | margin=${OKX_MARGIN_USD:.2f} x{OKX_LEVERAGE} "
             f"(free_usdt=${free_usdt:.2f}, buf_min=${required_usdt:.2f}) "
@@ -465,7 +537,9 @@ def sync_okx_trade_on_tp1(sig_rec, entry_price):
         if rem > 0 and not updated_trade.get("closed_on_okx"):
             base_entry = float(updated_trade.get("entry_price") or entry_price)
             be_target_px = calc_fee_protected_be_price(base_entry, direction, OKX_BE_BUFFER_PCT)
-            new_sl_id = _place_stop_loss_order(tx, symbol, direction, rem, be_target_px, is_breakeven=True)
+            new_sl_id = _place_stop_loss_order(
+                tx, symbol, direction, rem, be_target_px, is_breakeven=True, ref_price=base_entry
+            )
             if new_sl_id:
                 _cancel_order_safe(tx, updated_trade.get("sl_order_id"), symbol)
                 updated_trade["sl_order_id"] = new_sl_id
