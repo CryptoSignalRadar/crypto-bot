@@ -2618,6 +2618,7 @@ def send_breakeven_report(symbol, direction, entry, reply_to_message_id=None, re
     if not is_valid_crypto_perp(symbol, require_major=False):
         return False
     clean_symbol = symbol.split("/")[0].upper()
+    be_buf_px = calc_fee_protected_be_price(entry, direction, OKX_BE_BUFFER_PCT)
     related = [int(m) for m in (related_msg_ids or []) if m]
     use_reply = reply_to_message_id if len(related) <= 1 else None
     ref_line = _format_signal_ref_line(clean_symbol, direction, entry, reply_to_message_id, related)
@@ -2626,7 +2627,8 @@ def send_breakeven_report(symbol, direction, entry, reply_to_message_id=None, re
         f"🛡️ <b>BREAKEVEN UPDATE: #{clean_symbol} ({direction})</b>\n"
         f"{ref_line}\n\n"
         f"📌 <b>Status:</b> Price returned to protected breakeven stop after TP1.\n"
-        f"💰 <b>Entry:</b> <code>{fmt_price(entry)}</code>\n\n"
+        f"💰 <b>Entry:</b> <code>{fmt_price(entry)}</code>\n"
+        f"🛡️ <b>Protected SL (BE +{OKX_BE_BUFFER_PCT:.2f}% buf):</b> <code>{fmt_price(be_buf_px)}</code>\n\n"
         f"<i>Partial profit was locked at TP1 and remaining size exited on protective stop.</i>"
     )
     r = post_channel_message(text, reply_to_message_id=use_reply)
