@@ -17,7 +17,8 @@
       "tp1"
     ],
     "initial_sl": 128.126123,
-    "breakeven_active": true
+    "breakeven_active": true,
+    "okx_trade": null
   },
   "ENS/USDT:USDT:SHORT:1796411700000": {
     "symbol": "ENS/USDT:USDT",
@@ -40,7 +41,8 @@
       "tp3"
     ],
     "initial_sl": 3.09752,
-    "breakeven_active": true
+    "breakeven_active": true,
+    "okx_trade": null
   },
   "ENS/USDT:USDT:SHORT:1796413500000": {
     "symbol": "ENS/USDT:USDT",
@@ -63,7 +65,8 @@
       "tp1",
       "tp2",
       "tp3"
-    ]
+    ],
+    "okx_trade": null
   },
   "YFI/USDT:USDT:SHORT:1796413500000": {
     "symbol": "YFI/USDT:USDT",
@@ -83,7 +86,8 @@
     "message_id": 265,
     "reported": [
       "tp1"
-    ]
+    ],
+    "okx_trade": null
   },
   "AXS/USDT:USDT:SHORT:1796420700000": {
     "symbol": "AXS/USDT:USDT",
@@ -105,7 +109,8 @@
       "tp1",
       "tp2",
       "tp3"
-    ]
+    ],
+    "okx_trade": null
   },
   "VANA/USDT:USDT:SHORT:1796424300000": {
     "symbol": "VANA/USDT:USDT",
@@ -125,7 +130,8 @@
     "message_id": 274,
     "reported": [
       "be"
-    ]
+    ],
+    "okx_trade": null
   },
   "VVV/USDT:USDT:SHORT:1796424300000": {
     "symbol": "VVV/USDT:USDT",
@@ -145,7 +151,8 @@
     "message_id": 275,
     "reported": [
       "be"
-    ]
+    ],
+    "okx_trade": null
   },
   "SSV/USDT:USDT:SHORT:1796427900000": {
     "symbol": "SSV/USDT:USDT",
@@ -165,7 +172,8 @@
     "message_id": 279,
     "reported": [
       "be"
-    ]
+    ],
+    "okx_trade": null
   },
   "ETH/USDT:USDT:SHORT:1796462100000": {
     "symbol": "ETH/USDT:USDT",
@@ -189,7 +197,8 @@
       "tp1",
       "tp2",
       "tp3"
-    ]
+    ],
+    "okx_trade": null
   },
   "TRB/USDT:USDT:SHORT:1796462100000": {
     "symbol": "TRB/USDT:USDT",
@@ -210,7 +219,8 @@
     "reported": [
       "be",
       "tp1"
-    ]
+    ],
+    "okx_trade": null
   },
   "ENS/USDT:USDT:SHORT:1796462100000": {
     "symbol": "ENS/USDT:USDT",
@@ -233,7 +243,8 @@
       "tp1",
       "tp2",
       "tp3"
-    ]
+    ],
+    "okx_trade": null
   },
   "AXS/USDT:USDT:SHORT:1796465700000": {
     "symbol": "AXS/USDT:USDT",
@@ -255,7 +266,8 @@
       "be",
       "tp1",
       "tp2"
-    ]
+    ],
+    "okx_trade": null
   },
   "TRB/USDT:USDT:SHORT:1796465700000": {
     "symbol": "TRB/USDT:USDT",
@@ -277,7 +289,8 @@
       "be",
       "tp1",
       "tp2"
-    ]
+    ],
+    "okx_trade": null
   },
   "HYPE/USDT:USDT:SHORT:1796465700000": {
     "symbol": "HYPE/USDT:USDT",
@@ -297,7 +310,8 @@
     "message_id": 290,
     "reported": [
       "be"
-    ]
+    ],
+    "okx_trade": null
   },
   "NEAR/USDT:USDT:SHORT:1796523300000": {
     "symbol": "NEAR/USDT:USDT",
@@ -317,7 +331,8 @@
     "message_id": 304,
     "reported": [
       "sl"
-    ]
+    ],
+    "okx_trade": null
   },
   "LIT/USDT:USDT:SHORT:1796566500000": {
     "symbol": "LIT/USDT:USDT",
@@ -338,7 +353,8 @@
     "reported": [
       "be",
       "tp1"
-    ]
+    ],
+    "okx_trade": null
   },
   "AAVE/USDT:USDT:LONG:1796598000000": {
     "symbol": "AAVE/USDT:USDT",
@@ -358,7 +374,8 @@
     "message_id": 314,
     "reported": [
       "be"
-    ]
+    ],
+    "okx_trade": null
   },
   "SUI/USDT:USDT:LONG:1796632200000": {
     "symbol": "SUI/USDT:USDT",
@@ -379,7 +396,8 @@
     "reported": [
       "sl"
     ],
-    "closed": true
+    "closed": true,
+    "okx_trade": null
   },
   "LINK/USDT:USDT:LONG:1796632200000": {
     "symbol": "LINK/USDT:USDT",
@@ -400,7 +418,8 @@
     "reported": [
       "sl"
     ],
-    "closed": true
+    "closed": true,
+    "okx_trade": null
   },
   "SOL/USDT:USDT:LONG:1796632200000": {
     "symbol": "SOL/USDT:USDT",
@@ -421,7 +440,8 @@
     "reported": [
       "sl"
     ],
-    "closed": true
+    "closed": true,
+    "okx_trade": null
   },
   "BTC/USDT:USDT:LONG:1796655600000": {
     "symbol": "BTC/USDT:USDT",
@@ -670,12 +690,12 @@
       "entry_order_id": "4168067103759036421",
       "entry_price": 190.08,
       "initial_contracts": 5.2,
-      "remaining_contracts": 5.2,
+      "remaining_contracts": 0.0,
       "sl_order_id": null,
       "be_stop_price": null,
       "tp1_taken": false,
       "tp2_taken": false,
-      "closed_on_okx": false
+      "closed_on_okx": true
     }
   },
   "AAVE/USDT:USDT:LONG:1796719500000": {
@@ -705,12 +725,32 @@
       "entry_order_id": "4168067169794158593",
       "entry_price": 87.29,
       "initial_contracts": 11.4,
-      "remaining_contracts": 11.4,
+      "remaining_contracts": 0.0,
       "sl_order_id": null,
       "be_stop_price": null,
       "tp1_taken": false,
       "tp2_taken": false,
-      "closed_on_okx": false
+      "closed_on_okx": true
     }
+  },
+  "AVAX/USDT:USDT:LONG:1796720400000": {
+    "symbol": "AVAX/USDT:USDT",
+    "direction": "LONG",
+    "candle_ts": 1796720400000,
+    "published_at": 1796721527.072342,
+    "entry": 5.744,
+    "tp1": 5.786615,
+    "tp2": 5.818576,
+    "tp3": 5.855864,
+    "sl": 5.696116,
+    "initial_sl": 5.696116,
+    "breakeven_active": false,
+    "closed": false,
+    "vol_ratio": 3.1785550813801646,
+    "rsi": 71.28216675193104,
+    "adx": 27.697483104551683,
+    "message_id": 346,
+    "reported": [],
+    "okx_trade": null
   }
 }
