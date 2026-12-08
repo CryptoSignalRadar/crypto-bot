@@ -749,8 +749,23 @@
     "vol_ratio": 3.1785550813801646,
     "rsi": 71.28216675193104,
     "adx": 27.697483104551683,
-    "message_id": 346,
+    "message_id": 347,
     "reported": [],
-    "okx_trade": null
+    "okx_trade": {
+      "enabled": true,
+      "symbol": "AVAX/USDT:USDT",
+      "direction": "LONG",
+      "margin_usd": 10.0,
+      "leverage": 10,
+      "entry_order_id": "4168115920055332866",
+      "entry_price": 5.744,
+      "initial_contracts": 17.4,
+      "remaining_contracts": 17.4,
+      "sl_order_id": "4168115931631611905",
+      "be_stop_price": null,
+      "tp1_taken": false,
+      "tp2_taken": false,
+      "closed_on_okx": false
+    }
   }
 }
