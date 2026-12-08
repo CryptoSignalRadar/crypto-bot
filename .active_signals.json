@@ -658,12 +658,14 @@
     "sl": 0.077764,
     "initial_sl": 0.077764,
     "breakeven_active": false,
-    "closed": false,
+    "closed": true,
     "vol_ratio": 2.143596441748116,
     "rsi": 71.96467927901192,
     "adx": 53.74490587571425,
     "message_id": 340,
-    "reported": [],
+    "reported": [
+      "sl"
+    ],
     "okx_trade": null
   },
   "BCH/USDT:USDT:LONG:1796719500000": {
@@ -850,6 +852,41 @@
       "tp1_taken": false,
       "tp2_taken": false,
       "closed_on_okx": true
+    }
+  },
+  "AR/USDT:USDT:LONG:1796730300000": {
+    "symbol": "AR/USDT:USDT",
+    "direction": "LONG",
+    "candle_ts": 1796730300000,
+    "published_at": 1796731333.472453,
+    "entry": 1.924,
+    "tp1": 1.941895,
+    "tp2": 1.955316,
+    "tp3": 1.970975,
+    "sl": 1.903892,
+    "initial_sl": 1.903892,
+    "breakeven_active": false,
+    "closed": false,
+    "vol_ratio": 2.1630081176557923,
+    "rsi": 53.13709704018081,
+    "adx": 27.40075626111864,
+    "message_id": 356,
+    "reported": [],
+    "okx_trade": {
+      "enabled": true,
+      "symbol": "AR/USDT:USDT",
+      "direction": "LONG",
+      "margin_usd": 10.0,
+      "leverage": 10,
+      "entry_order_id": "4168431322924871681",
+      "entry_price": 1.924,
+      "initial_contracts": 519.0,
+      "remaining_contracts": 519.0,
+      "sl_order_id": "4168431334736031745",
+      "be_stop_price": null,
+      "tp1_taken": false,
+      "tp2_taken": false,
+      "closed_on_okx": false
     }
   }
 }
