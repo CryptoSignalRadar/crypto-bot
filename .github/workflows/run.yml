@@ -15,6 +15,7 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Checkout repository
@@ -30,15 +31,21 @@ jobs:
 
       - name: Install system dependencies (ffmpeg)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
+          START_TS=$(date +%s)
+          echo "Step start (UTC): $(date -u '+%Y-%m-%d %H:%M:%S')"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
           ffmpeg -version | head -n 1
           ffprobe -version | head -n 1
+          echo "Step finished in $(( $(date +%s) - START_TS ))s"
 
       - name: Install Python dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          START_TS=$(date +%s)
+          echo "Step start (UTC): $(date -u '+%Y-%m-%d %H:%M:%S')"
+          python -m pip install --upgrade pip -q
+          pip install -r requirements.txt -q
+          echo "Step finished in $(( $(date +%s) - START_TS ))s"
 
       - name: Run bot
         env:
@@ -62,18 +69,25 @@ jobs:
           TIKTOK_PRIVACY_LEVEL: ${{ secrets.TIKTOK_PRIVACY_LEVEL }}
           TIKTOK_TTS_VOICE: ${{ secrets.TIKTOK_TTS_VOICE }}
           TIKTOK_TTS_RATE: ${{ secrets.TIKTOK_TTS_RATE }}
-        run: python bot.py
+        run: |
+          START_TS=$(date +%s)
+          echo "Bot run start (UTC): $(date -u '+%Y-%m-%d %H:%M:%S')"
+          python bot.py
+          echo "Bot run finished in $(( $(date +%s) - START_TS ))s"
 
       - name: Persist state files
         if: always()
         run: |
+          START_TS=$(date +%s)
+          echo "Persist state start (UTC): $(date -u '+%Y-%m-%d %H:%M:%S')"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          STATE_FILES=".active_signals.json .last_digest_slot.txt .last_radar_ts.txt .last_24h_watch_ts.txt .last_24h_backtest_date.txt .last_tt_volume_date.txt .last_tt_structure_date.txt .digest_history.json"
+          KEY_STATE_FILES=".active_signals.json .digest_history.json .last_digest_slot.txt .last_tt_volume_date.txt .last_tt_structure_date.txt"
+          ALL_STATE_FILES="$KEY_STATE_FILES .last_radar_ts.txt .last_24h_watch_ts.txt .last_24h_backtest_date.txt"
 
           TMP_STATE_DIR=$(mktemp -d)
-          for f in $STATE_FILES; do
+          for f in $ALL_STATE_FILES; do
             if [ -f "$f" ]; then
               cp "$f" "$TMP_STATE_DIR/"
             fi
@@ -82,23 +96,39 @@ jobs:
           git fetch origin main
           git checkout -B main origin/main
 
-          EXISTING_STATE_FILES=""
-          for f in $STATE_FILES; do
+          CHANGED_KEY=0
+          for f in $KEY_STATE_FILES; do
             if [ -f "$TMP_STATE_DIR/$f" ]; then
-              cp "$TMP_STATE_DIR/$f" "./$f"
-              EXISTING_STATE_FILES="$EXISTING_STATE_FILES $f"
+              if [ ! -f "./$f" ] || ! cmp -s "$TMP_STATE_DIR/$f" "./$f"; then
+                CHANGED_KEY=1
+              fi
             fi
           done
-          rm -rf "$TMP_STATE_DIR"
 
-          if [ -n "$EXISTING_STATE_FILES" ]; then
-            git add -f $EXISTING_STATE_FILES
-          fi
-
-          if ! git diff --staged --quiet; then
-            git commit -m "chore: update bot state [skip ci]"
-            git push origin HEAD:main
-            echo "State files persisted to remote."
+          if [ "$CHANGED_KEY" -eq 1 ]; then
+            EXISTING_STATE_FILES=""
+            for f in $ALL_STATE_FILES; do
+              if [ -f "$TMP_STATE_DIR/$f" ]; then
+                cp "$TMP_STATE_DIR/$f" "./$f"
+                EXISTING_STATE_FILES="$EXISTING_STATE_FILES $f"
+              fi
+            done
+            if [ -n "$EXISTING_STATE_FILES" ]; then
+              git add -f $EXISTING_STATE_FILES
+            fi
+            if ! git diff --staged --quiet; then
+              git commit -m "chore: update bot state [skip ci]"
+              if ! git push origin HEAD:main; then
+                git pull --rebase origin main
+                git push origin HEAD:main
+              fi
+              echo "Key state files persisted to remote."
+            else
+              echo "No staged changes after diff check."
+            fi
           else
-            echo "No state changes to persist."
+            echo "No key state changes; skipping state commit to reduce repo churn."
           fi
+
+          rm -rf "$TMP_STATE_DIR"
+          echo "Persist state finished in $(( $(date +%s) - START_TS ))s"
