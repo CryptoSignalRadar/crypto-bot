@@ -1058,12 +1058,14 @@
     "sl": 0.756814,
     "initial_sl": 0.756814,
     "breakeven_active": false,
-    "closed": false,
+    "closed": true,
     "vol_ratio": 3.9770112902721575,
     "rsi": 67.86375384858353,
     "adx": 21.347682919351612,
     "message_id": 372,
-    "reported": [],
+    "reported": [
+      "sl"
+    ],
     "okx_trade": {
       "enabled": true,
       "symbol": "TRUMP/USDT:USDT",
@@ -1073,15 +1075,15 @@
       "entry_order_id": "4169208232378396673",
       "entry_price": 0.7727,
       "initial_contracts": 1294.0,
-      "remaining_contracts": 1294.0,
-      "sl_order_id": "4169208244323774465",
-      "tp1_order_id": "4169208250028027905",
-      "tp2_order_id": "4169208256034271233",
-      "tp3_order_id": "4169208262141177857",
+      "remaining_contracts": 0.0,
+      "sl_order_id": null,
+      "tp1_order_id": null,
+      "tp2_order_id": null,
+      "tp3_order_id": null,
       "be_stop_price": null,
       "tp1_taken": false,
       "tp2_taken": false,
-      "closed_on_okx": false
+      "closed_on_okx": true
     }
   },
   "BTC/USDT:USDT:LONG:1796752800000": {
