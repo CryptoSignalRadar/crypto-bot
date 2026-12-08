@@ -659,7 +659,7 @@
     "vol_ratio": 3.9731186270707735,
     "rsi": 70.16073226093502,
     "adx": 30.316645605472047,
-    "message_id": 342,
+    "message_id": 344,
     "reported": [],
     "okx_trade": {
       "enabled": true,
@@ -694,7 +694,7 @@
     "vol_ratio": 2.554618788622157,
     "rsi": 69.61919542254226,
     "adx": 27.704753894069192,
-    "message_id": 343,
+    "message_id": 345,
     "reported": [],
     "okx_trade": {
       "enabled": true,
