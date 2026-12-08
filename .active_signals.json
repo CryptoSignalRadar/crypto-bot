@@ -963,5 +963,40 @@
       "tp2_taken": false,
       "closed_on_okx": false
     }
+  },
+  "FIL/USDT:USDT:SHORT:1796740200000": {
+    "symbol": "FIL/USDT:USDT",
+    "direction": "SHORT",
+    "candle_ts": 1796740200000,
+    "published_at": 1796741343.69506,
+    "entry": 0.3978,
+    "tp1": 0.393785,
+    "tp2": 0.390773,
+    "tp3": 0.38726,
+    "sl": 0.402312,
+    "initial_sl": 0.402312,
+    "breakeven_active": false,
+    "closed": false,
+    "vol_ratio": 1.9912159518672226,
+    "rsi": 31.09207884467972,
+    "adx": 22.278443233493107,
+    "message_id": 361,
+    "reported": [],
+    "okx_trade": {
+      "enabled": true,
+      "symbol": "FIL/USDT:USDT",
+      "direction": "SHORT",
+      "margin_usd": 10.0,
+      "leverage": 10,
+      "entry_order_id": "4168767210439602177",
+      "entry_price": 0.3978,
+      "initial_contracts": 2513.0,
+      "remaining_contracts": 2513.0,
+      "sl_order_id": "4168767223089623041",
+      "be_stop_price": null,
+      "tp1_taken": false,
+      "tp2_taken": false,
+      "closed_on_okx": false
+    }
   }
 }
