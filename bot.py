@@ -71,7 +71,9 @@ OKX_MARGIN_MODE = (os.environ.get("OKX_MARGIN_MODE") or "isolated").strip().lowe
 OKX_TP1_CLOSE_RATIO = 0.34
 OKX_TP2_CLOSE_RATIO = 0.33
 # Buffer in profit direction on breakeven SL so exit fee doesn't eat remaining size
-OKX_BE_BUFFER_PCT = float(os.environ.get("OKX_BE_BUFFER_PCT") or "0.25")
+OKX_BE_BUFFER_PCT = float(os.environ.get("OKX_BE_BUFFER_PCT") or "0.40")
+# Lock in profit on TP2 by trailing SL to TP1 (with small noise cushion)
+OKX_TP2_TRAIL_TP1_CUSHION_PCT = float(os.environ.get("OKX_TP2_TRAIL_TP1_CUSHION_PCT") or "0.10")
 # Fallback distance from current market price if signal SL was already crossed before execution
 OKX_FALLBACK_SL_BUFFER_PCT = float(os.environ.get("OKX_FALLBACK_SL_BUFFER_PCT") or "0.60")
 
@@ -283,6 +285,17 @@ def calc_fee_protected_be_price(entry_price, direction, buffer_pct=OKX_BE_BUFFER
     return max(1e-12, entry_f * (1.0 - buf))
 
 
+def calc_tp2_trail_stop_price(entry_price, tp1_price, direction, cushion_pct=OKX_TP2_TRAIL_TP1_CUSHION_PCT):
+    entry_f = float(entry_price)
+    tp1_f = float(tp1_price) if tp1_price and float(tp1_price) > 0 else entry_f
+    cush = max(0.0, float(cushion_pct)) / 100.0
+    if direction == "LONG":
+        target = tp1_f * (1.0 - cush)
+        return max(calc_fee_protected_be_price(entry_f, direction), target)
+    target = tp1_f * (1.0 + cush)
+    return min(calc_fee_protected_be_price(entry_f, direction), target)
+
+
 def _fetch_current_mark_or_last_price(tx, symbol, fallback_price=None):
     try:
         tkr = tx.fetch_ticker(symbol) or {}
@@ -440,6 +453,71 @@ def ensure_missing_okx_stop_loss(sig_rec):
     return updated
 
 
+def sync_live_okx_positions_with_state(signals_state):
+    tx = trading_exchange
+    if tx is None or not isinstance(signals_state, dict):
+        return False
+    try:
+        if not tx.markets:
+            tx.load_markets()
+        positions = tx.fetch_positions() or []
+    except Exception as e:
+        print(f"OKX live positions sync error: {e}")
+        return False
+
+    changed = False
+    for pos in positions:
+        contracts = abs(float(pos.get("contracts") or 0.0))
+        if contracts <= 0:
+            continue
+        symbol = pos.get("symbol")
+        if not symbol or not is_valid_crypto_perp(symbol, tx.markets.get(symbol), require_major=False):
+            continue
+        side_raw = str(pos.get("side") or "").lower()
+        direction = "LONG" if side_raw == "long" else ("SHORT" if side_raw == "short" else None)
+        entry_px = float(pos.get("entryPrice") or 0.0)
+
+        matching_keys = [
+            k for k, v in signals_state.items()
+            if isinstance(v, dict) and v.get("symbol") == symbol
+        ]
+        matching_keys.sort(key=lambda k: int(signals_state[k].get("published_at") or signals_state[k].get("candle_ts") or 0), reverse=True)
+
+        if matching_keys:
+            k = matching_keys[0]
+            rec = signals_state[k]
+            tr = dict(rec.get("okx_trade") or {})
+            if not tr.get("enabled") or tr.get("closed_on_okx") or abs(float(tr.get("remaining_contracts") or 0.0) - contracts) > 1e-9:
+                dir_use = direction or rec.get("direction") or "LONG"
+                entry_use = entry_px if entry_px > 0 else float(rec.get("entry") or 0.0)
+                tr.update({
+                    "enabled": True,
+                    "symbol": symbol,
+                    "direction": dir_use,
+                    "margin_usd": float(tr.get("margin_usd") or OKX_MARGIN_USD),
+                    "leverage": int(tr.get("leverage") or OKX_LEVERAGE),
+                    "entry_price": entry_use if entry_use > 0 else float(tr.get("entry_price") or 0.0),
+                    "initial_contracts": max(float(tr.get("initial_contracts") or 0.0), contracts),
+                    "remaining_contracts": contracts,
+                    "closed_on_okx": False,
+                })
+                if not tr.get("sl_order_id") and entry_use > 0:
+                    be_sl = calc_fee_protected_be_price(entry_use, dir_use, OKX_BE_BUFFER_PCT)
+                    fallback_sl = float(rec.get("sl") or 0.0)
+                    target_sl = be_sl if rec.get("breakeven_active") or "tp1" in (rec.get("reported") or []) else (
+                        fallback_sl if fallback_sl > 0 else be_sl
+                    )
+                    sl_id = _place_stop_loss_order(tx, symbol, dir_use, contracts, target_sl, is_breakeven=bool(rec.get("breakeven_active")), ref_price=entry_use)
+                    if sl_id:
+                        tr["sl_order_id"] = sl_id
+                        if rec.get("breakeven_active") or "tp1" in (rec.get("reported") or []):
+                            tr["be_stop_price"] = target_sl
+                signals_state[k] = {**rec, "closed": False, "okx_trade": tr}
+                changed = True
+                print(f"OKX position synced to state: {symbol} {dir_use} qty={contracts} (key={k})")
+    return changed
+
+
 def _cancel_order_safe(tx, order_id, symbol):
     if not order_id:
         return
@@ -584,6 +662,13 @@ def sync_okx_trade_on_tp1(sig_rec, entry_price):
         if rem > 0 and not updated_trade.get("closed_on_okx"):
             base_entry = float(updated_trade.get("entry_price") or entry_price)
             be_target_px = calc_fee_protected_be_price(base_entry, direction, OKX_BE_BUFFER_PCT)
+            cur_px = _fetch_current_mark_or_last_price(tx, symbol, fallback_price=base_entry)
+            if cur_px and cur_px > 0:
+                if direction == "LONG" and be_target_px >= cur_px * 0.999:
+                    be_target_px = float(tx.price_to_precision(symbol, cur_px * 0.995))
+                elif direction == "SHORT" and be_target_px <= cur_px * 1.001:
+                    be_target_px = float(tx.price_to_precision(symbol, cur_px * 1.005))
+
             new_sl_id = _place_stop_loss_order(
                 tx, symbol, direction, rem, be_target_px, is_breakeven=True, ref_price=base_entry
             )
@@ -605,7 +690,7 @@ def sync_okx_trade_on_tp1(sig_rec, entry_price):
     return updated_trade
 
 
-def sync_okx_trade_on_tp2_or_tp3(sig_rec, tp_num):
+def sync_okx_trade_on_tp2_or_tp3(sig_rec, tp_num, tp1_price=None):
     trade_rec = sig_rec.get("okx_trade")
     if not isinstance(trade_rec, dict) or not trade_rec.get("enabled") or trade_rec.get("closed_on_okx"):
         return trade_rec
@@ -626,6 +711,29 @@ def sync_okx_trade_on_tp2_or_tp3(sig_rec, tp_num):
             closed_qty = _close_partial_on_okx(tx, symbol, direction, ratio, updated_trade)
             updated_trade["tp2_taken"] = True
             print(f"OKX TP2 partial close: {symbol} qty={closed_qty}, rem={updated_trade.get('remaining_contracts')}")
+
+            rem_after = float(updated_trade.get("remaining_contracts") or 0.0)
+            base_entry = float(updated_trade.get("entry_price") or sig_rec.get("entry") or 0.0)
+            tp1_val = float(tp1_price or sig_rec.get("tp1") or 0.0)
+            if rem_after > 0 and not updated_trade.get("closed_on_okx") and base_entry > 0 and tp1_val > 0:
+                trail_px = calc_tp2_trail_stop_price(base_entry, tp1_val, direction, OKX_TP2_TRAIL_TP1_CUSHION_PCT)
+                cur_px = _fetch_current_mark_or_last_price(tx, symbol, fallback_price=base_entry)
+                if cur_px and cur_px > 0:
+                    if direction == "LONG" and trail_px >= cur_px * 0.999:
+                        trail_px = float(tx.price_to_precision(symbol, cur_px * 0.995))
+                    elif direction == "SHORT" and trail_px <= cur_px * 1.001:
+                        trail_px = float(tx.price_to_precision(symbol, cur_px * 1.005))
+                new_sl_id = _place_stop_loss_order(
+                    tx, symbol, direction, rem_after, trail_px, is_breakeven=True, ref_price=base_entry
+                )
+                if new_sl_id:
+                    _cancel_order_safe(tx, updated_trade.get("sl_order_id"), symbol)
+                    updated_trade["sl_order_id"] = new_sl_id
+                    updated_trade["be_stop_price"] = trail_px
+                    print(
+                        f"OKX SL trailed to TP1 lock ({fmt_price(trail_px)}) "
+                        f"for {symbol}, rem={rem_after}, sl_id={new_sl_id}"
+                    )
         elif tp_num >= 3:
             closed_qty = _close_partial_on_okx(tx, symbol, direction, 1.0, updated_trade)
             updated_trade["remaining_contracts"] = 0.0
@@ -2995,7 +3103,7 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
         )
 
         if hit_tp3_before:
-            synced_okx = sync_okx_trade_on_tp2_or_tp3(sig_rec, 3)
+            synced_okx = sync_okx_trade_on_tp2_or_tp3(sig_rec, 3, tp1_price=tp1)
             reported_events.update(["tp1", "tp2", "tp3"])
             signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx, "reported": sorted(reported_events), "closed": True}
             save_json_state(SIGNALS_STATE_FILE, signals_state)
@@ -3055,7 +3163,7 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
                         updated_rec = _apply_breakeven_on_tp1(updated_rec, entry, initial_sl)
                         updated_rec["okx_trade"] = sync_okx_trade_on_tp1(updated_rec, entry)
                     if lvl_num >= 2:
-                        updated_rec["okx_trade"] = sync_okx_trade_on_tp2_or_tp3(updated_rec, lvl_num)
+                        updated_rec["okx_trade"] = sync_okx_trade_on_tp2_or_tp3(updated_rec, lvl_num, tp1_price=tp1)
                     if lvl_num >= 3:
                         updated_rec["closed"] = True
                     signals_state[sig_key] = updated_rec
@@ -3161,6 +3269,9 @@ def analyze_market():
         k: v for k, v in (raw_state or {}).items()
         if isinstance(v, dict) and is_valid_crypto_perp(str(v.get("symbol") or ""), require_major=False)
     }
+    if sync_live_okx_positions_with_state(signals_state):
+        save_json_state(SIGNALS_STATE_FILE, signals_state)
+
     with_msg_count = sum(1 for v in signals_state.values() if v.get("message_id"))
     print(f"Active signals loaded from {SIGNALS_STATE_FILE}: total={len(signals_state)}, with_message_id={with_msg_count}")
 
