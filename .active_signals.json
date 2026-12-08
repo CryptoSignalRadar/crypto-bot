@@ -944,12 +944,14 @@
     "sl": 0.07148,
     "initial_sl": 0.058369,
     "breakeven_active": true,
-    "closed": false,
+    "closed": true,
     "vol_ratio": 1.9215614551834164,
     "rsi": 47.117375446957304,
     "adx": 40.01491582583362,
     "message_id": 359,
-    "reported": [],
+    "reported": [
+      "be"
+    ],
     "okx_trade": {
       "enabled": true,
       "symbol": "ZETA/USDT:USDT",
@@ -959,12 +961,12 @@
       "entry_order_id": "4168622089467359233",
       "entry_price": 0.07148,
       "initial_contracts": 139.0,
-      "remaining_contracts": 92.0,
-      "sl_order_id": "4168703139660984321",
+      "remaining_contracts": 0.0,
+      "sl_order_id": null,
       "be_stop_price": 0.07176592,
       "tp1_taken": true,
       "tp2_taken": false,
-      "closed_on_okx": false
+      "closed_on_okx": true
     }
   },
   "FIL/USDT:USDT:SHORT:1796740200000": {
