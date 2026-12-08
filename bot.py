@@ -93,13 +93,15 @@ FEE_BUFFER_PCT = 0.12
 # Tuned entry filters (~5-8 high-conviction setups per day)
 VOLUME_SPIKE_MULT = 2.0
 MIN_BODY_RATIO = 0.38
+MAX_RSI_LONG = 69.0
+MIN_RSI_SHORT = 31.0
 REQUIRE_HTF_TREND = True
 REQUIRE_ADX_FILTER = True
 MIN_ADX = 20.0
 MAX_SIGNALS_PER_RUN = 3
 
-# Scenario B: quiet 24h movers & early volume watch layer (keeps strict main signals intact)
-ENABLE_SCENARIO_B_WATCH = True
+# Scenario B: quiet 24h movers & early volume watch layer (disabled in main channel to keep feed clean)
+ENABLE_SCENARIO_B_WATCH = False
 WATCHLIST_24H_MIN_MOVE_PCT = 6.0
 WATCHLIST_EARLY_VOL_MULT = 1.8
 WATCHLIST_EARLY_ADX = 18.0
@@ -973,14 +975,14 @@ def evaluate_row_filters(
 
     rsi_f = float(rsi_val)
     if row["close"] > row["open"]:
-        if 45 < rsi_f < 72:
+        if 45.0 < rsi_f < MAX_RSI_LONG:
             return "LONG"
         if drop_stats is not None:
             drop_stats["rsi_range"] = drop_stats.get("rsi_range", 0) + 1
         return None
 
     if row["close"] < row["open"]:
-        if 28 < rsi_f < 55:
+        if MIN_RSI_SHORT < rsi_f < 55.0:
             return "SHORT"
         if drop_stats is not None:
             drop_stats["rsi_range"] = drop_stats.get("rsi_range", 0) + 1
@@ -1730,7 +1732,7 @@ def generate_x_deal_video(deal_info, video_path="x_deal_reel.mp4"):
     d3.text((110, 365), "Consistent execution\nover hype", fill=text_main, font=f_title, spacing=14)
     d3.text(
         (110, 520),
-        "1. Lock partial profit at TP1\n2. Move SL to breakeven (Entry)\n3. Trail remainder to TP2 and TP3\n4. Risk 1–2% max per position",
+        "1. Lock partial profit at TP1\n2. Move SL to breakeven (+buffer)\n3. Trail stop after TP2\n4. Risk 1–2% max per position",
         fill=text_main, font=f_body, spacing=22,
     )
     d3.text((110, H - 345), "Full real-time logs in Telegram.\nNot financial or investment advice.", fill=text_muted, font=f_small, spacing=10)
@@ -1770,6 +1772,7 @@ def publish_tp_win_to_x(win_info):
     rsi_val = float(win_info.get("rsi") or 50.0)
     adx_raw = win_info.get("adx")
     adx_part = f" | ADX {float(adx_raw):.0f}" if pd.notna(adx_raw) else ""
+    sl_note = "SL trailed near TP1" if tp_num >= 2 else f"SL at BE +{OKX_BE_BUFFER_PCT:.2f}%"
 
     clean_symbol = symbol.split("/")[0].upper()
     tg_link = clean_url(TG_CHANNEL_URL) or "https://t.me/CryptoSignalRadar2026"
@@ -1777,9 +1780,9 @@ def publish_tp_win_to_x(win_info):
 
     body_lines = [
         f"{side_icon} ${clean_symbol} {direction}: +{profit_pct:.2f}% (TP{tp_num} hit on {TIMEFRAME})",
-        f"Trigger: Vol x{vol_ratio:.1f} + 1H trend (RSI {rsi_val:.0f}{adx_part})",
-        f"Plan: {fmt_price(entry)} → {fmt_price(target_val)} (R:R 1:{rr_val:.1f}, SL at BE)",
-        f"Real-time scanner & full logs: {tg_link}",
+        f"Trigger: Vol x{vol_ratio:.1f} + 1H (RSI {rsi_val:.0f}{adx_part})",
+        f"Plan: {fmt_price(entry)} → {fmt_price(target_val)} (R:R 1:{rr_val:.1f}, {sl_note})",
+        f"Logs: {tg_link}",
     ]
     tweet_text = _fit_tweet_280(body_lines, "#Crypto #Trading")
 
@@ -1837,6 +1840,7 @@ def publish_digest_to_x(digest_html_text):
     raw_lines = [ln.strip() for ln in strip_html_tags(digest_html_text).splitlines() if ln.strip()]
     tg_link = clean_url(TG_CHANNEL_URL) or "https://t.me/CryptoSignalRadar2026"
 
+    header_line = next((ln for ln in raw_lines if "UTC)" in ln), "MARKET SCAN (UTC)")
     btc_line = next((ln.replace("₿ ", "") for ln in raw_lines if "BTC:" in ln), "")
     eth_line = next((ln.replace("Ξ ", "") for ln in raw_lines if "ETH:" in ln), "")
     stats_line = next((ln for ln in raw_lines if ln.startswith("TP1 Hit:")), "")
@@ -1860,17 +1864,17 @@ def publish_digest_to_x(digest_html_text):
         elif m and mode == "lose" and len(losers) < 3:
             losers.append(f"${m.group(1)} {m.group(2)}%")
 
-    body_lines = ["📡 CRYPTO MOMENTUM SCAN (UTC)"]
+    body_lines = [f"📡 {header_line}"]
     majors_pair = " | ".join([x for x in (btc_line, eth_line) if x])
     if majors_pair:
         body_lines.append(majors_pair)
     if gainers:
-        body_lines.append("Liquidity leaders (24h): " + ", ".join(gainers))
+        body_lines.append("Top 24h: " + ", ".join(gainers))
     if losers:
-        body_lines.append("Weakest majors (24h): " + ", ".join(losers))
+        body_lines.append("Weak 24h: " + ", ".join(losers))
     if stats_line:
-        body_lines.append(f"24h Scanner {stats_line}")
-    body_lines.append(f"Live 15m setups & entries: {tg_link}")
+        body_lines.append(f"24h {stats_line}")
+    body_lines.append(f"Alerts: {tg_link}")
 
     tweet_text = _fit_tweet_280(body_lines, "#Crypto #Trading")
     dispatch_x_draft_to_telegram(tweet_text, context_label="DIGEST")
@@ -2564,17 +2568,35 @@ def send_tp_report(symbol, direction, entry, target_price, tp_num, reply_to_mess
         return False
     clean_symbol = symbol.split("/")[0].upper()
     profit_pct = ((target_price - entry) / entry) * 100 if direction == "LONG" else ((entry - target_price) / entry) * 100
+    be_buf_px = calc_fee_protected_be_price(entry, direction, OKX_BE_BUFFER_PCT)
+    trail_px = calc_tp2_trail_stop_price(entry, target_price, direction, OKX_TP2_TRAIL_TP1_CUSHION_PCT)
+
     status_lines = {
-        1: ("TP1 hit — take partial profit and SL moved to breakeven (Entry).", "Stop is now at breakeven while keeping upside toward TP2 and TP3."),
-        2: ("TP2 hit — strong momentum follow-through.", "Consider locking major profit or trailing remaining size toward TP3."),
-        3: ("Final target TP3 hit — move completed in full.", "All signal targets reached; trade closed in profit."),
+        1: (
+            f"TP1 hit — partial profit locked, SL moved to BE (+{OKX_BE_BUFFER_PCT:.2f}% fee buffer).",
+            "Protected stop covers exit fees while keeping upside toward TP2 and TP3.",
+        ),
+        2: (
+            "TP2 hit — strong momentum follow-through, SL trailed near TP1.",
+            "Profit lock tightened on remaining size toward TP3.",
+        ),
+        3: (
+            "Final target TP3 hit — move completed in full.",
+            "All signal targets reached; trade closed in profit.",
+        ),
     }
     status_line, advice = status_lines.get(tp_num, status_lines[1])
     related = [int(m) for m in (related_msg_ids or []) if m]
     use_reply = reply_to_message_id if len(related) <= 1 else None
     ref_line = _format_signal_ref_line(clean_symbol, direction, entry, reply_to_message_id, related)
 
-    be_line = f"🛡️ <b>New SL (Breakeven):</b> <code>{fmt_price(entry)}</code>\n" if tp_num == 1 else ""
+    if tp_num == 1:
+        be_line = f"🛡️ <b>New SL (BE +{OKX_BE_BUFFER_PCT:.2f}% buf):</b> <code>{fmt_price(be_buf_px)}</code>\n"
+    elif tp_num == 2:
+        be_line = f"🛡️ <b>Trailed SL (near TP1):</b> <code>{fmt_price(trail_px)}</code>\n"
+    else:
+        be_line = ""
+
     text = (
         f"✅ <b>TRADE UPDATE: #{clean_symbol} ({direction})</b>\n"
         f"{ref_line}\n\n"
@@ -2603,9 +2625,9 @@ def send_breakeven_report(symbol, direction, entry, reply_to_message_id=None, re
     text = (
         f"🛡️ <b>BREAKEVEN UPDATE: #{clean_symbol} ({direction})</b>\n"
         f"{ref_line}\n\n"
-        f"📌 <b>Status:</b> Price returned to breakeven SL after TP1.\n"
-        f"💰 <b>Entry / BE SL:</b> <code>{fmt_price(entry)}</code>\n\n"
-        f"<i>Partial profit was locked at TP1 and remaining size exited at breakeven.</i>"
+        f"📌 <b>Status:</b> Price returned to protected breakeven stop after TP1.\n"
+        f"💰 <b>Entry:</b> <code>{fmt_price(entry)}</code>\n\n"
+        f"<i>Partial profit was locked at TP1 and remaining size exited on protective stop.</i>"
     )
     r = post_channel_message(text, reply_to_message_id=use_reply)
     if not r.ok:
