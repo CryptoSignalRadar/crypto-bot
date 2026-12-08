@@ -65,9 +65,9 @@ ENABLE_OKX_AUTO_TRADE = (
     in ("1", "true", "yes", "on")
 )
 OKX_MARGIN_USD = float(os.environ.get("OKX_MARGIN_USD") or "10.0")
+OKX_MIN_MARGIN_BUFFER_MULT = float(os.environ.get("OKX_MIN_MARGIN_BUFFER_MULT") or "1.25")
 OKX_LEVERAGE = int(float(os.environ.get("OKX_LEVERAGE") or "10"))
 OKX_MARGIN_MODE = (os.environ.get("OKX_MARGIN_MODE") or "isolated").strip().lower()
-OKX_MAX_OPEN_POSITIONS = int(float(os.environ.get("OKX_MAX_OPEN_POSITIONS") or "3"))
 OKX_TP1_CLOSE_RATIO = 0.34
 OKX_TP2_CLOSE_RATIO = 0.33
 # Buffer in profit direction on breakeven SL so exit fee doesn't eat remaining size
@@ -363,14 +363,13 @@ def execute_okx_entry_for_signal(sig, markets=None):
             print(f"OKX trading market not found for {symbol}; skipping auto-trade.")
             return None
 
-        open_count = _count_open_swap_positions(tx)
-        if open_count >= OKX_MAX_OPEN_POSITIONS:
-            print(f"OKX max open positions reached ({open_count}/{OKX_MAX_OPEN_POSITIONS}); skipping {symbol}.")
-            return None
-
+        required_usdt = float(OKX_MARGIN_USD) * max(1.0, float(OKX_MIN_MARGIN_BUFFER_MULT))
         free_usdt = _get_free_usdt_balance(tx)
-        if free_usdt < OKX_MARGIN_USD:
-            print(f"OKX insufficient free USDT ({free_usdt:.2f} < {OKX_MARGIN_USD:.2f}); skipping {symbol}.")
+        if free_usdt < required_usdt:
+            print(
+                f"OKX insufficient free USDT with buffer ({free_usdt:.2f} < {required_usdt:.2f}, "
+                f"margin=${OKX_MARGIN_USD:.2f} x{OKX_MIN_MARGIN_BUFFER_MULT:.2f}); skipping {symbol}."
+            )
             return None
 
         _ensure_margin_and_leverage(tx, symbol, leverage=OKX_LEVERAGE, margin_mode=OKX_MARGIN_MODE)
@@ -397,6 +396,7 @@ def execute_okx_entry_for_signal(sig, markets=None):
         sl_order_id = _place_stop_loss_order(tx, symbol, direction, filled_amt, sl, is_breakeven=False)
         print(
             f"OKX LIVE ENTRY: {symbol} {direction} | margin=${OKX_MARGIN_USD:.2f} x{OKX_LEVERAGE} "
+            f"(free_usdt=${free_usdt:.2f}, buf_min=${required_usdt:.2f}) "
             f"| qty={filled_amt} @ ~{fmt_price(avg_px)} | order_id={order_id} | sl_id={sl_order_id}"
         )
         return {
@@ -2982,9 +2982,10 @@ def run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols):
         try:
             free_usdt = _get_free_usdt_balance(trading_exchange)
             open_pos = _count_open_swap_positions(trading_exchange)
+            min_req = OKX_MARGIN_USD * max(1.0, OKX_MIN_MARGIN_BUFFER_MULT)
             print(
-                f"[OK] OKX Auto-Trade ready (margin=${OKX_MARGIN_USD:.2f}, lev={OKX_LEVERAGE}x, "
-                f"mode={OKX_MARGIN_MODE}, be_buf={OKX_BE_BUFFER_PCT:.2f}%, "
+                f"[OK] OKX Auto-Trade ready (margin=${OKX_MARGIN_USD:.2f}, min_req=${min_req:.2f}, "
+                f"lev={OKX_LEVERAGE}x, mode={OKX_MARGIN_MODE}, be_buf={OKX_BE_BUFFER_PCT:.2f}%, "
                 f"free_usdt=${free_usdt:.2f}, open_pos={open_pos})"
             )
         except Exception as e:
