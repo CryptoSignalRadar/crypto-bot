@@ -906,14 +906,15 @@
     "sl": 0.4003,
     "initial_sl": 0.404555,
     "breakeven_active": true,
-    "closed": false,
+    "closed": true,
     "vol_ratio": 3.2647909047329082,
     "rsi": 35.82882432075214,
     "adx": 18.99113614288191,
     "message_id": 358,
     "reported": [
       "tp1",
-      "tp2"
+      "tp2",
+      "tp3"
     ],
     "okx_trade": {
       "enabled": true,
@@ -925,8 +926,8 @@
       "entry_price": 0.4003,
       "initial_contracts": 2498.0,
       "remaining_contracts": 825.0,
-      "sl_order_id": "4168824183952535553",
-      "be_stop_price": 0.39690951299999994,
+      "sl_order_id": "4169081458432700420",
+      "be_stop_price": 0.39869879999999996,
       "tp1_taken": true,
       "tp2_taken": true,
       "closed_on_okx": false
