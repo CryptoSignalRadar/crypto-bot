@@ -90,14 +90,14 @@ MIN_24H_VOLUME = 10_000_000
 MIN_TP1_PCT = 0.7
 FEE_BUFFER_PCT = 0.12
 
-# Tuned entry filters (~5-8 high-conviction setups per day)
-VOLUME_SPIKE_MULT = 2.0
-MIN_BODY_RATIO = 0.38
+# Tuned entry filters (~8-12 balanced setups per day in moderate market)
+VOLUME_SPIKE_MULT = 1.75
+MIN_BODY_RATIO = 0.34
 MAX_RSI_LONG = 69.0
 MIN_RSI_SHORT = 31.0
 REQUIRE_HTF_TREND = True
 REQUIRE_ADX_FILTER = True
-MIN_ADX = 20.0
+MIN_ADX = 17.5
 MAX_SIGNALS_PER_RUN = 3
 
 # Scenario B: quiet 24h movers & early volume watch layer (disabled in main channel to keep feed clean)
