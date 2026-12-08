@@ -576,5 +576,25 @@
       "sl"
     ],
     "okx_trade": null
+  },
+  "APE/USDT:USDT:LONG:1796698800000": {
+    "symbol": "APE/USDT:USDT",
+    "direction": "LONG",
+    "candle_ts": 1796698800000,
+    "published_at": 1796699912.795542,
+    "entry": 0.03963,
+    "tp1": 0.04027,
+    "tp2": 0.040751,
+    "tp3": 0.041311,
+    "sl": 0.03891,
+    "initial_sl": 0.03891,
+    "breakeven_active": false,
+    "closed": false,
+    "vol_ratio": 2.0657553671133693,
+    "rsi": 68.89762492594325,
+    "adx": 38.83427053919059,
+    "message_id": 336,
+    "reported": [],
+    "okx_trade": null
   }
 }
