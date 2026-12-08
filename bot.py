@@ -298,14 +298,14 @@ def _fetch_current_mark_or_last_price(tx, symbol, fallback_price=None):
 def _sanitize_stop_price_for_market(tx, symbol, direction, stop_price, ref_price, buf_pct=OKX_FALLBACK_SL_BUFFER_PCT):
     px = float(stop_price)
     if ref_price is None or float(ref_price) <= 0:
-        return px
+        return float(tx.price_to_precision(symbol, max(1e-12, px)))
     cur = float(ref_price)
-    pad = max(0.001, float(buf_pct) / 100.0)
+    pad = max(0.002, float(buf_pct) / 100.0)
     if direction == "LONG":
-        if px >= cur * (1.0 - 0.0005):
+        if px >= cur * 0.999:
             px = cur * (1.0 - pad)
     else:
-        if px <= cur * (1.0 + 0.0005):
+        if px <= cur * 1.001:
             px = cur * (1.0 + pad)
     return float(tx.price_to_precision(symbol, max(1e-12, px)))
 
@@ -356,18 +356,24 @@ def _place_stop_loss_order(tx, symbol, direction, amount, stop_price, is_breakev
 
     try:
         order_id, _ = _send_sl_order_attempt(tx, symbol, direction, amount, safe_stop, is_breakeven=is_breakeven)
+        if order_id:
+            print(f"OKX SL placed for {symbol} @ {fmt_price(safe_stop)} (cur={cur_px}, sl_id={order_id})")
         return order_id
     except Exception as e:
         err_str = str(e)
         print(f"OKX SL order error for {symbol} @ {fmt_price(safe_stop)} (cur={cur_px}): {err_str}")
-        if "51053" in err_str or "higher than the primary order" in err_str.lower() or "lower than the primary order" in err_str.lower():
+        if (
+            "51053" in err_str
+            or "higher than the primary order" in err_str.lower()
+            or "lower than the primary order" in err_str.lower()
+        ):
             retry_px = _sanitize_stop_price_for_market(
                 tx,
                 symbol,
                 direction,
                 safe_stop,
                 cur_px or stop_price,
-                buf_pct=max(1.0, float(OKX_FALLBACK_SL_BUFFER_PCT) * 1.5),
+                buf_pct=max(1.2, float(OKX_FALLBACK_SL_BUFFER_PCT) * 2.0),
             )
             try:
                 order_id, _ = _send_sl_order_attempt(tx, symbol, direction, amount, retry_px, is_breakeven=is_breakeven)
@@ -391,6 +397,52 @@ def _emergency_close_unprotected_position(tx, symbol, direction, amount):
     except Exception as e:
         print(f"OKX EMERGENCY CLOSE failed for {symbol}: {e}")
         return False
+
+
+def ensure_missing_okx_stop_loss(sig_rec):
+    trade_rec = sig_rec.get("okx_trade")
+    if not isinstance(trade_rec, dict) or not trade_rec.get("enabled") or trade_rec.get("closed_on_okx"):
+        return trade_rec
+    if trade_rec.get("sl_order_id"):
+        return trade_rec
+    rem = float(trade_rec.get("remaining_contracts") or 0.0)
+    if rem <= 0:
+        return trade_rec
+
+    tx = trading_exchange
+    if tx is None:
+        return trade_rec
+
+    updated = dict(trade_rec)
+    symbol = sig_rec["symbol"]
+    direction = sig_rec["direction"]
+    target_sl = float(updated.get("be_stop_price") or sig_rec.get("sl") or sig_rec.get("entry") or 0.0)
+    if target_sl <= 0:
+        return updated
+
+    try:
+        if not tx.markets:
+            tx.load_markets()
+        sl_id = _place_stop_loss_order(
+            tx,
+            symbol,
+            direction,
+            rem,
+            target_sl,
+            is_breakeven=bool(updated.get("be_stop_price")),
+            ref_price=updated.get("entry_price") or sig_rec.get("entry"),
+        )
+        if sl_id:
+            updated["sl_order_id"] = sl_id
+            print(f"OKX missing SL restored for {symbol}: sl_id={sl_id}")
+        else:
+            print(f"OKX could not restore SL for {symbol}; closing unprotected position.")
+            if _emergency_close_unprotected_position(tx, symbol, direction, rem):
+                updated["remaining_contracts"] = 0.0
+                updated["closed_on_okx"] = True
+    except Exception as e:
+        print(f"OKX missing SL check failed for {symbol}: {e}")
+    return updated
 
 
 def _cancel_order_safe(tx, order_id, symbol):
@@ -1290,7 +1342,6 @@ def _run_gtts_fallback(text, audio_path, lang="ru"):
 
 
 def _create_fallback_audio(audio_path, duration_sec=4.2):
-    """Creates a valid mp3 via gTTS without calling ffmpeg lavfi."""
     if gTTS is not None:
         try:
             if os.path.exists(audio_path):
@@ -2902,6 +2953,13 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state):
     for sig_key, sig_rec in list(signals_state.items()):
         if not isinstance(sig_rec, dict) or sig_rec.get("symbol") != symbol or not sig_rec.get("message_id"):
             continue
+
+        synced_sl_rec = ensure_missing_okx_stop_loss(sig_rec)
+        if synced_sl_rec is not sig_rec:
+            sig_rec = {**sig_rec, "okx_trade": synced_sl_rec}
+            signals_state[sig_key] = sig_rec
+            save_json_state(SIGNALS_STATE_FILE, signals_state)
+
         reported_events = set(sig_rec.get("reported", []))
         if bool(sig_rec.get("closed")) or "tp3" in reported_events or "be" in reported_events or (
             "sl" in reported_events and "tp1" not in reported_events
