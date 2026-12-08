@@ -316,28 +316,27 @@ def _send_sl_order_attempt(tx, symbol, direction, amount, stop_price, is_breakev
     amt_str = tx.amount_to_precision(symbol, float(amount))
     trig_px = float(px_str)
 
-    if is_breakeven:
-        inst_id = tx.market(symbol).get("id")
-        if inst_id:
-            algo_params = {
-                "instId": inst_id,
-                "tdMode": OKX_MARGIN_MODE,
-                "side": close_side,
-                "ordType": "conditional",
-                "sz": str(amt_str),
-                "reduceOnly": True,
-                "slTriggerPx": str(trig_px),
-                "slOrdPx": "-1",
-            }
-            if OKX_MARGIN_MODE == "isolated":
-                algo_params["posSide"] = "net"
-            res = tx.privatePostTradeOrderAlgo(algo_params)
-            data_list = (res or {}).get("data") or []
-            first = data_list[0] if data_list else {}
-            s_code = str(first.get("sCode") or "0")
-            if s_code == "0" and first.get("algoId"):
-                return str(first["algoId"]), None
-            raise RuntimeError(f"OKX BE algo rejected: {res}")
+    inst_id = tx.market(symbol).get("id")
+    if inst_id:
+        algo_params = {
+            "instId": inst_id,
+            "tdMode": OKX_MARGIN_MODE,
+            "side": close_side,
+            "ordType": "conditional",
+            "sz": str(amt_str),
+            "reduceOnly": True,
+            "slTriggerPx": str(trig_px),
+            "slOrdPx": "-1",
+        }
+        if OKX_MARGIN_MODE == "isolated":
+            algo_params["posSide"] = "net"
+        res = tx.privatePostTradeOrderAlgo(algo_params)
+        data_list = (res or {}).get("data") or []
+        first = data_list[0] if data_list else {}
+        s_code = str(first.get("sCode") or "0")
+        if s_code == "0" and first.get("algoId"):
+            return str(first["algoId"]), None
+        raise RuntimeError(f"OKX SL algo rejected ({stop_price}): {res}")
 
     params = {
         "tdMode": OKX_MARGIN_MODE,
@@ -362,26 +361,22 @@ def _place_stop_loss_order(tx, symbol, direction, amount, stop_price, is_breakev
     except Exception as e:
         err_str = str(e)
         print(f"OKX SL order error for {symbol} @ {fmt_price(safe_stop)} (cur={cur_px}): {err_str}")
-        if (
-            "51053" in err_str
-            or "higher than the primary order" in err_str.lower()
-            or "lower than the primary order" in err_str.lower()
-        ):
-            retry_px = _sanitize_stop_price_for_market(
-                tx,
-                symbol,
-                direction,
-                safe_stop,
-                cur_px or stop_price,
-                buf_pct=max(1.2, float(OKX_FALLBACK_SL_BUFFER_PCT) * 2.0),
-            )
-            try:
-                order_id, _ = _send_sl_order_attempt(tx, symbol, direction, amount, retry_px, is_breakeven=is_breakeven)
+        retry_px = _sanitize_stop_price_for_market(
+            tx,
+            symbol,
+            direction,
+            safe_stop,
+            cur_px or stop_price,
+            buf_pct=max(1.2, float(OKX_FALLBACK_SL_BUFFER_PCT) * 2.0),
+        )
+        try:
+            order_id, _ = _send_sl_order_attempt(tx, symbol, direction, amount, retry_px, is_breakeven=is_breakeven)
+            if order_id:
                 print(f"OKX SL order recovered for {symbol} @ {fmt_price(retry_px)} (sl_id={order_id})")
-                return order_id
-            except Exception as e2:
-                print(f"OKX SL retry also failed for {symbol} @ {fmt_price(retry_px)}: {e2}")
-        return None
+            return order_id
+        except Exception as e2:
+            print(f"OKX SL retry also failed for {symbol} @ {fmt_price(retry_px)}: {e2}")
+            return None
 
 
 def _emergency_close_unprotected_position(tx, symbol, direction, amount):
