@@ -2650,13 +2650,23 @@ def _format_signal_ref_line(clean_symbol, direction, entry, primary_msg_id, rela
     return f"🔗 <b>Entry Signal:</b> #{clean_symbol} {direction} @ {fmt_price(entry)}"
 
 
-def send_tp_report(symbol, direction, entry, target_price, tp_num, reply_to_message_id=None, related_msg_ids=None):
+def send_tp_report(
+    symbol,
+    direction,
+    entry,
+    target_price,
+    tp_num,
+    reply_to_message_id=None,
+    related_msg_ids=None,
+    tp1_price=None,
+):
     if not is_valid_crypto_perp(symbol, require_major=False):
         return False
     clean_symbol = symbol.split("/")[0].upper()
     profit_pct = ((target_price - entry) / entry) * 100 if direction == "LONG" else ((entry - target_price) / entry) * 100
     be_buf_px = calc_fee_protected_be_price(entry, direction, OKX_BE_BUFFER_PCT)
-    trail_px = calc_tp2_trail_stop_price(entry, target_price, direction, OKX_TP2_TRAIL_TP1_CUSHION_PCT)
+    base_tp1 = float(tp1_price) if tp1_price and float(tp1_price) > 0 else float(target_price)
+    trail_px = calc_tp2_trail_stop_price(entry, base_tp1, direction, OKX_TP2_TRAIL_TP1_CUSHION_PCT)
 
     status_lines = {
         1: (
@@ -3214,7 +3224,7 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state, current_price=None)
         )
 
         if hit_tp3_before and "tp3" not in reported_events:
-            if send_tp_report(symbol, direction, entry, tp3, 3, reply_msg_id, related_msg_ids=symbol_msg_ids):
+            if send_tp_report(symbol, direction, entry, tp3, 3, reply_msg_id, related_msg_ids=symbol_msg_ids, tp1_price=tp1):
                 reports_sent += 1
                 synced_okx = sync_okx_trade_on_tp2_or_tp3(sig_rec, 3, tp1_price=tp1)
                 reported_events.update(["tp1", "tp2", "tp3"])
@@ -3315,7 +3325,16 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state, current_price=None)
         for lvl_num, cond_now, cond_before, target_px, add_set in tp_checks:
             tag = f"tp{lvl_num}"
             if cond_now and not cond_before and tag not in reported_events:
-                if send_tp_report(symbol, direction, entry, target_px, lvl_num, reply_msg_id, related_msg_ids=symbol_msg_ids):
+                if send_tp_report(
+                    symbol,
+                    direction,
+                    entry,
+                    target_px,
+                    lvl_num,
+                    reply_msg_id,
+                    related_msg_ids=symbol_msg_ids,
+                    tp1_price=tp1,
+                ):
                     reports_sent += 1
                     reported_events.update(add_set)
                     updated_rec = {**sig_rec, "reported": sorted(reported_events)}
@@ -3324,6 +3343,9 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state, current_price=None)
                         updated_rec["okx_trade"] = sync_okx_trade_on_tp1(updated_rec, entry)
                     if lvl_num >= 2:
                         updated_rec["okx_trade"] = sync_okx_trade_on_tp2_or_tp3(updated_rec, lvl_num, tp1_price=tp1)
+                        tr_after = updated_rec.get("okx_trade") or {}
+                        if tr_after.get("be_stop_price"):
+                            updated_rec["sl"] = float(tr_after["be_stop_price"])
                     if lvl_num >= 3:
                         updated_rec["closed"] = True
                     sig_rec = updated_rec
