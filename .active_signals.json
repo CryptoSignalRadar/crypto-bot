@@ -869,12 +869,14 @@
     "sl": 1.924,
     "initial_sl": 1.903892,
     "breakeven_active": true,
-    "closed": false,
+    "closed": true,
     "vol_ratio": 2.1630081176557923,
     "rsi": 53.13709704018081,
     "adx": 27.40075626111864,
     "message_id": 356,
-    "reported": [],
+    "reported": [
+      "be"
+    ],
     "okx_trade": {
       "enabled": true,
       "symbol": "AR/USDT:USDT",
@@ -884,12 +886,12 @@
       "entry_order_id": "4168431322924871681",
       "entry_price": 1.924,
       "initial_contracts": 519.0,
-      "remaining_contracts": 343.0,
-      "sl_order_id": "4168621964376436738",
+      "remaining_contracts": 0.0,
+      "sl_order_id": null,
       "be_stop_price": 1.9316959999999999,
       "tp1_taken": true,
       "tp2_taken": false,
-      "closed_on_okx": false
+      "closed_on_okx": true
     }
   },
   "FIL/USDT:USDT:SHORT:1796735700000": {
