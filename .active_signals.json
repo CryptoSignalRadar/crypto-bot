@@ -1026,7 +1026,8 @@
     "adx": 19.55389245146291,
     "message_id": 368,
     "reported": [
-      "tp1"
+      "tp1",
+      "tp2"
     ],
     "okx_trade": {
       "enabled": true,
@@ -1037,11 +1038,11 @@
       "entry_order_id": "4168953437201657857",
       "entry_price": 0.7545,
       "initial_contracts": 1325.0,
-      "remaining_contracts": 875.0,
-      "sl_order_id": "4169154731447185409",
-      "be_stop_price": 0.7575179999999999,
+      "remaining_contracts": 438.0,
+      "sl_order_id": "4169178694512570371",
+      "be_stop_price": 0.7652899439999999,
       "tp1_taken": true,
-      "tp2_taken": false,
+      "tp2_taken": true,
       "closed_on_okx": false
     }
   }
