@@ -1006,5 +1006,40 @@
       "tp2_taken": false,
       "closed_on_okx": true
     }
+  },
+  "TRUMP/USDT:USDT:LONG:1796745600000": {
+    "symbol": "TRUMP/USDT:USDT",
+    "direction": "LONG",
+    "candle_ts": 1796745600000,
+    "published_at": 1796746893.663526,
+    "entry": 0.7545,
+    "tp1": 0.766056,
+    "tp2": 0.774723,
+    "tp3": 0.784834,
+    "sl": 0.741515,
+    "initial_sl": 0.741515,
+    "breakeven_active": false,
+    "closed": false,
+    "vol_ratio": 1.9403432378973093,
+    "rsi": 51.770122785031106,
+    "adx": 19.55389245146291,
+    "message_id": 367,
+    "reported": [],
+    "okx_trade": {
+      "enabled": true,
+      "symbol": "TRUMP/USDT:USDT",
+      "direction": "LONG",
+      "margin_usd": 10.0,
+      "leverage": 10,
+      "entry_order_id": "4168953437201657857",
+      "entry_price": 0.7545,
+      "initial_contracts": 1325.0,
+      "remaining_contracts": 1325.0,
+      "sl_order_id": "4168953449683906561",
+      "be_stop_price": null,
+      "tp1_taken": false,
+      "tp2_taken": false,
+      "closed_on_okx": false
+    }
   }
 }
