@@ -309,6 +309,47 @@ def _mark_trade_closed_if_flat(tx, trade_rec, symbol):
     return trade_rec
 
 
+def normalize_signal_record(rec, now_ts=None):
+    """Keeps signal-level `closed` flag strictly synchronized with `reported` and `okx_trade`."""
+    if not isinstance(rec, dict):
+        return rec
+    ts_now = float(now_ts or datetime.now(timezone.utc).timestamp())
+    updated = dict(rec)
+    reported = set(updated.get("reported") or [])
+    tr = updated.get("okx_trade")
+
+    if isinstance(tr, dict) and tr.get("enabled"):
+        tr_copy = dict(tr)
+        rem = float(tr_copy.get("remaining_contracts") or 0.0)
+        if rem <= 0 and not tr_copy.get("closed_on_okx"):
+            tr_copy["remaining_contracts"] = 0.0
+            tr_copy["closed_on_okx"] = True
+            tr_copy["sl_order_id"] = None
+        updated["okx_trade"] = tr_copy
+        tr = tr_copy
+
+    has_terminal_report = (
+        "tp3" in reported
+        or "be" in reported
+        or ("sl" in reported and "tp1" not in reported)
+    )
+    okx_closed = (
+        isinstance(tr, dict)
+        and bool(tr.get("enabled"))
+        and bool(tr.get("closed_on_okx"))
+        and float(tr.get("remaining_contracts") or 0.0) <= 0
+    )
+
+    if has_terminal_report or okx_closed:
+        updated["closed"] = True
+        if not updated.get("closed_at"):
+            updated["closed_at"] = ts_now
+    else:
+        updated.setdefault("closed", False)
+
+    return updated
+
+
 def _fetch_position_liq_price(tx, symbol):
     if tx is None or not symbol:
         return None
@@ -680,11 +721,9 @@ def ensure_missing_okx_stop_loss(sig_rec):
     trade_rec = sig_rec.get("okx_trade")
     if not isinstance(trade_rec, dict) or not trade_rec.get("enabled") or trade_rec.get("closed_on_okx"):
         return trade_rec
-    if trade_rec.get("sl_order_id"):
-        return trade_rec
     rem = float(trade_rec.get("remaining_contracts") or 0.0)
     if rem <= 0:
-        return trade_rec
+        return _mark_trade_closed_if_flat(trading_exchange, dict(trade_rec), sig_rec["symbol"]) if trading_exchange else trade_rec
 
     tx = trading_exchange
     if tx is None:
@@ -694,8 +733,15 @@ def ensure_missing_okx_stop_loss(sig_rec):
     direction = sig_rec["direction"]
     has_live, live_qty = _fetch_live_position_contracts(tx, symbol, direction=direction)
     if live_qty >= 0 and not has_live:
-        print(f"OKX no open position for {symbol} {direction}; marking trade closed without placing SL.")
+        print(f"OKX no open position for {symbol} {direction}; marking trade closed.")
         return _mark_trade_closed_if_flat(tx, dict(trade_rec), symbol)
+
+    if trade_rec.get("sl_order_id"):
+        if live_qty > 0 and abs(rem - live_qty) > 1e-9:
+            updated_qty = dict(trade_rec)
+            updated_qty["remaining_contracts"] = live_qty
+            return updated_qty
+        return trade_rec
 
     effective_rem = live_qty if live_qty > 0 else rem
     updated = dict(trade_rec)
@@ -731,7 +777,7 @@ def ensure_missing_okx_stop_loss(sig_rec):
 
 
 def sanitize_loaded_signals_state(signals_state, now_ts, sent_events=None):
-    """Closes stale or already-terminated records on boot so old signals never re-fire reports."""
+    """Closes stale or already-terminated records on boot and aligns `closed` with `okx_trade`."""
     if not isinstance(signals_state, dict):
         return False
     changed = False
@@ -741,10 +787,11 @@ def sanitize_loaded_signals_state(signals_state, now_ts, sent_events=None):
             continue
         sym = str(rec.get("symbol") or "")
         direction = str(rec.get("direction") or "")
-        reported = set(rec.get("reported") or [])
+        norm = normalize_signal_record(rec, now_ts=now_ts)
+        reported = set(norm.get("reported") or [])
         rec_ts = float(
-            rec.get("published_at")
-            or (float(rec.get("candle_ts") or 0.0) / 1000.0)
+            norm.get("published_at")
+            or (float(norm.get("candle_ts") or 0.0) / 1000.0)
             or 0.0
         )
 
@@ -757,19 +804,20 @@ def sanitize_loaded_signals_state(signals_state, now_ts, sent_events=None):
         # Or stale record older than lookback window
         is_stale = (rec_ts > 0 and (now_ts - rec_ts) > max_open_age_sec)
 
-        if not rec.get("closed") and (already_ended or is_stale):
-            updated = dict(rec)
-            updated["closed"] = True
-            if not updated.get("closed_at"):
-                updated["closed_at"] = now_ts
-            tr = updated.get("okx_trade")
+        if not norm.get("closed") and (already_ended or is_stale):
+            norm["closed"] = True
+            if not norm.get("closed_at"):
+                norm["closed_at"] = now_ts
+            tr = norm.get("okx_trade")
             if isinstance(tr, dict) and tr.get("enabled") and not tr.get("closed_on_okx"):
                 tr_copy = dict(tr)
                 tr_copy["remaining_contracts"] = 0.0
                 tr_copy["closed_on_okx"] = True
                 tr_copy["sl_order_id"] = None
-                updated["okx_trade"] = tr_copy
-            signals_state[k] = updated
+                norm["okx_trade"] = tr_copy
+
+        if norm != rec:
+            signals_state[k] = norm
             changed = True
 
         # Ensure any reported terminal tags are also recorded in sent_events
@@ -778,7 +826,7 @@ def sanitize_loaded_signals_state(signals_state, now_ts, sent_events=None):
                 if tag in reported:
                     ev_key = f"{sym}:{direction}:{tag}"
                     if ev_key not in sent_events:
-                        sent_events[ev_key] = float(rec.get("closed_at") or now_ts)
+                        sent_events[ev_key] = float(norm.get("closed_at") or now_ts)
     return changed
 
 
@@ -796,6 +844,7 @@ def sync_live_okx_positions_with_state(signals_state):
 
     changed = False
     now_ts = int(datetime.now(timezone.utc).timestamp())
+    live_pairs = {}
     for pos in positions:
         contracts = abs(float(pos.get("contracts") or 0.0))
         if contracts <= 0:
@@ -806,6 +855,7 @@ def sync_live_okx_positions_with_state(signals_state):
         side_raw = str(pos.get("side") or "").lower()
         direction = "LONG" if side_raw == "long" else ("SHORT" if side_raw == "short" else None)
         entry_px = float(pos.get("entryPrice") or 0.0)
+        live_pairs[(symbol, direction)] = (contracts, entry_px)
 
         matching_keys = [
             k for k, v in signals_state.items()
@@ -867,6 +917,26 @@ def sync_live_okx_positions_with_state(signals_state):
             }
             changed = True
             print(f"OKX position synced to state: {symbol} {dir_use} qty={contracts} (key={k})")
+
+    # Close state records whose OKX trade is already flat on exchange
+    for k, rec in list(signals_state.items()):
+        if not isinstance(rec, dict) or rec.get("closed"):
+            continue
+        tr = rec.get("okx_trade")
+        if not isinstance(tr, dict) or not tr.get("enabled") or tr.get("closed_on_okx"):
+            continue
+        sym = rec.get("symbol")
+        dir_rec = str(rec.get("direction") or "").upper() or None
+        is_open = (sym, dir_rec) in live_pairs or (sym, None) in live_pairs
+        if not is_open:
+            closed_tr = _mark_trade_closed_if_flat(tx, dict(tr), sym)
+            signals_state[k] = normalize_signal_record(
+                {**rec, "okx_trade": closed_tr, "closed": True, "closed_at": float(now_ts)},
+                now_ts=now_ts,
+            )
+            changed = True
+            print(f"OKX flat position reconciled as closed in state: {sym} {dir_rec} (key={k})")
+
     return changed
 
 
@@ -1202,6 +1272,12 @@ def load_json_state(path, default):
 
 def save_json_state(path, data):
     try:
+        if path == SIGNALS_STATE_FILE and isinstance(data, dict):
+            now_ts = datetime.now(timezone.utc).timestamp()
+            normalized = {}
+            for k, v in data.items():
+                normalized[k] = normalize_signal_record(v, now_ts=now_ts) if isinstance(v, dict) else v
+            data = normalized
         with open(path, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
     except Exception as e:
@@ -3047,7 +3123,7 @@ def propagate_event_for_pair(signals_state, symbol, direction, event_tag, now_ts
             updated["closed"] = True
             if not updated.get("closed_at"):
                 updated["closed_at"] = now_ts
-        signals_state[k] = updated
+        signals_state[k] = normalize_signal_record(updated, now_ts=now_ts)
 
 
 def send_tp_report(
@@ -3585,10 +3661,15 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state, current_price=None,
         if not isinstance(sig_rec, dict) or sig_rec.get("symbol") != symbol or not sig_rec.get("message_id"):
             continue
 
-        sig_rec = signals_state.get(sig_key, sig_rec)
+        sig_rec = normalize_signal_record(signals_state.get(sig_key, sig_rec), now_ts=now_ts)
+        signals_state[sig_key] = sig_rec
+
+        if bool(sig_rec.get("closed")):
+            continue
+
         synced_sl_rec = ensure_missing_okx_stop_loss(sig_rec)
-        if synced_sl_rec is not sig_rec.get("okx_trade"):
-            sig_rec = {**sig_rec, "okx_trade": synced_sl_rec}
+        if synced_sl_rec != sig_rec.get("okx_trade"):
+            sig_rec = normalize_signal_record({**sig_rec, "okx_trade": synced_sl_rec}, now_ts=now_ts)
             signals_state[sig_key] = sig_rec
             save_json_state(SIGNALS_STATE_FILE, signals_state)
 
@@ -3772,7 +3853,7 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state, current_price=None,
                         tr_after = updated_rec.get("okx_trade") or {}
                         if tr_after.get("be_stop_price"):
                             updated_rec["sl"] = float(tr_after["be_stop_price"])
-                    signals_state[sig_key] = updated_rec
+                    signals_state[sig_key] = normalize_signal_record(updated_rec, now_ts=now_ts)
                     propagate_event_for_pair(signals_state, symbol, direction, tag, now_ts, close_siblings=(lvl_num >= 3), sent_events=sent_events)
                     save_json_state(SIGNALS_STATE_FILE, signals_state)
                     print(f"TP{lvl_num} report sent: {symbol} (signal msg_id={reply_msg_id})")
@@ -3877,13 +3958,14 @@ def analyze_market():
 
     raw_state = load_json_state(SIGNALS_STATE_FILE, {})
     signals_state = {
-        k: v for k, v in (raw_state or {}).items()
+        k: normalize_signal_record(v, now_ts=now_boot_ts)
+        for k, v in (raw_state or {}).items()
         if isinstance(v, dict) and is_valid_crypto_perp(str(v.get("symbol") or ""), require_major=False)
     }
     state_sanitized = sanitize_loaded_signals_state(signals_state, now_boot_ts, sent_events=sent_events)
     state_synced = sync_live_okx_positions_with_state(signals_state)
     save_json_state(SENT_EVENTS_STATE_FILE, sent_events)
-    if state_sanitized or state_synced:
+    if state_sanitized or state_synced or signals_state != raw_state:
         save_json_state(SIGNALS_STATE_FILE, signals_state)
 
     with_msg_count = sum(1 for v in signals_state.values() if v.get("message_id"))
@@ -4077,21 +4159,24 @@ def analyze_market():
                 if msg_id is not None:
                     signals_sent += 1
                     adx_num = float(sig["adx"]) if pd.notna(sig.get("adx")) else None
-                    signals_state[sig_key] = {
-                        "symbol": sig["symbol"], "direction": sig["direction"],
-                        "candle_ts": int(sig["candle_ts"]),
-                        "published_at": float(existing.get("published_at") or now_pub_ts),
-                        "entry": float(sig["entry"]), "tp1": float(sig["tp1"]),
-                        "tp2": float(sig["tp2"]), "tp3": float(sig["tp3"]),
-                        "sl": active_sl,
-                        "initial_sl": init_sl,
-                        "breakeven_active": be_active,
-                        "closed": bool(existing.get("closed", False)),
-                        "vol_ratio": float(sig["vol_ratio"]), "rsi": float(sig["rsi"]),
-                        "adx": adx_num, "message_id": int(msg_id),
-                        "reported": existing.get("reported", []),
-                        "okx_trade": okx_trade_rec,
-                    }
+                    signals_state[sig_key] = normalize_signal_record(
+                        {
+                            "symbol": sig["symbol"], "direction": sig["direction"],
+                            "candle_ts": int(sig["candle_ts"]),
+                            "published_at": float(existing.get("published_at") or now_pub_ts),
+                            "entry": float(sig["entry"]), "tp1": float(sig["tp1"]),
+                            "tp2": float(sig["tp2"]), "tp3": float(sig["tp3"]),
+                            "sl": active_sl,
+                            "initial_sl": init_sl,
+                            "breakeven_active": be_active,
+                            "closed": bool(existing.get("closed", False)),
+                            "vol_ratio": float(sig["vol_ratio"]), "rsi": float(sig["rsi"]),
+                            "adx": adx_num, "message_id": int(msg_id),
+                            "reported": existing.get("reported", []),
+                            "okx_trade": okx_trade_rec,
+                        },
+                        now_ts=now_pub_ts,
+                    )
                     save_json_state(SIGNALS_STATE_FILE, signals_state)
                     print(f"Signal sent: {sig['symbol']} (score={sig['quality_score']:.2f}, msg_id={msg_id})")
             except Exception as e:
