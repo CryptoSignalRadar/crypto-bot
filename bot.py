@@ -417,7 +417,6 @@ def calc_signal_quality_score(sig):
     tp1 = float(sig.get("tp1") or entry)
     tp1_pct = abs((tp1 - entry) / entry) * 100.0 if entry > 0 else 0.0
 
-    # Reward strong volume & trend strength, healthy TP1 move, and non-extreme RSI
     vol_score = min(vol_ratio, 6.0) * 1.35
     adx_score = min(max(adx_val, 0.0), 60.0) * 0.08
     tp1_score = min(tp1_pct, 4.0) * 0.65
@@ -729,6 +728,58 @@ def ensure_missing_okx_stop_loss(sig_rec):
     except Exception as e:
         print(f"OKX missing SL check failed for {symbol}: {e}")
     return updated
+
+
+def sanitize_loaded_signals_state(signals_state, now_ts, sent_events=None):
+    """Closes stale or already-terminated records on boot so old signals never re-fire reports."""
+    if not isinstance(signals_state, dict):
+        return False
+    changed = False
+    max_open_age_sec = max(float(REENTRY_LOOKBACK_HOURS), 24.0) * 3600.0
+    for k, rec in list(signals_state.items()):
+        if not isinstance(rec, dict):
+            continue
+        sym = str(rec.get("symbol") or "")
+        direction = str(rec.get("direction") or "")
+        reported = set(rec.get("reported") or [])
+        rec_ts = float(
+            rec.get("published_at")
+            or (float(rec.get("candle_ts") or 0.0) / 1000.0)
+            or 0.0
+        )
+
+        # Already finished by BE, SL (without TP1), or TP3
+        already_ended = (
+            "tp3" in reported
+            or "be" in reported
+            or ("sl" in reported and "tp1" not in reported)
+        )
+        # Or stale record older than lookback window
+        is_stale = (rec_ts > 0 and (now_ts - rec_ts) > max_open_age_sec)
+
+        if not rec.get("closed") and (already_ended or is_stale):
+            updated = dict(rec)
+            updated["closed"] = True
+            if not updated.get("closed_at"):
+                updated["closed_at"] = now_ts
+            tr = updated.get("okx_trade")
+            if isinstance(tr, dict) and tr.get("enabled") and not tr.get("closed_on_okx"):
+                tr_copy = dict(tr)
+                tr_copy["remaining_contracts"] = 0.0
+                tr_copy["closed_on_okx"] = True
+                tr_copy["sl_order_id"] = None
+                updated["okx_trade"] = tr_copy
+            signals_state[k] = updated
+            changed = True
+
+        # Ensure any reported terminal tags are also recorded in sent_events
+        if sym and direction and isinstance(sent_events, dict):
+            for tag in ("be", "sl", "tp3"):
+                if tag in reported:
+                    ev_key = f"{sym}:{direction}:{tag}"
+                    if ev_key not in sent_events:
+                        sent_events[ev_key] = float(rec.get("closed_at") or now_ts)
+    return changed
 
 
 def sync_live_okx_positions_with_state(signals_state):
@@ -3823,14 +3874,16 @@ def analyze_market():
 
     now_boot_ts = datetime.now(timezone.utc).timestamp()
     sent_events = _prune_sent_events(load_json_state(SENT_EVENTS_STATE_FILE, {}), now_boot_ts)
-    save_json_state(SENT_EVENTS_STATE_FILE, sent_events)
 
     raw_state = load_json_state(SIGNALS_STATE_FILE, {})
     signals_state = {
         k: v for k, v in (raw_state or {}).items()
         if isinstance(v, dict) and is_valid_crypto_perp(str(v.get("symbol") or ""), require_major=False)
     }
-    if sync_live_okx_positions_with_state(signals_state):
+    state_sanitized = sanitize_loaded_signals_state(signals_state, now_boot_ts, sent_events=sent_events)
+    state_synced = sync_live_okx_positions_with_state(signals_state)
+    save_json_state(SENT_EVENTS_STATE_FILE, sent_events)
+    if state_sanitized or state_synced:
         save_json_state(SIGNALS_STATE_FILE, signals_state)
 
     with_msg_count = sum(1 for v in signals_state.values() if v.get("message_id"))
