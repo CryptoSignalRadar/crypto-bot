@@ -2,7 +2,6 @@ import asyncio
 import hashlib
 import json
 import logging
-import math
 import os
 import re
 import shutil
@@ -77,32 +76,26 @@ OKX_MAX_SAME_DIR_POSITIONS = int(float(os.environ.get("OKX_MAX_SAME_DIR_POSITION
 OKX_MAX_RISK_PER_TRADE_PCT = float(os.environ.get("OKX_MAX_RISK_PER_TRADE_PCT") or "1.8")
 OKX_MIN_MARGIN_BUFFER_MULT = float(os.environ.get("OKX_MIN_MARGIN_BUFFER_MULT") or "1.15")
 OKX_MARGIN_MODE = (os.environ.get("OKX_MARGIN_MODE") or "isolated").strip().lower()
-# Max SL distance (%) relative to entry to stay safely above liquidation price on leveraged trades
 _DEFAULT_MAX_SL_PCT = min(5.5, max(2.0, (100.0 / max(OKX_MAX_LEVERAGE, 1)) * 0.60))
 OKX_MAX_SL_PCT = float(os.environ.get("OKX_MAX_SL_PCT") or str(_DEFAULT_MAX_SL_PCT))
 OKX_LIQ_BUFFER_MULT = float(os.environ.get("OKX_LIQ_BUFFER_MULT") or "1.02")
 OKX_TP1_CLOSE_RATIO = 0.34
 OKX_TP2_CLOSE_RATIO = 0.33
-# Buffer in profit direction on breakeven SL so exit fee doesn't eat remaining size
 OKX_BE_BUFFER_PCT = float(os.environ.get("OKX_BE_BUFFER_PCT") or "0.40")
-# Lock in profit on TP2 by trailing SL to TP1 (with small noise cushion)
 OKX_TP2_TRAIL_TP1_CUSHION_PCT = float(os.environ.get("OKX_TP2_TRAIL_TP1_CUSHION_PCT") or "0.10")
-# Fallback distance from current market price if signal SL was already crossed before execution
 OKX_FALLBACK_SL_BUFFER_PCT = float(os.environ.get("OKX_FALLBACK_SL_BUFFER_PCT") or "0.60")
-# Place real reduceOnly conditional TP orders on OKX for TP1, TP2, TP3
 OKX_PLACE_EXCHANGE_TP_ORDERS = True
-# Prevent stacking multiple open entries or immediate re-entries after SL/BE on the same symbol
 PREVENT_REENTRY_WHILE_OPEN = True
 REENTRY_COOLDOWN_HOURS = 6.0
 REENTRY_LOOKBACK_HOURS = float(os.environ.get("REENTRY_LOOKBACK_HOURS") or "24.0")
 UPDATE_DEDUP_COOLDOWN_HOURS = 24.0
 
-# Voiceover settings: English for X, energetic Russian voice for TikTok with fallback
+# Voiceover settings
 TTS_VOICE = "en-US-AndrewNeural"
 TTS_RATE = "-4%"
 TIKTOK_TTS_VOICE = (os.environ.get("TIKTOK_TTS_VOICE") or "ru-RU-SvetlanaNeural").strip()
 TIKTOK_TTS_FALLBACK_VOICE = "ru-RU-DmitryNeural"
-TIKTOK_TTS_RATE = (os.environ.get("TIKTOK_TTS_RATE") or "+15%").strip()
+TIKTOK_TTS_RATE = (os.environ.get("TIKTOK_TTS_RATE") or "+6%").strip()
 
 TIMEFRAME = "15m"
 HTF_TIMEFRAME = "1h"
@@ -110,7 +103,6 @@ MIN_24H_VOLUME = 10_000_000
 MIN_TP1_PCT = 0.7
 FEE_BUFFER_PCT = 0.12
 
-# Tuned entry filters for regular scanning with trend & ADX discipline
 VOLUME_SPIKE_MULT = 1.55
 MIN_BODY_RATIO = 0.35
 MAX_RSI_LONG = 66.0
@@ -118,10 +110,8 @@ MIN_RSI_SHORT = 34.0
 REQUIRE_HTF_TREND = True
 REQUIRE_ADX_FILTER = True
 MIN_ADX = 18.0
-# Pick only the single highest-probability setup per scan run to protect capital & margin
 MAX_SIGNALS_PER_RUN = 1
 
-# Scenario B: quiet 24h movers & early volume watch layer (disabled in main channel to keep feed clean)
 ENABLE_SCENARIO_B_WATCH = False
 WATCHLIST_24H_MIN_MOVE_PCT = 6.0
 WATCHLIST_EARLY_VOL_MULT = 1.8
@@ -130,11 +120,9 @@ WATCHLIST_COOLDOWN_HOURS = 8
 WATCHLIST_MIN_COINS = 4
 WATCHLIST_STATE_FILE = ".last_24h_watch_ts.txt"
 
-# Heavy 24h reverse backtest disabled by default in auto runs for speed
 ENABLE_24H_BACKTEST_LOG = False
 BACKTEST_24H_STATE_FILE = ".last_24h_backtest_date.txt"
 
-# Activity radar — throttled and high-threshold
 RADAR_SPIKE_MULT = 2.6
 RADAR_MIN_COINS = 8
 RADAR_COOLDOWN_HOURS = 4
@@ -181,7 +169,7 @@ EXCLUDED_BASES = {
 
 NON_CRYPTO_PREFIXES = ("XAU", "XAG", "XPT", "XPD", "WTI", "BRENT", "NATGAS")
 
-# TikTok reels settings — single evening daily recap with real 24h deal stats
+# TikTok reels settings — single evening daily recap with charts & honest stats
 ENABLE_TIKTOK_REELS = True
 ENABLE_TIKTOK_AUTO_POST = True
 TIKTOK_DAILY_RECAP_START_HOUR_UTC = int(os.environ.get("TIKTOK_DAILY_RECAP_START_HOUR_UTC") or "19")
@@ -195,34 +183,6 @@ EDUCATIONAL_CARDS = [
         "• <b>ATR (14)</b> measures recent average price range.\n"
         "• Reference zones adapt to current market pace instead of rigid percentages.",
         "Why volatility-adjusted levels beat fixed percentages. Market volatility varies across assets, so ATR measures recent average price range and adapts reference zones to current market pace. Educational market overview only.",
-    ),
-    (
-        "🧭 <b>Why Higher-Timeframe Context (1H) Matters</b>",
-        "Short-term momentum on a <code>15m</code> chart behaves differently when aligned with broader structure.\n\n"
-        "• Checking the <code>1H</code> trend helps filter out brief counter-trend noise.\n"
-        "• Broader context brings clarity before evaluating any chart movement.",
-        "Why higher-timeframe context matters. Short-term momentum on a 15-minute chart behaves differently when aligned with the broader one-hour structure, helping filter out brief market noise. Educational overview only.",
-    ),
-    (
-        "🎯 <b>Structured Position Sizing and Breakeven Discipline</b>",
-        "Planning risk in advance is what separates structured analysis from emotional decisions.\n\n"
-        "• Defining invalidation levels early keeps downside predictable.\n"
-        "• Step-by-step risk management protects capital during sudden reversals.",
-        "Structured position sizing and risk discipline. Defining invalidation levels early keeps downside predictable and helps protect capital during sudden market reversals. Educational market notes only.",
-    ),
-    (
-        "🕯️ <b>How Volume, RSI, and ADX Filter Market Noise</b>",
-        "A single sharp candle does not always indicate sustainable momentum.\n\n"
-        "• Candle body ratio and <b>RSI (14)</b> highlight overextended moves.\n"
-        "• <b>ADX (14)</b> helps distinguish directional trends from sideways chop.",
-        "How volume, RSI, and ADX filter market noise. A single sharp candle does not always mean sustainable momentum. Combining volume with RSI and ADX helps separate real trends from sideways chop. Educational overview only.",
-    ),
-    (
-        "🛡️ <b>Why Quiet Market Hours Are Part of Risk Control</b>",
-        "Periods without alerts are a normal result of strict analytical filtering.\n\n"
-        "• Avoiding low-conviction conditions preserves focus for cleaner setups.\n"
-        "• Patience and strict <b>1–2%</b> risk limits keep drawdowns controlled.",
-        "Why quiet market hours are part of risk control. Periods without alerts are a normal result of strict filtering, preserving focus and discipline until cleaner market conditions appear. Educational notes only.",
     ),
 ]
 
@@ -316,7 +276,6 @@ def compute_dynamic_sizing(equity_usd, entry_price, sl_price, used_margin_usd=0.
     margin_pct = max(float(OKX_MIN_MARGIN_PCT), min(float(OKX_MAX_MARGIN_PCT), margin_pct))
 
     target_margin = eq * margin_pct
-
     max_total_margin = eq * float(OKX_MAX_TOTAL_MARGIN_RATIO)
     rem_margin_budget = max(0.0, max_total_margin - float(used_margin_usd or 0.0))
     margin_usd = min(target_margin, rem_margin_budget)
@@ -1993,6 +1952,24 @@ def generate_chart(
         plt.close(fig)
 
 
+def generate_clean_price_chart(df, symbol, filename="recap_market_chart.png"):
+    plot_df = df.tail(45).copy()
+    plot_df.index = pd.to_datetime(plot_df["timestamp"], unit="ms")
+    fig, _ = mpf.plot(
+        plot_df,
+        type="candle",
+        volume=True,
+        style="charles",
+        title=f"\n{symbol.replace(':USDT', '')} ({TIMEFRAME})",
+        returnfig=True,
+        figsize=(9, 5.0),
+    )
+    try:
+        fig.savefig(filename, dpi=150, bbox_inches="tight")
+    finally:
+        plt.close(fig)
+
+
 def load_font(size, bold=False):
     candidates = (
         [
@@ -2056,7 +2033,13 @@ def wrap_text_lines(draw, text, font, max_width):
 
 
 def _format_voiceover_for_tts(raw_text):
-    return re.sub(r"\s+", " ", str(raw_text or "")).strip()
+    txt = str(raw_text or "")
+    txt = re.sub(r"\bTP1\b", "тейк один", txt, flags=re.IGNORECASE)
+    txt = re.sub(r"\bTP2\b", "тейк два", txt, flags=re.IGNORECASE)
+    txt = re.sub(r"\bTP3\b", "тейк три", txt, flags=re.IGNORECASE)
+    txt = re.sub(r"\bBE\b", "безубыток", txt)
+    txt = re.sub(r"\bSL\b", "стоп", txt)
+    return re.sub(r"\s+", " ", txt).strip()
 
 
 async def _synthesize_tts_async(text, audio_path, voice, rate):
@@ -2130,7 +2113,7 @@ def generate_voiceover_audio(narration_text, audio_path="voiceover.mp3", voice=N
 
     last_err = None
     for v_name in voices_to_try:
-        for r_try in (use_rate, "+12%"):
+        for r_try in (use_rate, "+4%"):
             for attempt in range(2):
                 try:
                     if _run_tts_attempt(spoken_text, audio_path, v_name, r_try):
@@ -2538,7 +2521,7 @@ def publish_digest_to_x(digest_html_text):
 
 
 # =====================================================================
-# TIKTOK EVENING DAILY DEAL RECAP REEL (1 / DAY IN EVENING WINDOW)
+# TIKTOK EVENING DAILY DEAL RECAP REEL (CHARTS + STORYTELLING + VOICE)
 # =====================================================================
 
 def sanitize_canvas_text(raw_text):
@@ -2553,7 +2536,7 @@ def sanitize_canvas_text(raw_text):
     return txt.strip()
 
 
-def fit_text_to_box(draw, text, max_width, max_height, start_size=50, min_size=30, bold=True, line_spacing=10):
+def fit_text_to_box(draw, text, max_width, max_height, start_size=48, min_size=30, bold=True, line_spacing=10):
     for size in range(start_size, min_size - 1, -2):
         font = load_font(size, bold=bold)
         wrapped = wrap_text_lines(draw, text, font, max_width)
@@ -2568,30 +2551,30 @@ def _draw_metric_strip(draw, left_x, y, max_w, metrics):
     if not metrics:
         return y
     cols = len(metrics)
-    gap = 16
+    gap = 14
     tile_w = (max_w - gap * (cols - 1)) // cols
-    tile_h = 138
-    f_lbl = load_font(20, bold=True)
-    f_val = load_font(32, bold=True)
+    tile_h = 124
+    f_lbl = load_font(19, bold=True)
+    f_val = load_font(30, bold=True)
 
     for i, (lbl, val, col) in enumerate(metrics):
         x1 = left_x + i * (tile_w + gap)
         draw.rounded_rectangle([x1, y, x1 + tile_w, y + tile_h], radius=16, fill=(15, 22, 36), outline=col, width=2)
-        draw.text((x1 + 16, y + 16), sanitize_canvas_text(lbl).upper(), fill=(148, 163, 184), font=f_lbl)
-        draw.text((x1 + 16, y + 60), sanitize_canvas_text(val), fill=col, font=f_val)
-    return y + tile_h + 26
+        draw.text((x1 + 14, y + 14), sanitize_canvas_text(lbl).upper(), fill=(148, 163, 184), font=f_lbl)
+        draw.text((x1 + 14, y + 54), sanitize_canvas_text(val), fill=col, font=f_val)
+    return y + tile_h + 22
 
 
 def draw_recap_frame(
-    width, height, step_idx, kicker, big_stat, headline, bullets, footer_text,
-    metrics=None, is_bull=True, progress=0.5,
+    width, height, step_idx, kicker, big_stat, headline, bullets,
+    metrics=None, is_bull=True, progress=0.5, chart_img=None, cta_box=None,
 ):
     bg = (7, 10, 18)
     accent = (16, 224, 140) if is_bull else (255, 78, 104)
     cyan = (56, 189, 248)
     amber = (250, 204, 21)
     fg = (248, 250, 252)
-    muted = (166, 180, 204)
+    muted = (176, 190, 214)
 
     img = Image.new("RGB", (width, height), bg)
     draw = ImageDraw.Draw(img)
@@ -2599,51 +2582,76 @@ def draw_recap_frame(
     draw_progress_bar(draw, width, step_idx, 3, glow_col)
 
     left_x = 44
-    max_w = (width - 92) - left_x
-    cur_y = 84
+    max_w = (width - 88) - left_x
+    cur_y = 76
 
-    draw.text((left_x, cur_y), sanitize_canvas_text(kicker).upper(), fill=glow_col, font=load_font(26, bold=True))
-    cur_y += 44
+    draw.text((left_x, cur_y), sanitize_canvas_text(kicker).upper(), fill=glow_col, font=load_font(25, bold=True))
+    cur_y += 40
 
     if big_stat:
-        f_stat = load_font(86, bold=True)
+        f_stat = load_font(78, bold=True)
         stat_txt = sanitize_canvas_text(big_stat)
         sb = draw.textbbox((0, 0), stat_txt, font=f_stat)
         sw, sh = sb[2] - sb[0], sb[3] - sb[1]
-        shift_x = int((1.0 - progress) * 20)
+        shift_x = int((1.0 - progress) * 16)
         draw.text((left_x + shift_x, cur_y), stat_txt, fill=fg, font=f_stat)
         draw.rounded_rectangle(
-            [left_x + shift_x, cur_y + sh + 12, left_x + shift_x + min(max_w, max(140, sw)), cur_y + sh + 20],
+            [left_x + shift_x, cur_y + sh + 10, left_x + shift_x + min(max_w, max(140, sw)), cur_y + sh + 18],
             radius=4, fill=glow_col,
         )
-        cur_y += sh + 38
+        cur_y += sh + 32
 
-    f_head, w_head = fit_text_to_box(draw, sanitize_canvas_text(headline), max_w, 150, start_size=46, min_size=34, bold=True, line_spacing=8)
+    f_head, w_head = fit_text_to_box(
+        draw, sanitize_canvas_text(headline), max_w, 130, start_size=44, min_size=32, bold=True, line_spacing=8
+    )
     draw.multiline_text((left_x, cur_y), w_head, fill=fg, font=f_head, spacing=8)
-    cur_y = draw.multiline_textbbox((left_x, cur_y), w_head, font=f_head, spacing=8)[3] + 24
+    cur_y = draw.multiline_textbbox((left_x, cur_y), w_head, font=f_head, spacing=8)[3] + 20
 
     if metrics:
         cur_y = _draw_metric_strip(draw, left_x, cur_y, max_w, metrics)
 
-    bottom_limit = height - 210
+    if chart_img is not None:
+        avail_h = (height - 460) - cur_y
+        if avail_h >= 240:
+            c_w = max_w
+            c_h = min(int(chart_img.height * (c_w / chart_img.width)), avail_h)
+            c_w = int(chart_img.width * (c_h / chart_img.height))
+            zoom_factor = 1.0 + 0.03 * progress
+            zw = max(1, int(c_w / zoom_factor))
+            zh = max(1, int(c_h / zoom_factor))
+            zx = max(0, (chart_img.width - zw) // 2)
+            zy = max(0, (chart_img.height - zh) // 2)
+            cropped = chart_img.crop((zx, zy, zx + zw, zy + zh)).resize((c_w, c_h), Image.Resampling.LANCZOS)
+            draw.rounded_rectangle([left_x - 4, cur_y - 4, left_x + c_w + 4, cur_y + c_h + 4], radius=18, outline=glow_col, width=2)
+            img.paste(cropped, (left_x, cur_y))
+            cur_y += c_h + 22
+
+    bottom_limit = height - 120
     clean_items = [sanitize_canvas_text(b) for b in (bullets or []) if sanitize_canvas_text(b)]
     if clean_items:
         shown = max(1, min(len(clean_items), int(progress * len(clean_items)) + 1))
-        f_line = load_font(36, bold=True)
+        f_line = load_font(34, bold=True)
         for idx in range(shown):
-            if cur_y + 56 > bottom_limit:
+            if cur_y + 52 > bottom_limit:
                 break
             is_curr = (idx == shown - 1)
             prefix = "▸ " if is_curr else "· "
             w_item = wrap_text_lines(draw, prefix + clean_items[idx], f_line, max_w)
             draw.multiline_text((left_x, cur_y), w_item, fill=(amber if is_curr else muted), font=f_line, spacing=8)
-            cur_y = draw.multiline_textbbox((left_x, cur_y), w_item, font=f_line, spacing=8)[3] + 20
+            cur_y = draw.multiline_textbbox((left_x, cur_y), w_item, font=f_line, spacing=8)[3] + 16
 
-    draw.text((left_x, height - 190), sanitize_canvas_text(footer_text), fill=muted, font=load_font(22, bold=False))
+    if cta_box:
+        box_h = 110
+        by1 = height - 245
+        by2 = by1 + box_h
+        draw.rounded_rectangle([left_x, by1, left_x + max_w, by2], radius=22, fill=(17, 29, 46), outline=accent, width=2)
+        draw.text((left_x + 24, by1 + 18), sanitize_canvas_text(cta_box[0]), fill=accent, font=load_font(28, bold=True))
+        draw.text((left_x + 24, by1 + 58), sanitize_canvas_text(cta_box[1]), fill=fg, font=load_font(26, bold=False))
+
     return img
 
 
-def render_recap_segment(spec, step_idx, seg_dur, fps, out_mp4, tmp_dir):
+def render_recap_segment(spec, step_idx, seg_dur, fps, out_mp4, tmp_dir, chart_img=None):
     W, H, anim_fps = 1080, 1920, 15
     n_frames = max(12, int(round(seg_dur * anim_fps)))
     f_dir = os.path.join(tmp_dir, f"recap_s{step_idx}")
@@ -2655,8 +2663,8 @@ def render_recap_segment(spec, step_idx, seg_dur, fps, out_mp4, tmp_dir):
             W, H, step_idx=step_idx,
             kicker=spec["kicker"], big_stat=spec.get("big_stat", ""),
             headline=spec["headline"], bullets=spec.get("bullets", []),
-            footer_text=spec["footer"], metrics=spec.get("metrics"),
-            is_bull=spec.get("is_bull", True), progress=p,
+            metrics=spec.get("metrics"), is_bull=spec.get("is_bull", True),
+            progress=p, chart_img=chart_img, cta_box=spec.get("cta_box"),
         )
         frame.save(os.path.join(f_dir, f"f_{i:04d}.png"))
 
@@ -2676,9 +2684,16 @@ def render_recap_segment(spec, step_idx, seg_dur, fps, out_mp4, tmp_dir):
     return True
 
 
-def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
+def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4", chart_path=None):
     fps, cut_dur = 30, 0.08
     tmp_dir = tempfile.mkdtemp(prefix="tt_recap_")
+    chart_img = None
+    if chart_path and os.path.exists(chart_path):
+        try:
+            chart_img = Image.open(chart_path).convert("RGB")
+        except Exception:
+            chart_img = None
+
     try:
         specs = list(slides_spec[:3])
         while len(specs) < 3:
@@ -2692,19 +2707,20 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
             has_vo = bool(vo_text) and generate_voiceover_audio(vo_text, raw_mp3, voice=TIKTOK_TTS_VOICE, rate=TIKTOK_TTS_RATE)
 
             if has_vo:
-                vo_dur = get_media_duration(raw_mp3, default_dur=4.2)
-                seg_dur = round(max(3.8, vo_dur + 0.4), 2)
+                vo_dur = get_media_duration(raw_mp3, default_dur=4.8)
+                seg_dur = round(max(4.4, vo_dur + 0.45), 2)
                 audio_files.append(raw_mp3)
             else:
-                seg_dur = 4.4
+                seg_dur = 4.8
                 fb_mp3 = os.path.join(tmp_dir, f"fb_{idx + 1}.mp3")
                 if _create_fallback_audio(fb_mp3, duration_sec=seg_dur):
                     audio_files.append(fb_mp3)
                 else:
                     has_any_audio = False
 
+            seg_chart = chart_img if spec.get("show_chart") else None
             seg_mp4 = os.path.join(tmp_dir, f"vid_{idx + 1}.mp4")
-            if not render_recap_segment(spec, idx, seg_dur, fps, seg_mp4, tmp_dir):
+            if not render_recap_segment(spec, idx, seg_dur, fps, seg_mp4, tmp_dir, chart_img=seg_chart):
                 print(f"TikTok recap slide {idx + 1} error")
                 return False
             video_segs.append(seg_mp4)
@@ -2766,10 +2782,15 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4"):
         print(f"TikTok evening deal recap rendered ({total_dur}s).")
         return os.path.exists(video_path) and os.path.getsize(video_path) > 0
     finally:
+        if chart_img is not None:
+            try:
+                chart_img.close()
+            except Exception:
+                pass
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
-def collect_24h_honest_deal_summary(signals_state):
+def collect_24h_honest_deal_summary(signals_state, scanned_cache=None):
     now_ts = datetime.now(timezone.utc).timestamp()
     cutoff_ts = now_ts - (24.0 * 3600.0)
 
@@ -2778,7 +2799,14 @@ def collect_24h_honest_deal_summary(signals_state):
     net_pct_sum = 0.0
     best_move_txt = None
     best_move_val = None
+    featured_rec = None
 
+    cache_by_sym = {}
+    for item in (scanned_cache or []):
+        if isinstance(item, dict) and item.get("symbol") and item.get("df") is not None:
+            cache_by_sym[str(item["symbol"])] = item["df"]
+
+    recent_recs = []
     for rec in (signals_state or {}).values():
         if not isinstance(rec, dict) or not rec.get("message_id"):
             continue
@@ -2798,6 +2826,14 @@ def collect_24h_honest_deal_summary(signals_state):
         if pub_ts < cutoff_ts or pub_ts > now_ts + 3600:
             continue
 
+        recent_recs.append((pub_ts, rec))
+
+    recent_recs.sort(key=lambda x: x[0], reverse=True)
+    if recent_recs:
+        featured_rec = recent_recs[0][1]
+
+    for _, rec in recent_recs:
+        sym_full = str(rec.get("symbol") or "").upper()
         total += 1
         direction = str(rec.get("direction") or "LONG").upper()
         entry = float(rec.get("entry") or 0.0)
@@ -2856,6 +2892,32 @@ def collect_24h_honest_deal_summary(signals_state):
     sl_rate_all_pct = (sl_cnt / total * 100.0) if total > 0 else 0.0
     sl_rate_closed_pct = (sl_cnt / closed_deals * 100.0) if closed_deals > 0 else 0.0
 
+    chart_file = "tt_recap_chart.png"
+    chart_built = False
+    chart_label = None
+    if featured_rec and featured_rec.get("symbol") in cache_by_sym:
+        f_sym = str(featured_rec["symbol"])
+        f_df = cache_by_sym[f_sym]
+        f_entry = float(featured_rec.get("entry") or 0.0)
+        f_tp1 = float(featured_rec.get("tp1") or 0.0)
+        f_tp2 = float(featured_rec.get("tp2") or 0.0)
+        f_tp3 = float(featured_rec.get("tp3") or 0.0)
+        f_sl = float(featured_rec.get("sl") or 0.0)
+        f_init_sl = featured_rec.get("initial_sl")
+        f_be = bool(featured_rec.get("breakeven_active"))
+        if f_entry > 0 and f_tp1 > 0 and f_tp2 > 0 and f_tp3 > 0 and f_sl > 0:
+            generate_chart(
+                f_df, f_sym, f_entry, f_tp1, f_tp2, f_tp3, f_sl,
+                filename=chart_file, breakeven_active=f_be, initial_sl=f_init_sl,
+            )
+            chart_built = os.path.exists(chart_file)
+            chart_label = f"{f_sym.split('/')[0]} {featured_rec.get('direction', '')}"
+    elif cache_by_sym:
+        pick_sym = "BTC/USDT:USDT" if "BTC/USDT:USDT" in cache_by_sym else next(iter(cache_by_sym.keys()))
+        generate_clean_price_chart(cache_by_sym[pick_sym], pick_sym, filename=chart_file)
+        chart_built = os.path.exists(chart_file)
+        chart_label = pick_sym.split("/")[0]
+
     return {
         "total": total,
         "closed": closed_deals,
@@ -2868,107 +2930,123 @@ def collect_24h_honest_deal_summary(signals_state):
         "sl_rate_all_pct": sl_rate_all_pct,
         "sl_rate_closed_pct": sl_rate_closed_pct,
         "net_pct_sum": net_pct_sum,
-        "best_move": best_move_txt or "нет завершённых",
+        "best_move": best_move_txt or ("в работе" if open_cnt > 0 else "нет сделок"),
+        "chart_path": chart_file if chart_built else None,
+        "chart_label": chart_label,
     }
 
 
 def generate_daily_deals_recap_reel(summary):
     total = int(summary.get("total") or 0)
+    open_cnt = int(summary.get("open") or 0)
     tp1 = int(summary.get("tp1") or 0)
     tp2 = int(summary.get("tp2") or 0)
     tp3 = int(summary.get("tp3") or 0)
     be = int(summary.get("be") or 0)
     sl = int(summary.get("sl") or 0)
     sl_rate_all = float(summary.get("sl_rate_all_pct") or 0.0)
-    sl_rate_closed = float(summary.get("sl_rate_closed_pct") or 0.0)
     net_sum = float(summary.get("net_pct_sum") or 0.0)
     best_move = str(summary.get("best_move") or "нет данных")
+    chart_path = summary.get("chart_path")
+    chart_label = summary.get("chart_label") or "ГРАФИК"
 
     is_positive_day = net_sum >= 0.0
-    disclaimer = "Честная сводка за 24ч. Не инвест-рекомендация."
+    tg_handle = clean_url(TG_CHANNEL_URL) or "Telegram-канал"
+    tg_short = tg_handle.replace("https://", "").replace("http://", "")
 
     if total == 0:
         big_stat_s1 = "0 СДЕЛОК"
-        head_s1 = "Итог дня: рынок без сигналов"
+        head_s1 = "Сегодня рынок без чистых входов"
         bullets_s1 = [
-            "Жёсткие фильтры отсеяли шум",
-            "Стопы за день: 0% (0 из 0)",
-            "Капитал сохранён без риска",
-        ]
-        vo_1 = "Итог за сутки: новых сигналов не было, фильтры отсеяли слабый рынок, стопов ноль."
-    else:
-        big_stat_s1 = f"{net_sum:+.1f}%"
-        head_s1 = f"Итог за 24ч: {total} сделок"
-        bullets_s1 = [
-            f"Стопы (SL): {sl} из {total} ({sl_rate_all:.0f}%)",
-            f"Доля SL по закрытым: {sl_rate_closed:.0f}%",
-            f"Лучший ход: {best_move[:26]}",
+            "Фильтры отсеяли шум и боковик",
+            "Стопов за 24 часа: 0%",
+            "Не лезем в слабый импульс",
         ]
         vo_1 = (
-            f"Итог за сутки: {total} сделок, суммарный ход {net_sum:+.1f} процента, "
-            f"стопы сработали в {sl_rate_all:.0f} процентах случаев."
+            "Вечерний разбор дня. Сегодня чистых сделок не было — рынок давал много шума, "
+            "и фильтры не пустили в слабые входы. Стопов за сутки ноль."
         )
+    else:
+        big_stat_s1 = f"{net_sum:+.1f}%"
+        head_s1 = f"За сутки: {total} сделок (в работе: {open_cnt})"
+        bullets_s1 = [
+            f"Стопы за день: {sl} из {total} ({sl_rate_all:.0f}%)",
+            f"Лучший ход: {best_move[:24]}",
+            f"Без скрытых правок и усреднений",
+        ]
+        vo_1 = (
+            f"Вечерний итог дня. За последние сутки открыто {total} сделок, "
+            f"сейчас в работе {open_cnt}, суммарный ход {net_sum:+.1f} процента, "
+            f"а стопы сработали в {sl_rate_all:.0f} процентах случаев."
+        )
+
+    vo_2 = (
+        f"Смотрим на график {chart_label} и цели. "
+        f"Тейк один взяли {tp1} раз, тейк два — {tp2}, тейк три — {tp3}. "
+        f"В безубытке закрыто {be}, стопов — {sl}."
+    )
+    vo_3 = (
+        "Главное правило — сначала защищать сделку и не завышать риск. "
+        "Все входы, тейки, безубыток и стопы выходят в Telegram-канале. Заглядывай по ссылке."
+    )
 
     slides = [
         {
-            "kicker": "ВЕЧЕРНИЙ ИТОГ ДНЯ • 24H",
+            "kicker": "ВЕЧЕРНИЙ РАЗБОР • ИТОГ ЗА 24Ч",
             "big_stat": big_stat_s1,
             "headline": head_s1,
             "metrics": [
                 ("СДЕЛОК", str(total), "#38BDF8"),
-                ("SL %", f"{sl_rate_all:.0f}%", "#FF4E68" if sl > 0 else "#10E08C"),
-                ("ИТОГ", f"{net_sum:+.1f}%", "#10E08C" if is_positive_day else "#FF4E68"),
+                ("СТОПЫ SL", f"{sl_rate_all:.0f}%", "#FF4E68" if sl > 0 else "#10E08C"),
+                ("ХОД 24Ч", f"{net_sum:+.1f}%", "#10E08C" if is_positive_day else "#FF4E68"),
             ],
             "bullets": bullets_s1,
             "voiceover": vo_1,
-            "footer": disclaimer,
+            "show_chart": False,
             "is_bull": is_positive_day,
         },
         {
-            "kicker": "ЦЕЛИ TP1/TP2/TP3 И БЕЗУБЫТОК",
+            "kicker": f"ГРАФИК И ЦЕЛИ • {chart_label}",
             "big_stat": f"TP1:{tp1} TP2:{tp2}",
-            "headline": f"TP3: {tp3} • Безубыток (BE): {be}",
+            "headline": f"TP3: {tp3} • BE: {be} • SL: {sl}",
             "metrics": [
                 ("TP1 / TP2", f"{tp1} / {tp2}", "#10E08C"),
                 ("TP3 / BE", f"{tp3} / {be}", "#38BDF8"),
                 ("SL", f"{sl} ({sl_rate_all:.0f}%)", "#FF4E68"),
             ],
             "bullets": [
-                f"TP1 взято: {tp1} | TP2: {tp2} | TP3: {tp3}",
-                f"Перевод/выход в BE: {be}",
-                f"Стоп-лоссов до TP1: {sl} ({sl_rate_all:.0f}%)",
+                f"Цели: TP1 {tp1} | TP2 {tp2} | TP3 {tp3}",
+                f"Выход в безубыток (BE): {be}",
             ],
-            "voiceover": (
-                f"По целям за день: TP1 — {tp1}, TP2 — {tp2}, TP3 — {tp3}, "
-                f"в безубытке — {be}, стоп-лоссов — {sl}."
-            ),
-            "footer": disclaimer,
+            "voiceover": vo_2,
+            "show_chart": bool(chart_path),
             "is_bull": True,
         },
         {
-            "kicker": "ЖИВЫЕ СИГНАЛЫ В TELEGRAM",
+            "kicker": "ЖИВАЯ ЛЕНТА В TELEGRAM",
             "big_stat": "ВСЕ ЦИФРЫ",
-            "headline": "Разборы сделок — в канале",
-            "metrics": [("СДЕЛКИ", "LIVE", "#38BDF8"), ("SL", "ЧЕСТНО", "#FACC15"), ("TG", "КАНАЛ", "#10E08C")],
+            "headline": "Входы и апдейты — в канале",
+            "metrics": [("ЛОГИКА", "15M + 1H", "#38BDF8"), ("РИСК", "BE + SL", "#FACC15"), ("КАНАЛ", "LIVE", "#10E08C")],
             "bullets": [
-                "Фиксируем и тейки, и стопы без правок",
-                "После TP1 защищаем позицию в BE",
-                "Входы и апдейты — в Telegram по ссылке",
+                "Честная статистика без удаления стопов",
+                "Перевод стопа в безубыток после TP1",
+                "Разборы и сигналы — в Telegram по ссылке",
             ],
-            "voiceover": "Все входы, тейки, безубыток и стопы фиксируем без правок в Telegram-канале. Переходи по ссылке.",
-            "footer": disclaimer,
+            "cta_box": ("Переходи в Telegram-канал:", tg_short),
+            "voiceover": vo_3,
+            "show_chart": False,
             "is_bull": True,
         },
     ]
 
     caption = (
         f"Итог дня ({net_sum:+.1f}%): сделок {total}, TP1:{tp1} TP2:{tp2} TP3:{tp3}, BE:{be}, SL {sl_rate_all:.0f}%. "
-        f"Сигналы и разборы — в Telegram. #крипта #трейдинг #итогидня"
+        f"Больше разборов в Telegram: {tg_short} #крипта #трейдинг #итогидня"
     )
     video_path = "tiktok_reel.mp4"
     caption_path = "tiktok_caption.txt"
     try:
-        if not render_tiktok_video_isolated(slides, video_path=video_path):
+        if not render_tiktok_video_isolated(slides, video_path=video_path, chart_path=chart_path):
             return False
         with open(caption_path, "w", encoding="utf-8") as f:
             f.write(caption[:150])
@@ -2976,7 +3054,7 @@ def generate_daily_deals_recap_reel(summary):
             dispatch_tiktok_draft(video_path, caption_path)
         return True
     finally:
-        _cleanup_tiktok_artifacts(video_path, caption_path)
+        _cleanup_tiktok_artifacts(video_path, caption_path, chart_path)
 
 
 def publish_to_tiktok(video_path="tiktok_reel.mp4", caption_path="tiktok_caption.txt"):
@@ -3037,7 +3115,7 @@ def dispatch_tiktok_draft(video_path="tiktok_reel.mp4", caption_path="tiktok_cap
         tt_caption = f_cap.read()
     msg_text = (
         f"🎬 <b>ВЕЧЕРНИЙ ЧЕРНОВИК TIKTOK ГОТОВ (RU)</b>\n\n"
-        f"<b>Режим:</b> {TIKTOK_PUBLISH_MODE} (сводка сделок за 24ч)\n\n"
+        f"<b>Режим:</b> {TIKTOK_PUBLISH_MODE} (сводка + график за 24ч)\n\n"
         f"<b>Описание:</b>\n<code>{tt_caption}</code>"
     )
     try:
@@ -3058,9 +3136,12 @@ def dispatch_tiktok_draft(video_path="tiktok_reel.mp4", caption_path="tiktok_cap
         return False
 
 
-def _cleanup_tiktok_artifacts(video_path="tiktok_reel.mp4", caption_path="tiktok_caption.txt"):
-    for p in (video_path, caption_path, "reel_slide1.png", "reel_slide2.png", "reel_slide3.png", "reel_voice.mp3"):
-        if os.path.exists(p):
+def _cleanup_tiktok_artifacts(video_path="tiktok_reel.mp4", caption_path="tiktok_caption.txt", extra_chart_path=None):
+    for p in (
+        video_path, caption_path, extra_chart_path,
+        "tt_recap_chart.png", "reel_slide1.png", "reel_slide2.png", "reel_slide3.png", "reel_voice.mp3",
+    ):
+        if p and os.path.exists(p):
             try:
                 os.remove(p)
             except Exception:
@@ -3084,7 +3165,7 @@ def maybe_generate_tiktok_reels(symbols, candidate_signals=None, scanned_cache=N
         return 0
 
     try:
-        summary = collect_24h_honest_deal_summary(signals_state or {})
+        summary = collect_24h_honest_deal_summary(signals_state or {}, scanned_cache=scanned_cache)
         if generate_daily_deals_recap_reel(summary):
             with open(TT_DAILY_RECAP_STATE_FILE, "w", encoding="utf-8") as f:
                 f.write(today_str)
@@ -4244,11 +4325,10 @@ def analyze_market():
             run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols)
 
         maybe_run_24h_reverse_backtest(symbols, force=is_manual)
-        _, x_digest_sent = send_scheduled_digests(tickers, symbols, signals_state=signals_state)
 
         signals_sent = 0
         reports_sent = 0
-        x_posts_sent = 1 if x_digest_sent else 0
+        x_posts_sent = 0
         radar_hits = []
         watch_24h_hits = []
         candidate_signals = []
@@ -4427,6 +4507,10 @@ def analyze_market():
             x_wins.sort(key=lambda w: (w["tp_num"], w["profit_pct"]), reverse=True)
             if publish_tp_win_to_x(x_wins[0]):
                 x_posts_sent += 1
+
+        _, x_digest_sent = send_scheduled_digests(tickers, symbols, signals_state=signals_state)
+        if x_digest_sent:
+            x_posts_sent += 1
 
         reels_created = maybe_generate_tiktok_reels(
             symbols,
