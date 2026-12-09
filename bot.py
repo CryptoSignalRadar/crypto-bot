@@ -53,7 +53,7 @@ X_ACCESS_TOKEN_SECRET = (os.environ.get("X_ACCESS_TOKEN_SECRET") or "").strip()
 ENABLE_X_AUTO_POST = False
 X_VIDEO_MIN_PROFIT_PCT = 3.5
 
-# OKX live execution settings ($100 account, $10 fixed margin, 10x isolated leverage)
+# OKX live execution settings — conservative dynamic sizing & anti-spike guardrails
 OKX_API_KEY = (os.environ.get("OKX_API_KEY") or "").strip()
 OKX_SECRET_KEY = (os.environ.get("OKX_SECRET_KEY") or "").strip()
 OKX_PASSPHRASE = (os.environ.get("OKX_PASSPHRASE") or "").strip()
@@ -64,14 +64,23 @@ ENABLE_OKX_AUTO_TRADE = (
     .lower()
     in ("1", "true", "yes", "on")
 )
-OKX_MARGIN_USD = float(os.environ.get("OKX_MARGIN_USD") or "10.0")
-OKX_MIN_MARGIN_BUFFER_MULT = float(os.environ.get("OKX_MIN_MARGIN_BUFFER_MULT") or "1.25")
-OKX_LEVERAGE = int(float(os.environ.get("OKX_LEVERAGE") or "10"))
+OKX_BASE_EQUITY_USD = float(os.environ.get("OKX_BASE_EQUITY_USD") or "100.0")
+OKX_MARGIN_USD_FALLBACK = float(os.environ.get("OKX_MARGIN_USD") or "12.0")
+OKX_LEVERAGE_FALLBACK = int(float(os.environ.get("OKX_LEVERAGE") or "10"))
+OKX_MAX_LEVERAGE = int(float(os.environ.get("OKX_MAX_LEVERAGE") or "10"))
+OKX_MIN_LEVERAGE = int(float(os.environ.get("OKX_MIN_LEVERAGE") or "1"))
+OKX_MIN_MARGIN_PCT = float(os.environ.get("OKX_MIN_MARGIN_PCT") or "0.12")
+OKX_MAX_MARGIN_PCT = float(os.environ.get("OKX_MAX_MARGIN_PCT") or "0.50")
+OKX_MAX_TOTAL_MARGIN_RATIO = float(os.environ.get("OKX_MAX_TOTAL_MARGIN_RATIO") or "0.45")
+OKX_MAX_OPEN_POSITIONS = int(float(os.environ.get("OKX_MAX_OPEN_POSITIONS") or "3"))
+OKX_MAX_SAME_DIR_POSITIONS = int(float(os.environ.get("OKX_MAX_SAME_DIR_POSITIONS") or "2"))
+OKX_MAX_RISK_PER_TRADE_PCT = float(os.environ.get("OKX_MAX_RISK_PER_TRADE_PCT") or "1.8")
+OKX_MIN_MARGIN_BUFFER_MULT = float(os.environ.get("OKX_MIN_MARGIN_BUFFER_MULT") or "1.15")
 OKX_MARGIN_MODE = (os.environ.get("OKX_MARGIN_MODE") or "isolated").strip().lower()
 # Max SL distance (%) relative to entry to stay safely above liquidation price on leveraged trades
-_DEFAULT_MAX_SL_PCT = min(6.5, max(2.0, (100.0 / max(OKX_LEVERAGE, 1)) * 0.65))
+_DEFAULT_MAX_SL_PCT = min(5.5, max(2.0, (100.0 / max(OKX_MAX_LEVERAGE, 1)) * 0.60))
 OKX_MAX_SL_PCT = float(os.environ.get("OKX_MAX_SL_PCT") or str(_DEFAULT_MAX_SL_PCT))
-OKX_LIQ_BUFFER_MULT = float(os.environ.get("OKX_LIQ_BUFFER_MULT") or "1.015")
+OKX_LIQ_BUFFER_MULT = float(os.environ.get("OKX_LIQ_BUFFER_MULT") or "1.02")
 OKX_TP1_CLOSE_RATIO = 0.34
 OKX_TP2_CLOSE_RATIO = 0.33
 # Buffer in profit direction on breakeven SL so exit fee doesn't eat remaining size
@@ -101,14 +110,14 @@ MIN_24H_VOLUME = 10_000_000
 MIN_TP1_PCT = 0.7
 FEE_BUFFER_PCT = 0.12
 
-# Tuned entry filters (~8-12 balanced setups per day in moderate market)
-VOLUME_SPIKE_MULT = 1.75
-MIN_BODY_RATIO = 0.34
+# Tuned entry filters for regular scanning with trend & ADX discipline
+VOLUME_SPIKE_MULT = 1.55
+MIN_BODY_RATIO = 0.35
 MAX_RSI_LONG = 66.0
 MIN_RSI_SHORT = 34.0
 REQUIRE_HTF_TREND = True
 REQUIRE_ADX_FILTER = True
-MIN_ADX = 17.5
+MIN_ADX = 18.0
 # Pick only the single highest-probability setup per scan run to protect capital & margin
 MAX_SIGNALS_PER_RUN = 1
 
@@ -242,38 +251,121 @@ def _build_trading_exchange():
 trading_exchange = _build_trading_exchange()
 
 
-def _get_free_usdt_balance(tx):
+def _get_free_and_total_usdt_balance(tx):
     bal = tx.fetch_balance({"type": "swap"})
     usdt = bal.get("USDT") or {}
     free_val = usdt.get("free")
     if free_val is None:
         free_val = (bal.get("free") or {}).get("USDT", 0.0)
-    return float(free_val or 0.0)
+    total_val = usdt.get("total")
+    if total_val is None:
+        total_val = (bal.get("total") or {}).get("USDT", free_val)
+    free_f = float(free_val or 0.0)
+    total_f = float(total_val or free_f or 0.0)
+    return free_f, max(total_f, free_f)
+
+
+def _get_free_usdt_balance(tx):
+    free_f, _ = _get_free_and_total_usdt_balance(tx)
+    return free_f
+
+
+def _inspect_live_swap_positions(tx):
+    """Returns dict with count, long_count, short_count, used_margin_usd, open_symbols."""
+    info = {
+        "count": 0,
+        "long_count": 0,
+        "short_count": 0,
+        "used_margin_usd": 0.0,
+        "open_symbols": set(),
+    }
+    if tx is None:
+        return info
+    positions = tx.fetch_positions() or []
+    for pos in positions:
+        contracts = abs(float(pos.get("contracts") or 0.0))
+        if contracts <= 0:
+            continue
+        info["count"] += 1
+        sym = pos.get("symbol")
+        if sym:
+            info["open_symbols"].add(str(sym))
+        side_raw = str(pos.get("side") or "").lower()
+        if side_raw == "long":
+            info["long_count"] += 1
+        elif side_raw == "short":
+            info["short_count"] += 1
+
+        margin_used = 0.0
+        for k in ("initialMargin", "collateral", "margin"):
+            v = pos.get(k)
+            if v is not None and float(v) > 0:
+                margin_used = float(v)
+                break
+        if margin_used <= 0:
+            notional = abs(float(pos.get("notional") or 0.0))
+            lev = float(pos.get("leverage") or OKX_LEVERAGE_FALLBACK or 1.0)
+            if notional > 0 and lev > 0:
+                margin_used = notional / lev
+        info["used_margin_usd"] += max(0.0, margin_used)
+    return info
+
+
+def compute_dynamic_sizing(equity_usd, entry_price, sl_price, used_margin_usd=0.0):
+    """Dynamically decreases leverage and scales margin as equity grows while capping per-trade stop risk."""
+    eq = max(float(equity_usd or 0.0), float(OKX_BASE_EQUITY_USD))
+    base_eq = max(float(OKX_BASE_EQUITY_USD), 1.0)
+
+    # Smoothly reduce leverage from OKX_MAX_LEVERAGE down to OKX_MIN_LEVERAGE as equity increases
+    raw_lev = float(OKX_MAX_LEVERAGE) * ((base_eq / eq) ** 0.28)
+    lev = int(round(raw_lev))
+    lev = max(int(OKX_MIN_LEVERAGE), min(int(OKX_MAX_LEVERAGE), lev))
+    lev = max(1, lev)
+
+    # Smoothly raise target margin share from OKX_MIN_MARGIN_PCT to OKX_MAX_MARGIN_PCT as leverage drops
+    lev_span = max(float(OKX_MAX_LEVERAGE - OKX_MIN_LEVERAGE), 1.0)
+    progress = max(0.0, min(1.0, (float(OKX_MAX_LEVERAGE) - float(lev)) / lev_span))
+    margin_pct = float(OKX_MIN_MARGIN_PCT) + progress * (float(OKX_MAX_MARGIN_PCT) - float(OKX_MIN_MARGIN_PCT))
+    margin_pct = max(float(OKX_MIN_MARGIN_PCT), min(float(OKX_MAX_MARGIN_PCT), margin_pct))
+
+    target_margin = eq * margin_pct
+
+    # Respect total portfolio margin cap (conservative <= 45% of equity)
+    max_total_margin = eq * float(OKX_MAX_TOTAL_MARGIN_RATIO)
+    rem_margin_budget = max(0.0, max_total_margin - float(used_margin_usd or 0.0))
+    margin_usd = min(target_margin, rem_margin_budget)
+
+    # Cap notional by max risk per trade (% of equity) given SL distance
+    entry_f = float(entry_price or 0.0)
+    sl_f = float(sl_price or 0.0)
+    sl_dist_pct = abs(entry_f - sl_f) / entry_f if entry_f > 0 and sl_f > 0 else 0.025
+    sl_dist_pct = max(sl_dist_pct, 0.003)
+
+    max_risk_usd = eq * (float(OKX_MAX_RISK_PER_TRADE_PCT) / 100.0)
+    max_notional_by_risk = max_risk_usd / sl_dist_pct
+    desired_notional = margin_usd * float(lev)
+    final_notional = min(desired_notional, max_notional_by_risk)
+    final_margin = final_notional / float(lev)
+
+    return {
+        "equity_usd": eq,
+        "leverage": lev,
+        "margin_usd": max(0.0, final_margin),
+        "notional_usd": max(0.0, final_notional),
+        "max_risk_usd": max_risk_usd,
+        "sl_dist_pct": sl_dist_pct * 100.0,
+    }
 
 
 def _count_open_swap_positions(tx):
-    positions = tx.fetch_positions()
-    count = 0
-    for pos in (positions or []):
-        contracts = abs(float(pos.get("contracts") or 0.0))
-        if contracts > 0:
-            count += 1
-    return count
+    return _inspect_live_swap_positions(tx)["count"]
 
 
 def _get_live_open_symbols(tx):
-    open_syms = set()
-    if tx is None:
-        return open_syms
     try:
-        positions = tx.fetch_positions() or []
-        for pos in positions:
-            contracts = abs(float(pos.get("contracts") or 0.0))
-            if contracts > 0 and pos.get("symbol"):
-                open_syms.add(str(pos["symbol"]))
+        return _inspect_live_swap_positions(tx)["open_symbols"]
     except Exception:
-        pass
-    return open_syms
+        return set()
 
 
 def _fetch_live_position_contracts(tx, symbol, direction=None):
@@ -309,13 +401,26 @@ def _mark_trade_closed_if_flat(tx, trade_rec, symbol):
     return trade_rec
 
 
+def _has_active_okx_trade(rec):
+    if not isinstance(rec, dict):
+        return False
+    tr = rec.get("okx_trade")
+    if not isinstance(tr, dict):
+        return False
+    return bool(tr.get("enabled")) and not bool(tr.get("closed_on_okx")) and float(tr.get("remaining_contracts") or 0.0) > 0
+
+
 def normalize_signal_record(rec, now_ts=None):
     """Keeps signal-level `closed` flag strictly synchronized with `reported` and `okx_trade`."""
     if not isinstance(rec, dict):
         return rec
     ts_now = float(now_ts or datetime.now(timezone.utc).timestamp())
     updated = dict(rec)
-    reported = set(updated.get("reported") or [])
+    reported = list(updated.get("reported") or [])
+    if "be" in reported and "tp1" not in reported:
+        reported.append("tp1")
+    updated["reported"] = sorted(set(reported))
+    reported_set = set(updated["reported"])
     tr = updated.get("okx_trade")
 
     if isinstance(tr, dict) and tr.get("enabled"):
@@ -329,9 +434,9 @@ def normalize_signal_record(rec, now_ts=None):
         tr = tr_copy
 
     has_terminal_report = (
-        "tp3" in reported
-        or "be" in reported
-        or ("sl" in reported and "tp1" not in reported)
+        "tp3" in reported_set
+        or "be" in reported_set
+        or ("sl" in reported_set and "tp1" not in reported_set)
     )
     okx_closed = (
         isinstance(tr, dict)
@@ -407,7 +512,6 @@ def has_active_position_for_symbol(signals_state, symbol, live_open_symbols=None
     now_ts = datetime.now(timezone.utc).timestamp()
     cooldown_sec = float(REENTRY_COOLDOWN_HOURS) * 3600.0
 
-    # Block re-entry on the same symbol if any SL/BE/TP3 exit event occurred within cooldown window
     for ev_key, ev_ts in (sent_events or {}).items():
         if not isinstance(ev_key, str) or not ev_key.startswith(f"{sym_str}:"):
             continue
@@ -465,7 +569,7 @@ def calc_signal_quality_score(sig):
     return vol_score + adx_score + tp1_score - rsi_penalty
 
 
-def _ensure_margin_and_leverage(tx, symbol, leverage=OKX_LEVERAGE, margin_mode=OKX_MARGIN_MODE):
+def _ensure_margin_and_leverage(tx, symbol, leverage=OKX_LEVERAGE_FALLBACK, margin_mode=OKX_MARGIN_MODE):
     try:
         tx.set_margin_mode(margin_mode, symbol=symbol, params={"lever": str(leverage)})
     except Exception as e:
@@ -480,7 +584,7 @@ def _ensure_margin_and_leverage(tx, symbol, leverage=OKX_LEVERAGE, margin_mode=O
             print(f"OKX leverage warning for {symbol}: {e}")
 
 
-def _calc_contracts_for_margin(tx, symbol, entry_price, margin_usd=OKX_MARGIN_USD, leverage=OKX_LEVERAGE):
+def _calc_contracts_for_margin(tx, symbol, entry_price, margin_usd=OKX_MARGIN_USD_FALLBACK, leverage=OKX_LEVERAGE_FALLBACK):
     market = tx.market(symbol)
     contract_size = float(market.get("contractSize") or 1.0)
     notional_usd = float(margin_usd) * float(leverage)
@@ -777,7 +881,7 @@ def ensure_missing_okx_stop_loss(sig_rec):
 
 
 def sanitize_loaded_signals_state(signals_state, now_ts, sent_events=None):
-    """Closes stale or already-terminated records on boot and aligns `closed` with `okx_trade`."""
+    """Closes stale or already-terminated records on boot without closing live OKX positions."""
     if not isinstance(signals_state, dict):
         return False
     changed = False
@@ -795,14 +899,13 @@ def sanitize_loaded_signals_state(signals_state, now_ts, sent_events=None):
             or 0.0
         )
 
-        # Already finished by BE, SL (without TP1), or TP3
         already_ended = (
             "tp3" in reported
             or "be" in reported
             or ("sl" in reported and "tp1" not in reported)
         )
-        # Or stale record older than lookback window
-        is_stale = (rec_ts > 0 and (now_ts - rec_ts) > max_open_age_sec)
+        has_live_trade = _has_active_okx_trade(norm)
+        is_stale = (not has_live_trade) and (rec_ts > 0 and (now_ts - rec_ts) > max_open_age_sec)
 
         if not norm.get("closed") and (already_ended or is_stale):
             norm["closed"] = True
@@ -820,7 +923,6 @@ def sanitize_loaded_signals_state(signals_state, now_ts, sent_events=None):
             signals_state[k] = norm
             changed = True
 
-        # Ensure any reported terminal tags are also recorded in sent_events
         if sym and direction and isinstance(sent_events, dict):
             for tag in ("be", "sl", "tp3"):
                 if tag in reported:
@@ -855,7 +957,8 @@ def sync_live_okx_positions_with_state(signals_state):
         side_raw = str(pos.get("side") or "").lower()
         direction = "LONG" if side_raw == "long" else ("SHORT" if side_raw == "short" else None)
         entry_px = float(pos.get("entryPrice") or 0.0)
-        live_pairs[(symbol, direction)] = (contracts, entry_px)
+        lev_px = int(float(pos.get("leverage") or OKX_LEVERAGE_FALLBACK))
+        live_pairs[(symbol, direction)] = (contracts, entry_px, lev_px)
 
         matching_keys = [
             k for k, v in signals_state.items()
@@ -881,6 +984,7 @@ def sync_live_okx_positions_with_state(signals_state):
                 "published_at": float(now_ts),
                 "entry": entry_px,
                 "reported": [],
+                "external_live": True,
             }
 
         tr = dict(rec.get("okx_trade") or {})
@@ -891,8 +995,8 @@ def sync_live_okx_positions_with_state(signals_state):
                 "enabled": True,
                 "symbol": symbol,
                 "direction": dir_use,
-                "margin_usd": float(tr.get("margin_usd") or OKX_MARGIN_USD),
-                "leverage": int(tr.get("leverage") or OKX_LEVERAGE),
+                "margin_usd": float(tr.get("margin_usd") or OKX_MARGIN_USD_FALLBACK),
+                "leverage": int(tr.get("leverage") or lev_px),
                 "entry_price": entry_use if entry_use > 0 else float(tr.get("entry_price") or 0.0),
                 "initial_contracts": max(float(tr.get("initial_contracts") or 0.0), contracts),
                 "remaining_contracts": contracts,
@@ -918,7 +1022,6 @@ def sync_live_okx_positions_with_state(signals_state):
             changed = True
             print(f"OKX position synced to state: {symbol} {dir_use} qty={contracts} (key={k})")
 
-    # Close state records whose OKX trade is already flat on exchange
     for k, rec in list(signals_state.items()):
         if not isinstance(rec, dict) or rec.get("closed"):
             continue
@@ -961,19 +1064,54 @@ def execute_okx_entry_for_signal(sig, markets=None):
             print(f"OKX trading market not found for {symbol}; skipping auto-trade.")
             return None
 
-        required_usdt = float(OKX_MARGIN_USD) * max(1.0, float(OKX_MIN_MARGIN_BUFFER_MULT))
-        free_usdt = _get_free_usdt_balance(tx)
-        if free_usdt < required_usdt:
+        pos_info = _inspect_live_swap_positions(tx)
+        if pos_info["count"] >= int(OKX_MAX_OPEN_POSITIONS):
+            print(f"OKX max open positions reached ({pos_info['count']}/{OKX_MAX_OPEN_POSITIONS}); skipping {symbol}.")
+            return None
+
+        same_dir_cnt = pos_info["long_count"] if direction == "LONG" else pos_info["short_count"]
+        if same_dir_cnt >= int(OKX_MAX_SAME_DIR_POSITIONS):
             print(
-                f"OKX insufficient free USDT with buffer ({free_usdt:.2f} < {required_usdt:.2f}, "
-                f"margin=${OKX_MARGIN_USD:.2f} x{OKX_MIN_MARGIN_BUFFER_MULT:.2f}); skipping {symbol}."
+                f"OKX conservative directional cap reached ({direction}: {same_dir_cnt}/{OKX_MAX_SAME_DIR_POSITIONS}); "
+                f"skipping {symbol}."
             )
             return None
 
-        _ensure_margin_and_leverage(tx, symbol, leverage=OKX_LEVERAGE, margin_mode=OKX_MARGIN_MODE)
-        contracts = _calc_contracts_for_margin(tx, symbol, entry, margin_usd=OKX_MARGIN_USD, leverage=OKX_LEVERAGE)
+        free_usdt, total_usdt = _get_free_and_total_usdt_balance(tx)
+        sizing = compute_dynamic_sizing(
+            equity_usd=total_usdt,
+            entry_price=entry,
+            sl_price=sl,
+            used_margin_usd=pos_info["used_margin_usd"],
+        )
+        margin_usd = float(sizing["margin_usd"])
+        leverage = int(sizing["leverage"])
+        if margin_usd <= 0 or sizing["notional_usd"] <= 0:
+            print(
+                f"OKX conservative margin/risk budget exhausted for {symbol} "
+                f"(equity=${total_usdt:.2f}, used_margin=${pos_info['used_margin_usd']:.2f}, max_risk=${sizing['max_risk_usd']:.2f}); skipping."
+            )
+            return None
+
+        required_usdt = margin_usd * max(1.0, float(OKX_MIN_MARGIN_BUFFER_MULT))
+        if free_usdt < required_usdt:
+            print(
+                f"OKX insufficient free USDT ({free_usdt:.2f} < {required_usdt:.2f}, "
+                f"margin=${margin_usd:.2f} x{OKX_MIN_MARGIN_BUFFER_MULT:.2f}); skipping {symbol}."
+            )
+            return None
+
+        _ensure_margin_and_leverage(tx, symbol, leverage=leverage, margin_mode=OKX_MARGIN_MODE)
+        market = tx.market(symbol)
+        contract_size = float(market.get("contractSize") or 1.0)
+        raw_contracts = float(sizing["notional_usd"]) / max(float(entry) * contract_size, 1e-12)
+        min_amt = float(((market.get("limits") or {}).get("amount") or {}).get("min") or 0.0)
+        if min_amt > 0 and raw_contracts < min_amt:
+            print(f"OKX calculated contract size below min ({raw_contracts:.4f} < {min_amt}) for {symbol}; skipping.")
+            return None
+        contracts = float(tx.amount_to_precision(symbol, raw_contracts))
         if contracts <= 0:
-            print(f"OKX calculated contract size is 0 for {symbol} with ${OKX_MARGIN_USD} margin; skipping.")
+            print(f"OKX precision-rounded contract size is 0 for {symbol}; skipping.")
             return None
 
         side = "buy" if direction == "LONG" else "sell"
@@ -1003,16 +1141,16 @@ def execute_okx_entry_for_signal(sig, markets=None):
         tp_orders = _place_initial_tp_orders_for_trade(tx, symbol, direction, filled_amt, tp1, tp2, tp3)
 
         print(
-            f"OKX LIVE ENTRY: {symbol} {direction} | margin=${OKX_MARGIN_USD:.2f} x{OKX_LEVERAGE} "
-            f"(free_usdt=${free_usdt:.2f}, buf_min=${required_usdt:.2f}) "
+            f"OKX LIVE ENTRY: {symbol} {direction} | equity=${total_usdt:.2f} margin=${margin_usd:.2f} x{leverage} "
+            f"(risk_cap=${sizing['max_risk_usd']:.2f}, sl_dist={sizing['sl_dist_pct']:.2f}%, free_usdt=${free_usdt:.2f}) "
             f"| qty={filled_amt} @ ~{fmt_price(avg_px)} | sl={fmt_price(safe_entry_sl)} | order_id={order_id} | sl_id={sl_order_id}"
         )
         return {
             "enabled": True,
             "symbol": symbol,
             "direction": direction,
-            "margin_usd": float(OKX_MARGIN_USD),
-            "leverage": int(OKX_LEVERAGE),
+            "margin_usd": margin_usd,
+            "leverage": leverage,
             "entry_order_id": order_id,
             "entry_price": avg_px,
             "sl_price": safe_entry_sl,
@@ -1336,7 +1474,7 @@ def build_signal_permalink(message_id):
 def calc_levels(entry, atr, direction):
     fee_mult = 1.0 + (FEE_BUFFER_PCT / 100.0)
     max_sl_dist = float(entry) * (max(1.0, float(OKX_MAX_SL_PCT)) / 100.0)
-    raw_sl_dist = float(atr) * 1.8
+    raw_sl_dist = float(atr) * 1.7
     sl_dist = min(raw_sl_dist, max_sl_dist) if max_sl_dist > 0 else raw_sl_dist
     if direction == "LONG":
         sl = round(entry - sl_dist, 6)
@@ -2919,7 +3057,7 @@ def send_telegram_signal(
     symbol, direction, entry, tp1, tp2, tp3, sl,
     vol_ratio, rsi_val, adx_val, htf_text,
     binance_coins, bybit_coins, mexc_coins,
-    okx_coins=None, rotation_idx=0, prior_signals=None,
+    okx_coins=None, rotation_idx=0, prior_signals=None, exec_meta=None,
 ):
     if not is_valid_crypto_perp(symbol, require_major=False):
         return None
@@ -2947,9 +3085,18 @@ def send_telegram_signal(
         )
         reentry_block = f"♻️ <i>Asset shows a re-entry opportunity — ref: {ref_txt}</i>\n"
 
+    exec_line = ""
+    if isinstance(exec_meta, dict) and exec_meta.get("leverage") and exec_meta.get("margin_usd"):
+        exec_line = (
+            f"⚙️ <b>Risk Profile:</b> {int(exec_meta['leverage'])}x | "
+            f"Margin <code>${float(exec_meta['margin_usd']):.2f}</code> "
+            f"(max risk {OKX_MAX_RISK_PER_TRADE_PCT:.1f}%)\n"
+        )
+
     caption = (
         f"{emoji} <b>SIGNAL: #{clean_symbol} ({direction})</b>\n"
         f"🧭 <i>{htf_text} (1H + ADX filter)</i>\n"
+        f"{exec_line}"
         f"{reentry_block}\n"
         f"📊 <b>Volume spike:</b> x{vol_ratio:.1f} vs MA20\n"
         f"📈 <b>RSI (14):</b> {rsi_val:.1f} | <b>ADX (14):</b> {adx_txt}\n\n"
@@ -3227,7 +3374,7 @@ def send_sl_report(symbol, direction, entry, sl_price, reply_to_message_id=None,
         f"❌ <b>SL:</b> <code>{fmt_price(sl_price)}</code>\n"
         f"💰 <b>Entry:</b> <code>{fmt_price(entry)}</code>\n"
         f"📉 <b>Adverse move:</b> <b>-{loss_pct:.2f}%</b> (unleveraged)\n\n"
-        f"<i>Hard stops and 1–2% risk caps protect capital for the next setup.</i>"
+        f"<i>Hard stops and conservative risk caps protect capital for the next setup.</i>"
     )
     r = post_channel_message(text, reply_to_message_id=use_reply)
     if not r.ok:
@@ -3658,7 +3805,7 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state, current_price=None,
     })
 
     for sig_key, sig_rec in list(signals_state.items()):
-        if not isinstance(sig_rec, dict) or sig_rec.get("symbol") != symbol or not sig_rec.get("message_id"):
+        if not isinstance(sig_rec, dict) or sig_rec.get("symbol") != symbol:
             continue
 
         sig_rec = normalize_signal_record(signals_state.get(sig_key, sig_rec), now_ts=now_ts)
@@ -3672,6 +3819,10 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state, current_price=None,
             sig_rec = normalize_signal_record({**sig_rec, "okx_trade": synced_sl_rec}, now_ts=now_ts)
             signals_state[sig_key] = sig_rec
             save_json_state(SIGNALS_STATE_FILE, signals_state)
+
+        # External live positions without signal targets are protected via SL/BE only, without false TP alerts
+        if bool(sig_rec.get("external_live")) or not sig_rec.get("message_id"):
+            continue
 
         reported_events = set(sig_rec.get("reported", []))
         if bool(sig_rec.get("closed")) or "tp3" in reported_events or "be" in reported_events or (
@@ -3688,7 +3839,7 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state, current_price=None,
         initial_sl = float(sig_rec.get("initial_sl") if sig_rec.get("initial_sl") is not None else (sig_rec.get("sl") or 0))
         current_sl = float(sig_rec.get("sl") or initial_sl)
 
-        if direction not in ("LONG", "SHORT") or entry <= 0:
+        if direction not in ("LONG", "SHORT") or entry <= 0 or tp1 <= 0 or tp2 <= 0 or tp3 <= 0:
             continue
         sig_idx = _resolve_signal_bar_index(df, candle_ts)
         if sig_idx is None or sig_idx >= len(df) - 2:
@@ -3902,14 +4053,16 @@ def run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols):
 
     if ENABLE_OKX_AUTO_TRADE and trading_exchange is not None:
         try:
-            free_usdt = _get_free_usdt_balance(trading_exchange)
-            open_pos = _count_open_swap_positions(trading_exchange)
-            min_req = OKX_MARGIN_USD * max(1.0, OKX_MIN_MARGIN_BUFFER_MULT)
+            free_usdt, total_usdt = _get_free_and_total_usdt_balance(trading_exchange)
+            pos_info = _inspect_live_swap_positions(trading_exchange)
+            sample_sz = compute_dynamic_sizing(total_usdt, 100.0, 97.5, used_margin_usd=pos_info["used_margin_usd"])
             print(
-                f"[OK] OKX Auto-Trade ready (margin=${OKX_MARGIN_USD:.2f}, min_req=${min_req:.2f}, "
-                f"lev={OKX_LEVERAGE}x, max_sl={OKX_MAX_SL_PCT:.2f}%, mode={OKX_MARGIN_MODE}, be_buf={OKX_BE_BUFFER_PCT:.2f}%, "
-                f"tp_orders={OKX_PLACE_EXCHANGE_TP_ORDERS}, no_reentry={PREVENT_REENTRY_WHILE_OPEN}, "
-                f"max_per_run={MAX_SIGNALS_PER_RUN}, free_usdt=${free_usdt:.2f}, open_pos={open_pos})"
+                f"[OK] OKX Conservative Dynamic Auto-Trade ready (equity=${total_usdt:.2f}, free_usdt=${free_usdt:.2f}, "
+                f"next_lev={sample_sz['leverage']}x, next_margin=${sample_sz['margin_usd']:.2f}, "
+                f"max_pos={OKX_MAX_OPEN_POSITIONS}, max_same_dir={OKX_MAX_SAME_DIR_POSITIONS}, "
+                f"max_total_mgn={OKX_MAX_TOTAL_MARGIN_RATIO*100:.0f}%, max_risk={OKX_MAX_RISK_PER_TRADE_PCT:.1f}%, "
+                f"max_sl={OKX_MAX_SL_PCT:.2f}%, mode={OKX_MARGIN_MODE}, be_buf={OKX_BE_BUFFER_PCT:.2f}%, "
+                f"open_pos={pos_info['count']} [L={pos_info['long_count']}/S={pos_info['short_count']}])"
             )
         except Exception as e:
             print(f"[WARN] OKX trading account check failed: {e}")
@@ -4155,6 +4308,7 @@ def analyze_market():
                     sig["vol_ratio"], sig["rsi"], sig["adx"], sig["htf_text"],
                     binance_coins, bybit_coins, mexc_coins,
                     okx_coins=okx_coins, rotation_idx=signals_sent, prior_signals=prior_sigs,
+                    exec_meta=okx_trade_rec,
                 )
                 if msg_id is not None:
                     signals_sent += 1
