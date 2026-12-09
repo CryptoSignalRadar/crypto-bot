@@ -85,6 +85,7 @@ OKX_PLACE_EXCHANGE_TP_ORDERS = True
 # Prevent stacking multiple open entries on the same symbol while a position is still active
 PREVENT_REENTRY_WHILE_OPEN = True
 REENTRY_COOLDOWN_HOURS = 6.0
+REENTRY_LOOKBACK_HOURS = float(os.environ.get("REENTRY_LOOKBACK_HOURS") or "24.0")
 UPDATE_DEDUP_COOLDOWN_HOURS = 6.0
 
 # Voiceover settings: English for X, energetic Russian voice for TikTok with fallback
@@ -272,6 +273,39 @@ def _get_live_open_symbols(tx):
     except Exception:
         pass
     return open_syms
+
+
+def _fetch_live_position_contracts(tx, symbol, direction=None):
+    """Returns (has_live_position: bool, contracts: float)."""
+    if tx is None or not symbol:
+        return False, 0.0
+    try:
+        positions = tx.fetch_positions([symbol]) or []
+        total_contracts = 0.0
+        for pos in positions:
+            if str(pos.get("symbol") or "") != str(symbol):
+                continue
+            contracts = abs(float(pos.get("contracts") or 0.0))
+            if contracts <= 0:
+                continue
+            side_raw = str(pos.get("side") or "").lower()
+            pos_dir = "LONG" if side_raw == "long" else ("SHORT" if side_raw == "short" else None)
+            if direction and pos_dir and pos_dir != direction:
+                continue
+            total_contracts += contracts
+        return total_contracts > 0, total_contracts
+    except Exception as e:
+        print(f"OKX live position check error for {symbol}: {e}")
+        return True, -1.0
+
+
+def _mark_trade_closed_if_flat(tx, trade_rec, symbol):
+    _cancel_order_safe(tx, trade_rec.get("sl_order_id"), symbol)
+    trade_rec["sl_order_id"] = None
+    _cancel_tp_orders_for_trade(tx, trade_rec, symbol)
+    trade_rec["remaining_contracts"] = 0.0
+    trade_rec["closed_on_okx"] = True
+    return trade_rec
 
 
 def _fetch_position_liq_price(tx, symbol):
@@ -634,9 +668,16 @@ def ensure_missing_okx_stop_loss(sig_rec):
     if tx is None:
         return trade_rec
 
-    updated = dict(trade_rec)
     symbol = sig_rec["symbol"]
     direction = sig_rec["direction"]
+    has_live, live_qty = _fetch_live_position_contracts(tx, symbol, direction=direction)
+    if live_qty >= 0 and not has_live:
+        print(f"OKX no open position for {symbol} {direction}; marking trade closed without placing SL.")
+        return _mark_trade_closed_if_flat(tx, dict(trade_rec), symbol)
+
+    effective_rem = live_qty if live_qty > 0 else rem
+    updated = dict(trade_rec)
+    updated["remaining_contracts"] = effective_rem
     target_sl = float(updated.get("be_stop_price") or sig_rec.get("sl") or sig_rec.get("entry") or 0.0)
     if target_sl <= 0:
         return updated
@@ -648,7 +689,7 @@ def ensure_missing_okx_stop_loss(sig_rec):
             tx,
             symbol,
             direction,
-            rem,
+            effective_rem,
             target_sl,
             is_breakeven=bool(updated.get("be_stop_price")),
             ref_price=updated.get("entry_price") or sig_rec.get("entry"),
@@ -659,7 +700,7 @@ def ensure_missing_okx_stop_loss(sig_rec):
         else:
             print(f"OKX could not restore SL for {symbol}; closing unprotected position.")
             _cancel_tp_orders_for_trade(tx, updated, symbol)
-            if _emergency_close_unprotected_position(tx, symbol, direction, rem):
+            if _emergency_close_unprotected_position(tx, symbol, direction, effective_rem):
                 updated["remaining_contracts"] = 0.0
                 updated["closed_on_okx"] = True
     except Exception as e:
@@ -825,9 +866,17 @@ def execute_okx_entry_for_signal(sig, markets=None):
 
 
 def _close_partial_on_okx(tx, symbol, direction, ratio, trade_rec):
-    rem = float(trade_rec.get("remaining_contracts") or 0.0)
-    if rem <= 0:
+    has_live, live_qty = _fetch_live_position_contracts(tx, symbol, direction=direction)
+    if live_qty >= 0 and not has_live:
+        print(f"OKX no open position for {symbol} {direction} to reduce/close; skipping order.")
         return 0.0
+
+    state_rem = float(trade_rec.get("remaining_contracts") or 0.0)
+    rem = min(state_rem if state_rem > 0 else live_qty, live_qty) if live_qty > 0 else state_rem
+    if rem <= 0:
+        _mark_trade_closed_if_flat(tx, trade_rec, symbol)
+        return 0.0
+
     raw_qty = rem * float(ratio)
     amt_str = tx.amount_to_precision(symbol, raw_qty)
     qty = float(amt_str)
@@ -835,15 +884,13 @@ def _close_partial_on_okx(tx, symbol, direction, ratio, trade_rec):
         qty = float(tx.amount_to_precision(symbol, rem))
     if qty <= 0:
         return 0.0
+
     close_side = "sell" if direction == "LONG" else "buy"
     tx.create_order(symbol, "market", close_side, qty, None, {"tdMode": OKX_MARGIN_MODE, "reduceOnly": True})
     new_rem = max(0.0, float(tx.amount_to_precision(symbol, max(0.0, rem - qty))))
     trade_rec["remaining_contracts"] = new_rem
     if new_rem <= 0:
-        trade_rec["closed_on_okx"] = True
-        _cancel_order_safe(tx, trade_rec.get("sl_order_id"), symbol)
-        trade_rec["sl_order_id"] = None
-        _cancel_tp_orders_for_trade(tx, trade_rec, symbol)
+        _mark_trade_closed_if_flat(tx, trade_rec, symbol)
     return qty
 
 
@@ -861,6 +908,14 @@ def sync_okx_trade_on_tp1(sig_rec, entry_price):
     try:
         if not tx.markets:
             tx.load_markets()
+
+        has_live, live_qty = _fetch_live_position_contracts(tx, symbol, direction=direction)
+        if live_qty >= 0 and not has_live:
+            print(f"OKX position already closed for {symbol} {direction} on TP1 sync.")
+            return _mark_trade_closed_if_flat(tx, updated_trade, symbol)
+        if live_qty > 0:
+            updated_trade["remaining_contracts"] = live_qty
+
         if not updated_trade.get("tp1_taken"):
             if updated_trade.get("tp1_order_id"):
                 _cancel_order_safe(tx, updated_trade.get("tp1_order_id"), symbol)
@@ -915,6 +970,14 @@ def sync_okx_trade_on_tp2_or_tp3(sig_rec, tp_num, tp1_price=None):
     try:
         if not tx.markets:
             tx.load_markets()
+
+        has_live, live_qty = _fetch_live_position_contracts(tx, symbol, direction=direction)
+        if live_qty >= 0 and not has_live:
+            print(f"OKX position already closed for {symbol} {direction} on TP{tp_num} sync.")
+            return _mark_trade_closed_if_flat(tx, updated_trade, symbol)
+        if live_qty > 0:
+            updated_trade["remaining_contracts"] = live_qty
+
         if tp_num == 2 and not updated_trade.get("tp2_taken"):
             if updated_trade.get("tp2_order_id"):
                 _cancel_order_safe(tx, updated_trade.get("tp2_order_id"), symbol)
@@ -2643,15 +2706,38 @@ def maybe_generate_tiktok_reels(symbols, candidate_signals=None, scanned_cache=N
 # TELEGRAM SIGNALS, REPORTS, RADAR, SCENARIO B WATCH & DIGESTS
 # =====================================================================
 
-def find_prior_signals_for_symbol(signals_state, symbol, exclude_key=None):
-    matches = [
-        rec for k, rec in (signals_state or {}).items()
-        if k != exclude_key
-        and isinstance(rec, dict)
-        and rec.get("symbol") == symbol
-        and rec.get("message_id")
-        and is_valid_crypto_perp(str(rec.get("symbol") or ""), require_major=False)
-    ]
+def find_prior_signals_for_symbol(
+    signals_state,
+    symbol,
+    exclude_key=None,
+    direction=None,
+    max_age_hours=REENTRY_LOOKBACK_HOURS,
+):
+    now_ts = datetime.now(timezone.utc).timestamp()
+    max_age_sec = max(0.0, float(max_age_hours or 0.0)) * 3600.0
+    matches = []
+    for k, rec in (signals_state or {}).items():
+        if k == exclude_key or not isinstance(rec, dict):
+            continue
+        if rec.get("symbol") != symbol or not rec.get("message_id"):
+            continue
+        if not is_valid_crypto_perp(str(rec.get("symbol") or ""), require_major=False):
+            continue
+        if direction and str(rec.get("direction") or "").upper() != str(direction).upper():
+            continue
+        if max_age_sec > 0:
+            raw_pub = rec.get("published_at")
+            raw_candle = rec.get("candle_ts")
+            if raw_pub is not None and float(raw_pub) > 0:
+                rec_ts = float(raw_pub)
+            elif raw_candle is not None and float(raw_candle) > 0:
+                rec_ts = float(raw_candle) / 1000.0
+            else:
+                continue
+            if (now_ts - rec_ts) > max_age_sec:
+                continue
+        matches.append(rec)
+
     matches.sort(key=lambda r: int(r.get("published_at") or r.get("candle_ts") or 0))
     return matches
 
@@ -3794,7 +3880,13 @@ def analyze_market():
         for sig in eligible_candidates[:MAX_SIGNALS_PER_RUN]:
             try:
                 sig_key = f"{sig['symbol']}:{sig['direction']}:{sig['candle_ts']}"
-                prior_sigs = find_prior_signals_for_symbol(signals_state, sig["symbol"], exclude_key=sig_key)
+                prior_sigs = find_prior_signals_for_symbol(
+                    signals_state,
+                    sig["symbol"],
+                    exclude_key=sig_key,
+                    direction=sig["direction"],
+                    max_age_hours=REENTRY_LOOKBACK_HOURS,
+                )
                 existing = signals_state.get(sig_key, {}) if isinstance(signals_state.get(sig_key), dict) else {}
                 be_active = bool(existing.get("breakeven_active", False))
                 init_sl = float(existing.get("initial_sl") if existing.get("initial_sl") is not None else sig["sl"])
