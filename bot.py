@@ -392,10 +392,83 @@ def _fetch_live_position_contracts(tx, symbol, direction=None):
         return True, -1.0
 
 
+def _list_pending_okx_algos_for_symbol(tx, symbol):
+    """Fetches all pending conditional/OCO algo orders on OKX for the given swap symbol."""
+    if tx is None or not symbol:
+        return []
+    try:
+        if not tx.markets:
+            tx.load_markets()
+        inst_id = (tx.market(symbol) or {}).get("id")
+        if not inst_id:
+            return []
+        found = []
+        seen_ids = set()
+        for ord_type in ("conditional", "oco"):
+            try:
+                res = tx.privateGetTradeOrdersAlgoPending({"instType": "SWAP", "instId": inst_id, "ordType": ord_type})
+                for item in (res or {}).get("data") or []:
+                    aid = str(item.get("algoId") or "").strip()
+                    if aid and aid not in seen_ids:
+                        seen_ids.add(aid)
+                        found.append(item)
+            except Exception:
+                continue
+        return found
+    except Exception as e:
+        print(f"OKX list pending algos error for {symbol}: {e}")
+        return []
+
+
+def _purge_okx_algos_for_symbol(tx, symbol, cancel_sl=True, cancel_tp=True, keep_algo_ids=None):
+    """Cancels stale/duplicate SL and/or TP conditional orders directly on OKX for `symbol`."""
+    if tx is None or not symbol:
+        return 0
+    keep_set = {str(x) for x in (keep_algo_ids or []) if x}
+    pending = _list_pending_okx_algos_for_symbol(tx, symbol)
+    if not pending:
+        return 0
+    try:
+        inst_id = (tx.market(symbol) or {}).get("id")
+    except Exception:
+        inst_id = None
+    if not inst_id:
+        return 0
+
+    to_cancel = []
+    for item in pending:
+        aid = str(item.get("algoId") or "").strip()
+        if not aid or aid in keep_set:
+            continue
+        has_sl = str(item.get("slTriggerPx") or "").strip() not in ("", "0", "None")
+        has_tp = str(item.get("tpTriggerPx") or "").strip() not in ("", "0", "None")
+        if (cancel_sl and has_sl) or (cancel_tp and has_tp) or (cancel_sl and cancel_tp):
+            to_cancel.append({"algoId": aid, "instId": inst_id})
+
+    cancelled = 0
+    for i in range(0, len(to_cancel), 10):
+        batch = to_cancel[i : i + 10]
+        try:
+            tx.privatePostTradeCancelAlgos(batch)
+            cancelled += len(batch)
+        except Exception as e:
+            print(f"OKX batch cancel algos warning for {symbol}: {e}")
+            for single in batch:
+                try:
+                    tx.privatePostTradeCancelAlgos([single])
+                    cancelled += 1
+                except Exception:
+                    pass
+    if cancelled > 0:
+        print(f"OKX purged {cancelled} stale/duplicate algo order(s) for {symbol} (sl={cancel_sl}, tp={cancel_tp}).")
+    return cancelled
+
+
 def _mark_trade_closed_if_flat(tx, trade_rec, symbol):
     _cancel_order_safe(tx, trade_rec.get("sl_order_id"), symbol)
     trade_rec["sl_order_id"] = None
     _cancel_tp_orders_for_trade(tx, trade_rec, symbol)
+    _purge_okx_algos_for_symbol(tx, symbol, cancel_sl=True, cancel_tp=True)
     trade_rec["remaining_contracts"] = 0.0
     trade_rec["closed_on_okx"] = True
     return trade_rec
@@ -687,6 +760,17 @@ def _send_sl_order_attempt(tx, symbol, direction, amount, stop_price):
 
 
 def _place_stop_loss_order(tx, symbol, direction, amount, stop_price, is_breakeven=False, ref_price=None):
+    has_live, live_qty = _fetch_live_position_contracts(tx, symbol, direction=direction)
+    if live_qty >= 0 and not has_live:
+        print(f"OKX skip SL placement for {symbol}: no live position.")
+        return None
+    effective_amt = min(float(amount), live_qty) if live_qty > 0 else float(amount)
+    if effective_amt <= 0:
+        return None
+
+    # Always purge all existing SL orders on OKX before placing the single active SL
+    _purge_okx_algos_for_symbol(tx, symbol, cancel_sl=True, cancel_tp=False)
+
     cur_px = _fetch_current_mark_or_last_price(tx, symbol, fallback_price=ref_price)
     safe_stop = _sanitize_stop_price_for_market(tx, symbol, direction, stop_price, cur_px)
     if not is_breakeven:
@@ -694,9 +778,9 @@ def _place_stop_loss_order(tx, symbol, direction, amount, stop_price, is_breakev
         safe_stop = _sanitize_stop_price_for_market(tx, symbol, direction, safe_stop, cur_px)
 
     try:
-        order_id = _send_sl_order_attempt(tx, symbol, direction, amount, safe_stop)
+        order_id = _send_sl_order_attempt(tx, symbol, direction, effective_amt, safe_stop)
         if order_id:
-            print(f"OKX SL placed for {symbol} @ {fmt_price(safe_stop)} (cur={cur_px}, sl_id={order_id})")
+            print(f"OKX SL placed for {symbol} @ {fmt_price(safe_stop)} (qty={effective_amt}, cur={cur_px}, sl_id={order_id})")
         return order_id
     except Exception as e:
         err_str = str(e)
@@ -712,9 +796,9 @@ def _place_stop_loss_order(tx, symbol, direction, amount, stop_price, is_breakev
         if not is_breakeven:
             retry_px = _clamp_stop_vs_liquidation(tx, symbol, direction, retry_px, ref_price or cur_px or retry_px)
         try:
-            order_id = _send_sl_order_attempt(tx, symbol, direction, amount, retry_px)
+            order_id = _send_sl_order_attempt(tx, symbol, direction, effective_amt, retry_px)
             if order_id:
-                print(f"OKX SL order recovered for {symbol} @ {fmt_price(retry_px)} (sl_id={order_id})")
+                print(f"OKX SL order recovered for {symbol} @ {fmt_price(retry_px)} (qty={effective_amt}, sl_id={order_id})")
             return order_id
         except Exception as e2:
             print(f"OKX SL retry also failed for {symbol} @ {fmt_price(retry_px)}: {e2}")
@@ -793,6 +877,8 @@ def _place_initial_tp_orders_for_trade(tx, symbol, direction, total_contracts, t
     if not OKX_PLACE_EXCHANGE_TP_ORDERS or float(total_contracts) <= 0:
         return order_ids
 
+    _purge_okx_algos_for_symbol(tx, symbol, cancel_sl=False, cancel_tp=True)
+
     qty1 = float(tx.amount_to_precision(symbol, float(total_contracts) * OKX_TP1_CLOSE_RATIO))
     qty2 = float(tx.amount_to_precision(symbol, float(total_contracts) * OKX_TP2_CLOSE_RATIO))
     rem_for_tp3 = max(0.0, float(tx.amount_to_precision(symbol, max(0.0, float(total_contracts) - qty1 - qty2))))
@@ -840,17 +926,36 @@ def ensure_missing_okx_stop_loss(sig_rec):
         print(f"OKX no open position for {symbol} {direction}; marking trade closed.")
         return _mark_trade_closed_if_flat(tx, dict(trade_rec), symbol)
 
-    if trade_rec.get("sl_order_id"):
-        if live_qty > 0 and abs(rem - live_qty) > 1e-9:
-            updated_qty = dict(trade_rec)
-            updated_qty["remaining_contracts"] = live_qty
-            return updated_qty
-        return trade_rec
-
     effective_rem = live_qty if live_qty > 0 else rem
+    pending_algos = _list_pending_okx_algos_for_symbol(tx, symbol)
+    live_sl_algos = [
+        a for a in pending_algos
+        if str(a.get("slTriggerPx") or "").strip() not in ("", "0", "None")
+    ]
+
+    # Exactly 1 SL algo on OKX matching remaining position size -> keep as-is
+    if len(live_sl_algos) == 1:
+        live_sl_id = str(live_sl_algos[0].get("algoId") or "")
+        live_sl_sz = float(live_sl_algos[0].get("sz") or 0.0)
+        if live_sl_id and abs(live_sl_sz - effective_rem) <= 1e-6:
+            if trade_rec.get("sl_order_id") != live_sl_id or abs(rem - effective_rem) > 1e-9:
+                updated_ok = dict(trade_rec)
+                updated_ok["sl_order_id"] = live_sl_id
+                updated_ok["remaining_contracts"] = effective_rem
+                return updated_ok
+            return trade_rec
+
+    # Either 0 SL algos, duplicate SL algos (>1), or mismatched SL contract size -> replace cleanly with 1 SL
     updated = dict(trade_rec)
     updated["remaining_contracts"] = effective_rem
-    target_sl = float(updated.get("be_stop_price") or sig_rec.get("sl") or sig_rec.get("entry") or 0.0)
+    be_active = bool(sig_rec.get("breakeven_active")) or ("tp1" in set(sig_rec.get("reported") or []))
+    entry_use = float(updated.get("entry_price") or sig_rec.get("entry") or 0.0)
+    if updated.get("be_stop_price"):
+        target_sl = float(updated["be_stop_price"])
+    elif be_active and entry_use > 0:
+        target_sl = calc_fee_protected_be_price(entry_use, direction, OKX_BE_BUFFER_PCT)
+    else:
+        target_sl = float(sig_rec.get("sl") or entry_use or 0.0)
     if target_sl <= 0:
         return updated
 
@@ -863,12 +968,14 @@ def ensure_missing_okx_stop_loss(sig_rec):
             direction,
             effective_rem,
             target_sl,
-            is_breakeven=bool(updated.get("be_stop_price")),
-            ref_price=updated.get("entry_price") or sig_rec.get("entry"),
+            is_breakeven=be_active,
+            ref_price=entry_use,
         )
         if sl_id:
             updated["sl_order_id"] = sl_id
-            print(f"OKX missing SL restored for {symbol}: sl_id={sl_id}")
+            if be_active:
+                updated["be_stop_price"] = target_sl
+            print(f"OKX single SL reconciled for {symbol}: qty={effective_rem}, sl_id={sl_id}")
         else:
             print(f"OKX could not restore SL for {symbol}; closing unprotected position.")
             _cancel_tp_orders_for_trade(tx, updated, symbol)
@@ -932,7 +1039,7 @@ def sanitize_loaded_signals_state(signals_state, now_ts, sent_events=None):
     return changed
 
 
-def sync_live_okx_positions_with_state(signals_state):
+def sync_live_okx_positions_with_state(signals_state, sent_events=None):
     tx = trading_exchange
     if tx is None or not isinstance(signals_state, dict):
         return False
@@ -988,9 +1095,37 @@ def sync_live_okx_positions_with_state(signals_state):
             }
 
         tr = dict(rec.get("okx_trade") or {})
-        if not tr.get("enabled") or tr.get("closed_on_okx") or abs(float(tr.get("remaining_contracts") or 0.0) - contracts) > 1e-9:
-            dir_use = direction or rec.get("direction") or "LONG"
-            entry_use = entry_px if entry_px > 0 else float(rec.get("entry") or 0.0)
+        dir_use = direction or rec.get("direction") or "LONG"
+        entry_use = entry_px if entry_px > 0 else float(rec.get("entry") or 0.0)
+        init_contracts = max(float(tr.get("initial_contracts") or 0.0), contracts)
+        reported_set = set(rec.get("reported") or [])
+
+        # Detect if TP1 conditional order already executed on OKX while bot was offline -> enforce BE SL
+        tp1_filled_on_exchange = (
+            init_contracts > 0
+            and contracts < init_contracts * 0.85
+            and "tp1" not in reported_set
+            and not rec.get("breakeven_active")
+        )
+        be_needed = bool(rec.get("breakeven_active")) or ("tp1" in reported_set) or tp1_filled_on_exchange
+
+        pending_algos = _list_pending_okx_algos_for_symbol(tx, symbol)
+        live_sl_algos = [
+            a for a in pending_algos
+            if str(a.get("slTriggerPx") or "").strip() not in ("", "0", "None")
+        ]
+        needs_sl_reconcile = (
+            len(live_sl_algos) != 1
+            or abs(float(live_sl_algos[0].get("sz") or 0.0) - contracts) > 1e-6
+            or (be_needed and not tr.get("be_stop_price"))
+        )
+
+        if (
+            not tr.get("enabled")
+            or tr.get("closed_on_okx")
+            or abs(float(tr.get("remaining_contracts") or 0.0) - contracts) > 1e-9
+            or needs_sl_reconcile
+        ):
             tr.update({
                 "enabled": True,
                 "symbol": symbol,
@@ -998,29 +1133,39 @@ def sync_live_okx_positions_with_state(signals_state):
                 "margin_usd": float(tr.get("margin_usd") or OKX_MARGIN_USD_FALLBACK),
                 "leverage": int(tr.get("leverage") or lev_px),
                 "entry_price": entry_use if entry_use > 0 else float(tr.get("entry_price") or 0.0),
-                "initial_contracts": max(float(tr.get("initial_contracts") or 0.0), contracts),
+                "initial_contracts": init_contracts,
                 "remaining_contracts": contracts,
+                "tp1_taken": bool(tr.get("tp1_taken")) or be_needed,
                 "closed_on_okx": False,
             })
-            if not tr.get("sl_order_id") and entry_use > 0:
+            if needs_sl_reconcile and entry_use > 0:
                 be_sl = calc_fee_protected_be_price(entry_use, dir_use, OKX_BE_BUFFER_PCT)
                 fallback_sl = float(rec.get("sl") or 0.0)
-                target_sl = be_sl if rec.get("breakeven_active") or "tp1" in (rec.get("reported") or []) else (
-                    fallback_sl if fallback_sl > 0 else be_sl
+                target_sl = be_sl if be_needed else (fallback_sl if fallback_sl > 0 else be_sl)
+                sl_id = _place_stop_loss_order(
+                    tx, symbol, dir_use, contracts, target_sl, is_breakeven=be_needed, ref_price=entry_use
                 )
-                sl_id = _place_stop_loss_order(tx, symbol, dir_use, contracts, target_sl, is_breakeven=bool(rec.get("breakeven_active")), ref_price=entry_use)
                 if sl_id:
                     tr["sl_order_id"] = sl_id
-                    if rec.get("breakeven_active") or "tp1" in (rec.get("reported") or []):
+                    if be_needed:
                         tr["be_stop_price"] = target_sl
-            signals_state[k] = {
+            elif len(live_sl_algos) == 1:
+                tr["sl_order_id"] = str(live_sl_algos[0].get("algoId"))
+
+            updated_rec = {
                 **rec,
                 "entry": float(rec.get("entry") or 0.0) or entry_use,
                 "closed": False,
                 "okx_trade": tr,
             }
+            if be_needed and entry_use > 0:
+                updated_rec["breakeven_active"] = True
+                if "initial_sl" not in updated_rec and rec.get("sl"):
+                    updated_rec["initial_sl"] = float(rec["sl"])
+                updated_rec["sl"] = float(tr.get("be_stop_price") or entry_use)
+            signals_state[k] = updated_rec
             changed = True
-            print(f"OKX position synced to state: {symbol} {dir_use} qty={contracts} (key={k})")
+            print(f"OKX position synced to state: {symbol} {dir_use} qty={contracts} be={be_needed} (key={k})")
 
     for k, rec in list(signals_state.items()):
         if not isinstance(rec, dict) or rec.get("closed"):
@@ -1033,12 +1178,44 @@ def sync_live_okx_positions_with_state(signals_state):
         is_open = (sym, dir_rec) in live_pairs or (sym, None) in live_pairs
         if not is_open:
             closed_tr = _mark_trade_closed_if_flat(tx, dict(tr), sym)
+            reported_set = set(rec.get("reported") or [])
+            was_in_be = bool(rec.get("breakeven_active")) or ("tp1" in reported_set) or bool(tr.get("tp1_taken"))
+
+            # If position closed on OKX while in BE mode (and not TP3), record & report clean BE exit
+            if (
+                was_in_be
+                and "be" not in reported_set
+                and "tp3" not in reported_set
+                and rec.get("message_id")
+                and not rec.get("external_live")
+            ):
+                entry_val = float(rec.get("entry") or tr.get("entry_price") or 0.0)
+                if entry_val > 0 and not _is_recent_duplicate_event(
+                    signals_state, sym, dir_rec, "be", float(now_ts), sent_events=sent_events
+                ):
+                    sym_msg_ids = sorted({
+                        int(r.get("message_id"))
+                        for r in signals_state.values()
+                        if isinstance(r, dict) and r.get("symbol") == sym and r.get("message_id")
+                    })
+                    if send_breakeven_report(sym, dir_rec, entry_val, int(rec["message_id"]), related_msg_ids=sym_msg_ids):
+                        propagate_event_for_pair(
+                            signals_state, sym, dir_rec, "be", float(now_ts), close_siblings=True, sent_events=sent_events
+                        )
+                        reported_set.update({"tp1", "be"})
+
             signals_state[k] = normalize_signal_record(
-                {**rec, "okx_trade": closed_tr, "closed": True, "closed_at": float(now_ts)},
+                {
+                    **rec,
+                    "reported": sorted(reported_set),
+                    "okx_trade": closed_tr,
+                    "closed": True,
+                    "closed_at": float(now_ts),
+                },
                 now_ts=now_ts,
             )
             changed = True
-            print(f"OKX flat position reconciled as closed in state: {sym} {dir_rec} (key={k})")
+            print(f"OKX flat position reconciled as closed in state: {sym} {dir_rec} (be={was_in_be}, key={k})")
 
     return changed
 
@@ -1113,6 +1290,9 @@ def execute_okx_entry_for_signal(sig, markets=None):
         if contracts <= 0:
             print(f"OKX precision-rounded contract size is 0 for {symbol}; skipping.")
             return None
+
+        # Ensure clean slate of conditional orders on symbol before opening new trade
+        _purge_okx_algos_for_symbol(tx, symbol, cancel_sl=True, cancel_tp=True)
 
         side = "buy" if direction == "LONG" else "sell"
         order = tx.create_order(
@@ -1192,7 +1372,8 @@ def _close_partial_on_okx(tx, symbol, direction, ratio, trade_rec):
 
     close_side = "sell" if direction == "LONG" else "buy"
     tx.create_order(symbol, "market", close_side, qty, None, {"tdMode": OKX_MARGIN_MODE, "reduceOnly": True})
-    new_rem = max(0.0, float(tx.amount_to_precision(symbol, max(0.0, rem - qty))))
+    _, post_live_qty = _fetch_live_position_contracts(tx, symbol, direction=direction)
+    new_rem = post_live_qty if post_live_qty >= 0 else max(0.0, float(tx.amount_to_precision(symbol, max(0.0, rem - qty))))
     trade_rec["remaining_contracts"] = new_rem
     if new_rem <= 0:
         _mark_trade_closed_if_flat(tx, trade_rec, symbol)
@@ -1225,10 +1406,19 @@ def sync_okx_trade_on_tp1(sig_rec, entry_price):
             if updated_trade.get("tp1_order_id"):
                 _cancel_order_safe(tx, updated_trade.get("tp1_order_id"), symbol)
                 updated_trade["tp1_order_id"] = None
-            closed_qty = _close_partial_on_okx(tx, symbol, direction, OKX_TP1_CLOSE_RATIO, updated_trade)
+            init_sz = float(updated_trade.get("initial_contracts") or live_qty or 0.0)
+            # Only market-close TP1 share if exchange TP1 conditional order did not already reduce the position
+            if live_qty <= 0 or init_sz <= 0 or live_qty >= init_sz * 0.85:
+                closed_qty = _close_partial_on_okx(tx, symbol, direction, OKX_TP1_CLOSE_RATIO, updated_trade)
+            else:
+                closed_qty = 0.0
+                updated_trade["remaining_contracts"] = live_qty
             updated_trade["tp1_taken"] = True
             print(f"OKX TP1 partial close: {symbol} qty={closed_qty}, rem={updated_trade.get('remaining_contracts')}")
 
+        _, post_qty = _fetch_live_position_contracts(tx, symbol, direction=direction)
+        if post_qty > 0:
+            updated_trade["remaining_contracts"] = post_qty
         rem = float(updated_trade.get("remaining_contracts") or 0.0)
         if rem > 0 and not updated_trade.get("closed_on_okx"):
             base_entry = float(updated_trade.get("entry_price") or entry_price)
@@ -1244,7 +1434,6 @@ def sync_okx_trade_on_tp1(sig_rec, entry_price):
                 tx, symbol, direction, rem, be_target_px, is_breakeven=True, ref_price=base_entry
             )
             if new_sl_id:
-                _cancel_order_safe(tx, updated_trade.get("sl_order_id"), symbol)
                 updated_trade["sl_order_id"] = new_sl_id
                 updated_trade["be_stop_price"] = be_target_px
                 print(
@@ -1289,11 +1478,18 @@ def sync_okx_trade_on_tp2_or_tp3(sig_rec, tp_num, tp1_price=None):
                 updated_trade["tp2_order_id"] = None
             rem = float(updated_trade.get("remaining_contracts") or 0.0)
             base_qty = float(updated_trade.get("initial_contracts") or rem)
-            ratio = min(1.0, (base_qty * OKX_TP2_CLOSE_RATIO) / max(rem, 1e-12)) if rem > 0 else 0.0
-            closed_qty = _close_partial_on_okx(tx, symbol, direction, ratio, updated_trade)
+            if live_qty <= 0 or base_qty <= 0 or live_qty >= base_qty * 0.50:
+                ratio = min(1.0, (base_qty * OKX_TP2_CLOSE_RATIO) / max(rem, 1e-12)) if rem > 0 else 0.0
+                closed_qty = _close_partial_on_okx(tx, symbol, direction, ratio, updated_trade)
+            else:
+                closed_qty = 0.0
+                updated_trade["remaining_contracts"] = live_qty
             updated_trade["tp2_taken"] = True
             print(f"OKX TP2 partial close: {symbol} qty={closed_qty}, rem={updated_trade.get('remaining_contracts')}")
 
+            _, post_qty2 = _fetch_live_position_contracts(tx, symbol, direction=direction)
+            if post_qty2 > 0:
+                updated_trade["remaining_contracts"] = post_qty2
             rem_after = float(updated_trade.get("remaining_contracts") or 0.0)
             base_entry = float(updated_trade.get("entry_price") or sig_rec.get("entry") or 0.0)
             tp1_val = float(tp1_price or sig_rec.get("tp1") or 0.0)
@@ -1309,7 +1505,6 @@ def sync_okx_trade_on_tp2_or_tp3(sig_rec, tp_num, tp1_price=None):
                     tx, symbol, direction, rem_after, trail_px, is_breakeven=True, ref_price=base_entry
                 )
                 if new_sl_id:
-                    _cancel_order_safe(tx, updated_trade.get("sl_order_id"), symbol)
                     updated_trade["sl_order_id"] = new_sl_id
                     updated_trade["be_stop_price"] = trail_px
                     print(
@@ -1318,6 +1513,7 @@ def sync_okx_trade_on_tp2_or_tp3(sig_rec, tp_num, tp1_price=None):
                     )
         elif tp_num >= 3:
             _cancel_tp_orders_for_trade(tx, updated_trade, symbol)
+            _purge_okx_algos_for_symbol(tx, symbol, cancel_sl=True, cancel_tp=True)
             closed_qty = _close_partial_on_okx(tx, symbol, direction, 1.0, updated_trade)
             updated_trade["remaining_contracts"] = 0.0
             updated_trade["closed_on_okx"] = True
@@ -1340,6 +1536,7 @@ def sync_okx_trade_on_exit(sig_rec):
         _cancel_order_safe(tx, updated_trade.get("sl_order_id"), symbol)
         updated_trade["sl_order_id"] = None
         _cancel_tp_orders_for_trade(tx, updated_trade, symbol)
+        _purge_okx_algos_for_symbol(tx, symbol, cancel_sl=True, cancel_tp=True)
         updated_trade["remaining_contracts"] = 0.0
         updated_trade["closed_on_okx"] = True
     except Exception as e:
@@ -3779,7 +3976,12 @@ def _apply_breakeven_on_tp1(sig_rec, entry, sl):
     updated = dict(sig_rec)
     if "initial_sl" not in updated:
         updated["initial_sl"] = float(sl)
-    updated["sl"] = float(entry)
+    direction = str(updated.get("direction") or "LONG").upper()
+    be_px = calc_fee_protected_be_price(float(entry), direction, OKX_BE_BUFFER_PCT)
+    tr = updated.get("okx_trade")
+    if isinstance(tr, dict) and tr.get("be_stop_price"):
+        be_px = float(tr["be_stop_price"])
+    updated["sl"] = float(be_px)
     updated["breakeven_active"] = True
     return updated
 
@@ -3892,10 +4094,14 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state, current_price=None,
             save_json_state(SIGNALS_STATE_FILE, signals_state)
             continue
 
-        active_sl = entry if hit_tp1_before else initial_sl
-        if hit_tp1_before and (not sig_rec.get("breakeven_active") or abs(current_sl - entry) > 1e-12):
+        be_protected_sl = calc_fee_protected_be_price(entry, direction, OKX_BE_BUFFER_PCT)
+        active_sl = (float(sig_rec.get("sl") or be_protected_sl) if hit_tp1_before else initial_sl)
+        if hit_tp1_before and (not sig_rec.get("breakeven_active") or abs(current_sl - be_protected_sl) > 1e-12):
             sig_rec = _apply_breakeven_on_tp1(sig_rec, entry, initial_sl)
             synced_okx = sync_okx_trade_on_tp1(sig_rec, entry)
+            if isinstance(synced_okx, dict) and synced_okx.get("be_stop_price"):
+                sig_rec["sl"] = float(synced_okx["be_stop_price"])
+            active_sl = float(sig_rec["sl"])
             signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx}
             save_json_state(SIGNALS_STATE_FILE, signals_state)
 
@@ -4112,7 +4318,7 @@ def analyze_market():
         if isinstance(v, dict) and is_valid_crypto_perp(str(v.get("symbol") or ""), require_major=False)
     }
     state_sanitized = sanitize_loaded_signals_state(signals_state, now_boot_ts, sent_events=sent_events)
-    state_synced = sync_live_okx_positions_with_state(signals_state)
+    state_synced = sync_live_okx_positions_with_state(signals_state, sent_events=sent_events)
     save_json_state(SENT_EVENTS_STATE_FILE, sent_events)
     if state_sanitized or state_synced or signals_state != raw_state:
         save_json_state(SIGNALS_STATE_FILE, signals_state)
@@ -4354,17 +4560,14 @@ def analyze_market():
         print(
             f"Run summary: new signals — {signals_sent} "
             f"(candidates: {len(candidate_signals)}, cap: {MAX_SIGNALS_PER_RUN}), "
-            f"TP/SL reports — {reports_sent}, X posts — {x_posts_sent}, "
-            f"radars — {radar_sent}, 24h watch — {watch_sent}, "
-            f"quiet cards — {quiet_sent}, TikTok reels — {reels_created}."
+            f"TP/SL reports — {reports_sent}, X posts — {x_posts_sent}, radars — {radar_sent}, "
+            f"24h watch — {watch_sent}, quiet cards — {quiet_sent}, TikTok reels — {reels_created}."
         )
     except Exception as e:
-        print(f"Top-level market scan error: {e}")
+        print(f"Critical execution error: {e}")
     finally:
-        if signals_state:
-            save_json_state(SIGNALS_STATE_FILE, signals_state)
-        if sent_events:
-            save_json_state(SENT_EVENTS_STATE_FILE, sent_events)
+        save_json_state(SENT_EVENTS_STATE_FILE, sent_events)
+        save_json_state(SIGNALS_STATE_FILE, signals_state)
 
 
 if __name__ == "__main__":
