@@ -3680,10 +3680,6 @@ def _mark_digest_sent(slot_key, now_ts):
 
 
 def send_scheduled_digests(tickers, symbols, signals_state=None):
-    if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
-        print("Manual run (workflow_dispatch): skipping scheduled digest to avoid duplicates.")
-        return False, False
-
     now_utc = datetime.now(timezone.utc)
     now_ts = now_utc.timestamp()
     is_morning = 8 <= now_utc.hour <= 12
