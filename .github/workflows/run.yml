@@ -83,7 +83,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          KEY_STATE_FILES=".active_signals.json .digest_history.json .last_digest_slot.txt .last_tt_volume_date.txt .last_tt_structure_date.txt"
+          KEY_STATE_FILES=".active_signals.json .sent_report_events.json .digest_history.json .last_digest_slot.txt .last_tt_volume_date.txt .last_tt_structure_date.txt"
           ALL_STATE_FILES="$KEY_STATE_FILES .last_radar_ts.txt .last_24h_watch_ts.txt .last_24h_backtest_date.txt"
 
           TMP_STATE_DIR=$(mktemp -d)
@@ -106,25 +106,37 @@ jobs:
           done
 
           if [ "$CHANGED_KEY" -eq 1 ]; then
-            EXISTING_STATE_FILES=""
-            for f in $ALL_STATE_FILES; do
-              if [ -f "$TMP_STATE_DIR/$f" ]; then
-                cp "$TMP_STATE_DIR/$f" "./$f"
-                EXISTING_STATE_FILES="$EXISTING_STATE_FILES $f"
+            PUSHED=0
+            for attempt in 1 2 3; do
+              git fetch origin main
+              git reset --hard origin/main
+              EXISTING_STATE_FILES=""
+              for f in $ALL_STATE_FILES; do
+                if [ -f "$TMP_STATE_DIR/$f" ]; then
+                  cp "$TMP_STATE_DIR/$f" "./$f"
+                  EXISTING_STATE_FILES="$EXISTING_STATE_FILES $f"
+                fi
+              done
+              if [ -n "$EXISTING_STATE_FILES" ]; then
+                git add -f $EXISTING_STATE_FILES
               fi
-            done
-            if [ -n "$EXISTING_STATE_FILES" ]; then
-              git add -f $EXISTING_STATE_FILES
-            fi
-            if ! git diff --staged --quiet; then
+              if git diff --staged --quiet; then
+                PUSHED=1
+                echo "No staged changes after sync."
+                break
+              fi
               git commit -m "chore: update bot state [skip ci]"
-              if ! git push origin HEAD:main; then
-                git pull --rebase origin main
-                git push origin HEAD:main
+              if git push origin HEAD:main; then
+                PUSHED=1
+                echo "Key state files persisted to remote (attempt $attempt)."
+                break
               fi
-              echo "Key state files persisted to remote."
-            else
-              echo "No staged changes after diff check."
+              sleep 2
+            done
+            if [ "$PUSHED" -ne 1 ]; then
+              echo "ERROR: Failed to push state files after retries."
+              rm -rf "$TMP_STATE_DIR"
+              exit 1
             fi
           else
             echo "No key state changes; skipping state commit to reduce repo churn."
