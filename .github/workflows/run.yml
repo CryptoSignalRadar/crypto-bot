@@ -15,7 +15,7 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
@@ -32,6 +32,11 @@ jobs:
       - name: Install system dependencies (ffmpeg)
         run: |
           START_TS=$(date +%s)
+          HOUR_UTC=$(date -u +%H)
+          if [ "${GITHUB_EVENT_NAME}" != "workflow_dispatch" ] && [ "$((10#${HOUR_UTC}))" -lt 19 ]; then
+            echo "Skipping ffmpeg install outside evening window (UTC hour: ${HOUR_UTC})."
+            exit 0
+          fi
           echo "Step start (UTC): $(date -u '+%Y-%m-%d %H:%M:%S')"
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg
@@ -83,7 +88,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          KEY_STATE_FILES=".active_signals.json .sent_report_events.json .digest_history.json .last_digest_slot.txt .last_tt_volume_date.txt .last_tt_structure_date.txt"
+          KEY_STATE_FILES=".active_signals.json .sent_report_events.json .digest_history.json .last_digest_slot.txt .last_tt_daily_recap_date.txt"
           ALL_STATE_FILES="$KEY_STATE_FILES .last_radar_ts.txt .last_24h_watch_ts.txt .last_24h_backtest_date.txt"
 
           TMP_STATE_DIR=$(mktemp -d)
