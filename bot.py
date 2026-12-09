@@ -68,6 +68,10 @@ OKX_MARGIN_USD = float(os.environ.get("OKX_MARGIN_USD") or "10.0")
 OKX_MIN_MARGIN_BUFFER_MULT = float(os.environ.get("OKX_MIN_MARGIN_BUFFER_MULT") or "1.25")
 OKX_LEVERAGE = int(float(os.environ.get("OKX_LEVERAGE") or "10"))
 OKX_MARGIN_MODE = (os.environ.get("OKX_MARGIN_MODE") or "isolated").strip().lower()
+# Max SL distance (%) relative to entry to stay safely above liquidation price on leveraged trades
+_DEFAULT_MAX_SL_PCT = min(6.5, max(2.0, (100.0 / max(OKX_LEVERAGE, 1)) * 0.65))
+OKX_MAX_SL_PCT = float(os.environ.get("OKX_MAX_SL_PCT") or str(_DEFAULT_MAX_SL_PCT))
+OKX_LIQ_BUFFER_MULT = float(os.environ.get("OKX_LIQ_BUFFER_MULT") or "1.015")
 OKX_TP1_CLOSE_RATIO = 0.34
 OKX_TP2_CLOSE_RATIO = 0.33
 # Buffer in profit direction on breakeven SL so exit fee doesn't eat remaining size
@@ -80,6 +84,8 @@ OKX_FALLBACK_SL_BUFFER_PCT = float(os.environ.get("OKX_FALLBACK_SL_BUFFER_PCT") 
 OKX_PLACE_EXCHANGE_TP_ORDERS = True
 # Prevent stacking multiple open entries on the same symbol while a position is still active
 PREVENT_REENTRY_WHILE_OPEN = True
+REENTRY_COOLDOWN_HOURS = 6.0
+UPDATE_DEDUP_COOLDOWN_HOURS = 6.0
 
 # Voiceover settings: English for X, energetic Russian voice for TikTok with fallback
 TTS_VOICE = "en-US-AndrewNeural"
@@ -97,8 +103,8 @@ FEE_BUFFER_PCT = 0.12
 # Tuned entry filters (~8-12 balanced setups per day in moderate market)
 VOLUME_SPIKE_MULT = 1.75
 MIN_BODY_RATIO = 0.34
-MAX_RSI_LONG = 69.0
-MIN_RSI_SHORT = 31.0
+MAX_RSI_LONG = 66.0
+MIN_RSI_SHORT = 34.0
 REQUIRE_HTF_TREND = True
 REQUIRE_ADX_FILTER = True
 MIN_ADX = 17.5
@@ -268,16 +274,68 @@ def _get_live_open_symbols(tx):
     return open_syms
 
 
+def _fetch_position_liq_price(tx, symbol):
+    if tx is None or not symbol:
+        return None
+    try:
+        positions = tx.fetch_positions([symbol]) or []
+        for pos in positions:
+            contracts = abs(float(pos.get("contracts") or 0.0))
+            if contracts <= 0:
+                continue
+            for key in ("liquidationPrice", "liqPx"):
+                val = pos.get(key)
+                if val is not None and float(val) > 0:
+                    return float(val)
+            info = pos.get("info") or {}
+            liq_raw = info.get("liqPx")
+            if liq_raw is not None and str(liq_raw).strip() not in ("", "0", "None"):
+                liq_f = float(liq_raw)
+                if liq_f > 0:
+                    return liq_f
+    except Exception:
+        pass
+    return None
+
+
+def _clamp_stop_vs_liquidation(tx, symbol, direction, stop_price, entry_price):
+    px = float(stop_price)
+    entry_f = float(entry_price or 0.0)
+    max_pct = max(1.0, float(OKX_MAX_SL_PCT)) / 100.0
+    if entry_f > 0:
+        if direction == "LONG":
+            min_safe_sl = entry_f * (1.0 - max_pct)
+            if px < min_safe_sl:
+                px = min_safe_sl
+        else:
+            max_safe_sl = entry_f * (1.0 + max_pct)
+            if px > max_safe_sl:
+                px = max_safe_sl
+
+    liq_px = _fetch_position_liq_price(tx, symbol)
+    if liq_px and liq_px > 0:
+        buf = max(1.005, float(OKX_LIQ_BUFFER_MULT))
+        if direction == "LONG" and px <= liq_px * buf:
+            px = liq_px * buf
+        elif direction == "SHORT" and px >= liq_px / buf:
+            px = liq_px / buf
+    return float(tx.price_to_precision(symbol, max(1e-12, px)))
+
+
 def has_active_position_for_symbol(signals_state, symbol, live_open_symbols=None):
     if not PREVENT_REENTRY_WHILE_OPEN:
         return False
     sym_str = str(symbol or "")
     if live_open_symbols and sym_str in live_open_symbols:
         return True
+    now_ts = datetime.now(timezone.utc).timestamp()
     for rec in (signals_state or {}).values():
         if not isinstance(rec, dict) or str(rec.get("symbol") or "") != sym_str:
             continue
         if bool(rec.get("closed")):
+            closed_ts = float(rec.get("closed_at") or rec.get("published_at") or 0.0)
+            if closed_ts > 0 and (now_ts - closed_ts) < (REENTRY_COOLDOWN_HOURS * 3600.0):
+                return True
             continue
         reported = set(rec.get("reported") or [])
         if "tp3" in reported or "be" in reported or ("sl" in reported and "tp1" not in reported):
@@ -287,7 +345,9 @@ def has_active_position_for_symbol(signals_state, symbol, live_open_symbols=None
             if float(tr.get("remaining_contracts") or 0.0) > 0:
                 return True
         if rec.get("message_id"):
-            return True
+            pub_ts = float(rec.get("published_at") or 0.0)
+            if pub_ts > 0 and (now_ts - pub_ts) < (REENTRY_COOLDOWN_HOURS * 3600.0):
+                return True
     return False
 
 
@@ -304,7 +364,7 @@ def calc_signal_quality_score(sig):
     vol_score = min(vol_ratio, 6.0) * 1.35
     adx_score = min(max(adx_val, 0.0), 60.0) * 0.08
     tp1_score = min(tp1_pct, 4.0) * 0.65
-    rsi_penalty = max(0.0, abs(rsi_val - 55.0) - 12.0) * 0.04
+    rsi_penalty = max(0.0, abs(rsi_val - 55.0) - 10.0) * 0.05
     return vol_score + adx_score + tp1_score - rsi_penalty
 
 
@@ -401,6 +461,7 @@ def _send_sl_order_attempt(tx, symbol, direction, amount, stop_price):
             "sz": str(amt_str),
             "reduceOnly": True,
             "slTriggerPx": str(trig_px),
+            "slTriggerPxType": "mark",
             "slOrdPx": "-1",
         }
         if OKX_MARGIN_MODE == "isolated":
@@ -427,6 +488,9 @@ def _send_sl_order_attempt(tx, symbol, direction, amount, stop_price):
 def _place_stop_loss_order(tx, symbol, direction, amount, stop_price, is_breakeven=False, ref_price=None):
     cur_px = _fetch_current_mark_or_last_price(tx, symbol, fallback_price=ref_price)
     safe_stop = _sanitize_stop_price_for_market(tx, symbol, direction, stop_price, cur_px)
+    if not is_breakeven:
+        safe_stop = _clamp_stop_vs_liquidation(tx, symbol, direction, safe_stop, ref_price or cur_px or safe_stop)
+        safe_stop = _sanitize_stop_price_for_market(tx, symbol, direction, safe_stop, cur_px)
 
     try:
         order_id = _send_sl_order_attempt(tx, symbol, direction, amount, safe_stop)
@@ -444,6 +508,8 @@ def _place_stop_loss_order(tx, symbol, direction, amount, stop_price, is_breakev
             cur_px or stop_price,
             buf_pct=max(1.2, float(OKX_FALLBACK_SL_BUFFER_PCT) * 2.0),
         )
+        if not is_breakeven:
+            retry_px = _clamp_stop_vs_liquidation(tx, symbol, direction, retry_px, ref_price or cur_px or retry_px)
         try:
             order_id = _send_sl_order_attempt(tx, symbol, direction, amount, retry_px)
             if order_id:
@@ -475,6 +541,7 @@ def _place_tp_conditional_order(tx, symbol, direction, amount, tp_price, label="
             "sz": str(amt_str),
             "reduceOnly": True,
             "tpTriggerPx": str(float(px_str)),
+            "tpTriggerPxType": "mark",
             "tpOrdPx": "-1",
         }
         if OKX_MARGIN_MODE == "isolated":
@@ -716,8 +783,9 @@ def execute_okx_entry_for_signal(sig, markets=None):
         if filled_amt <= 0:
             filled_amt = contracts
 
+        safe_entry_sl = _clamp_stop_vs_liquidation(tx, symbol, direction, sl, avg_px)
         sl_order_id = _place_stop_loss_order(
-            tx, symbol, direction, filled_amt, sl, is_breakeven=False, ref_price=avg_px
+            tx, symbol, direction, filled_amt, safe_entry_sl, is_breakeven=False, ref_price=avg_px
         )
         if not sl_order_id:
             closed_ok = _emergency_close_unprotected_position(tx, symbol, direction, filled_amt)
@@ -729,7 +797,7 @@ def execute_okx_entry_for_signal(sig, markets=None):
         print(
             f"OKX LIVE ENTRY: {symbol} {direction} | margin=${OKX_MARGIN_USD:.2f} x{OKX_LEVERAGE} "
             f"(free_usdt=${free_usdt:.2f}, buf_min=${required_usdt:.2f}) "
-            f"| qty={filled_amt} @ ~{fmt_price(avg_px)} | order_id={order_id} | sl_id={sl_order_id}"
+            f"| qty={filled_amt} @ ~{fmt_price(avg_px)} | sl={fmt_price(safe_entry_sl)} | order_id={order_id} | sl_id={sl_order_id}"
         )
         return {
             "enabled": True,
@@ -739,6 +807,7 @@ def execute_okx_entry_for_signal(sig, markets=None):
             "leverage": int(OKX_LEVERAGE),
             "entry_order_id": order_id,
             "entry_price": avg_px,
+            "sl_price": safe_entry_sl,
             "initial_contracts": filled_amt,
             "remaining_contracts": filled_amt,
             "sl_order_id": sl_order_id,
@@ -1030,13 +1099,16 @@ def build_signal_permalink(message_id):
 
 def calc_levels(entry, atr, direction):
     fee_mult = 1.0 + (FEE_BUFFER_PCT / 100.0)
+    max_sl_dist = float(entry) * (max(1.0, float(OKX_MAX_SL_PCT)) / 100.0)
+    raw_sl_dist = float(atr) * 1.8
+    sl_dist = min(raw_sl_dist, max_sl_dist) if max_sl_dist > 0 else raw_sl_dist
     if direction == "LONG":
-        sl = round(entry - (atr * 1.8), 6)
+        sl = round(entry - sl_dist, 6)
         tp1 = round(entry + (atr * 1.6) * fee_mult, 6)
         tp2 = round(entry + (atr * 2.8) * fee_mult, 6)
         tp3 = round(entry + (atr * 4.2) * fee_mult, 6)
     else:
-        sl = round(entry + (atr * 1.8), 6)
+        sl = round(entry + sl_dist, 6)
         tp1 = round(entry - (atr * 1.6) * fee_mult, 6)
         tp2 = round(entry - (atr * 2.8) * fee_mult, 6)
         tp3 = round(entry - (atr * 4.2) * fee_mult, 6)
@@ -2708,6 +2780,21 @@ def _format_signal_ref_line(clean_symbol, direction, entry, primary_msg_id, rela
     return f"🔗 <b>Entry Signal:</b> #{clean_symbol} {direction} @ {fmt_price(entry)}"
 
 
+def _is_recent_duplicate_event(signals_state, symbol, direction, event_tag, now_ts):
+    cooldown_sec = float(UPDATE_DEDUP_COOLDOWN_HOURS) * 3600.0
+    for rec in (signals_state or {}).values():
+        if not isinstance(rec, dict):
+            continue
+        if rec.get("symbol") != symbol or rec.get("direction") != direction:
+            continue
+        last_ev = rec.get("last_event") or {}
+        if isinstance(last_ev, dict) and last_ev.get("tag") == event_tag:
+            ev_ts = float(last_ev.get("ts") or 0.0)
+            if ev_ts > 0 and (now_ts - ev_ts) < cooldown_sec:
+                return True
+    return False
+
+
 def send_tp_report(
     symbol,
     direction,
@@ -3087,6 +3174,12 @@ def _should_skip_duplicate_digest(slot_key, now_ts):
         return True
     if isinstance(prev, (int, float)) and (now_ts - float(prev)) < 18 * 3600:
         return True
+    slot_suffix = slot_key.split("-")[-1] if "-" in slot_key else slot_key
+    for k, v in (history or {}).items():
+        if k.endswith(f"-{slot_suffix}") and k != slot_key:
+            ts_v = float(v.get("ts") or 0.0) if isinstance(v, dict) else float(v or 0.0)
+            if ts_v > 0 and (now_ts - ts_v) < 12 * 3600:
+                return True
     return False
 
 
@@ -3182,12 +3275,12 @@ def send_scheduled_digests(tickers, symbols, signals_state=None):
         f"{tp_stats_txt}"
     )
 
+    _mark_digest_sent(slot_key, now_ts)
     r = post_channel_message(text)
     print(f"Digest status ({header}): {r.status_code} {r.text if not r.ok else 'OK'}")
     x_ok = False
     if r.ok:
         x_ok = publish_digest_to_x(text)
-        _mark_digest_sent(slot_key, now_ts)
     return r.ok, x_ok
 
 
@@ -3225,6 +3318,7 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state, current_price=None)
     if len(df) < 3:
         return 0
 
+    now_ts = datetime.now(timezone.utc).timestamp()
     last_closed = df.iloc[-2]
     symbol_msg_ids = sorted({
         int(rec.get("message_id"))
@@ -3282,29 +3376,37 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state, current_price=None)
         )
 
         if hit_tp3_before and "tp3" not in reported_events:
-            if send_tp_report(symbol, direction, entry, tp3, 3, reply_msg_id, related_msg_ids=symbol_msg_ids, tp1_price=tp1):
-                reports_sent += 1
-                synced_okx = sync_okx_trade_on_tp2_or_tp3(sig_rec, 3, tp1_price=tp1)
-                reported_events.update(["tp1", "tp2", "tp3"])
-                signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx, "reported": sorted(reported_events), "closed": True}
-                save_json_state(SIGNALS_STATE_FILE, signals_state)
-                profit_pct = ((tp3 - entry) / entry) * 100 if is_long else ((entry - tp3) / entry) * 100
-                x_wins.append({
-                    "symbol": symbol, "df": df, "direction": direction,
-                    "entry": entry, "tp1": tp1, "tp2": tp2, "tp3": tp3, "sl": sig_rec["sl"],
-                    "initial_sl": sig_rec.get("initial_sl", initial_sl),
-                    "breakeven_active": bool(sig_rec.get("breakeven_active", False)),
-                    "tp_num": 3, "target_price": tp3, "profit_pct": profit_pct,
-                    "vol_ratio": float(sig_rec.get("vol_ratio") or 1.0),
-                    "rsi": float(sig_rec.get("rsi") or 50.0),
-                    "adx": sig_rec.get("adx", pd.NA),
-                })
-            continue
+            if not _is_recent_duplicate_event(signals_state, symbol, direction, "tp3", now_ts):
+                if send_tp_report(symbol, direction, entry, tp3, 3, reply_msg_id, related_msg_ids=symbol_msg_ids, tp1_price=tp1):
+                    reports_sent += 1
+                    synced_okx = sync_okx_trade_on_tp2_or_tp3(sig_rec, 3, tp1_price=tp1)
+                    reported_events.update(["tp1", "tp2", "tp3"])
+                    signals_state[sig_key] = {
+                        **sig_rec,
+                        "okx_trade": synced_okx,
+                        "reported": sorted(reported_events),
+                        "closed": True,
+                        "closed_at": now_ts,
+                        "last_event": {"tag": "tp3", "ts": now_ts},
+                    }
+                    save_json_state(SIGNALS_STATE_FILE, signals_state)
+                    profit_pct = ((tp3 - entry) / entry) * 100 if is_long else ((entry - tp3) / entry) * 100
+                    x_wins.append({
+                        "symbol": symbol, "df": df, "direction": direction,
+                        "entry": entry, "tp1": tp1, "tp2": tp2, "tp3": tp3, "sl": sig_rec["sl"],
+                        "initial_sl": sig_rec.get("initial_sl", initial_sl),
+                        "breakeven_active": bool(sig_rec.get("breakeven_active", False)),
+                        "tp_num": 3, "target_price": tp3, "profit_pct": profit_pct,
+                        "vol_ratio": float(sig_rec.get("vol_ratio") or 1.0),
+                        "rsi": float(sig_rec.get("rsi") or 50.0),
+                        "adx": sig_rec.get("adx", pd.NA),
+                    })
+                continue
 
         if hit_tp3_before:
             synced_okx = sync_okx_trade_on_tp2_or_tp3(sig_rec, 3, tp1_price=tp1)
             reported_events.update(["tp1", "tp2", "tp3"])
-            signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx, "reported": sorted(reported_events), "closed": True}
+            signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx, "reported": sorted(reported_events), "closed": True, "closed_at": now_ts}
             save_json_state(SIGNALS_STATE_FILE, signals_state)
             continue
 
@@ -3320,7 +3422,7 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state, current_price=None)
             if sl_before and not hit_tp1_before:
                 synced_okx = sync_okx_trade_on_exit(sig_rec)
                 reported_events.add("sl")
-                signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx, "reported": sorted(reported_events), "closed": True}
+                signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx, "reported": sorted(reported_events), "closed": True, "closed_at": now_ts}
                 save_json_state(SIGNALS_STATE_FILE, signals_state)
                 continue
 
@@ -3333,20 +3435,46 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state, current_price=None)
         if sl_hit_now:
             if hit_tp1_before:
                 if "be" not in reported_events:
+                    if _is_recent_duplicate_event(signals_state, symbol, direction, "be", now_ts):
+                        synced_okx = sync_okx_trade_on_exit(sig_rec)
+                        reported_events.add("be")
+                        signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx, "reported": sorted(reported_events), "closed": True, "closed_at": now_ts}
+                        save_json_state(SIGNALS_STATE_FILE, signals_state)
+                        continue
                     if send_breakeven_report(symbol, direction, entry, reply_msg_id, related_msg_ids=symbol_msg_ids):
                         synced_okx = sync_okx_trade_on_exit(sig_rec)
                         reports_sent += 1
                         reported_events.add("be")
-                        signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx, "reported": sorted(reported_events), "closed": True}
+                        signals_state[sig_key] = {
+                            **sig_rec,
+                            "okx_trade": synced_okx,
+                            "reported": sorted(reported_events),
+                            "closed": True,
+                            "closed_at": now_ts,
+                            "last_event": {"tag": "be", "ts": now_ts},
+                        }
                         save_json_state(SIGNALS_STATE_FILE, signals_state)
                         print(f"Breakeven report sent: {symbol} (signal msg_id={reply_msg_id})")
                 continue
             elif "sl" not in reported_events:
+                if _is_recent_duplicate_event(signals_state, symbol, direction, "sl", now_ts):
+                    synced_okx = sync_okx_trade_on_exit(sig_rec)
+                    reported_events.add("sl")
+                    signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx, "reported": sorted(reported_events), "closed": True, "closed_at": now_ts}
+                    save_json_state(SIGNALS_STATE_FILE, signals_state)
+                    continue
                 if send_sl_report(symbol, direction, entry, initial_sl, reply_msg_id, related_msg_ids=symbol_msg_ids):
                     synced_okx = sync_okx_trade_on_exit(sig_rec)
                     reports_sent += 1
                     reported_events.add("sl")
-                    signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx, "reported": sorted(reported_events), "closed": True}
+                    signals_state[sig_key] = {
+                        **sig_rec,
+                        "okx_trade": synced_okx,
+                        "reported": sorted(reported_events),
+                        "closed": True,
+                        "closed_at": now_ts,
+                        "last_event": {"tag": "sl", "ts": now_ts},
+                    }
                     save_json_state(SIGNALS_STATE_FILE, signals_state)
                     print(f"SL report sent: {symbol} (signal msg_id={reply_msg_id})")
                 continue
@@ -3383,6 +3511,11 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state, current_price=None)
         for lvl_num, cond_now, cond_before, target_px, add_set in tp_checks:
             tag = f"tp{lvl_num}"
             if cond_now and not cond_before and tag not in reported_events:
+                if _is_recent_duplicate_event(signals_state, symbol, direction, tag, now_ts):
+                    reported_events.update(add_set)
+                    signals_state[sig_key] = {**sig_rec, "reported": sorted(reported_events)}
+                    save_json_state(SIGNALS_STATE_FILE, signals_state)
+                    continue
                 if send_tp_report(
                     symbol,
                     direction,
@@ -3395,7 +3528,7 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state, current_price=None)
                 ):
                     reports_sent += 1
                     reported_events.update(add_set)
-                    updated_rec = {**sig_rec, "reported": sorted(reported_events)}
+                    updated_rec = {**sig_rec, "reported": sorted(reported_events), "last_event": {"tag": tag, "ts": now_ts}}
                     if lvl_num >= 1:
                         updated_rec = _apply_breakeven_on_tp1(updated_rec, entry, initial_sl)
                         updated_rec["okx_trade"] = sync_okx_trade_on_tp1(updated_rec, entry)
@@ -3406,6 +3539,7 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state, current_price=None)
                             updated_rec["sl"] = float(tr_after["be_stop_price"])
                     if lvl_num >= 3:
                         updated_rec["closed"] = True
+                        updated_rec["closed_at"] = now_ts
                     sig_rec = updated_rec
                     signals_state[sig_key] = updated_rec
                     save_json_state(SIGNALS_STATE_FILE, signals_state)
@@ -3460,7 +3594,7 @@ def run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols):
             min_req = OKX_MARGIN_USD * max(1.0, OKX_MIN_MARGIN_BUFFER_MULT)
             print(
                 f"[OK] OKX Auto-Trade ready (margin=${OKX_MARGIN_USD:.2f}, min_req=${min_req:.2f}, "
-                f"lev={OKX_LEVERAGE}x, mode={OKX_MARGIN_MODE}, be_buf={OKX_BE_BUFFER_PCT:.2f}%, "
+                f"lev={OKX_LEVERAGE}x, max_sl={OKX_MAX_SL_PCT:.2f}%, mode={OKX_MARGIN_MODE}, be_buf={OKX_BE_BUFFER_PCT:.2f}%, "
                 f"tp_orders={OKX_PLACE_EXCHANGE_TP_ORDERS}, no_reentry={PREVENT_REENTRY_WHILE_OPEN}, "
                 f"max_per_run={MAX_SIGNALS_PER_RUN}, free_usdt=${free_usdt:.2f}, open_pos={open_pos})"
             )
@@ -3672,6 +3806,10 @@ def analyze_market():
                     placed = execute_okx_entry_for_signal(sig, markets=markets)
                     if placed:
                         okx_trade_rec = placed
+                        if placed.get("sl_price"):
+                            init_sl = float(placed["sl_price"])
+                            if not be_active:
+                                active_sl = init_sl
 
                 generate_chart(
                     sig["df"],
