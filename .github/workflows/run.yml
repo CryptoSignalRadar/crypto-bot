@@ -1,7 +1,8 @@
 name: Crypto Signal Radar Scan
 
 on:
-  schedule:    - cron: "1,16,31,46 * * * *"
+  schedule:
+    - cron: "1,16,31,46 * * * *"
   workflow_dispatch:
 
 permissions:
