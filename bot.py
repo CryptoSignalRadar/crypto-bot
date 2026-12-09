@@ -721,6 +721,7 @@ def sync_live_okx_positions_with_state(signals_state):
         return False
 
     changed = False
+    now_ts = int(datetime.now(timezone.utc).timestamp())
     for pos in positions:
         contracts = abs(float(pos.get("contracts") or 0.0))
         if contracts <= 0:
@@ -734,42 +735,64 @@ def sync_live_okx_positions_with_state(signals_state):
 
         matching_keys = [
             k for k, v in signals_state.items()
-            if isinstance(v, dict) and v.get("symbol") == symbol
+            if isinstance(v, dict)
+            and v.get("symbol") == symbol
+            and (direction is None or str(v.get("direction") or "").upper() == direction)
         ]
-        matching_keys.sort(key=lambda k: int(signals_state[k].get("published_at") or signals_state[k].get("candle_ts") or 0), reverse=True)
+        matching_keys.sort(
+            key=lambda k: int(signals_state[k].get("published_at") or signals_state[k].get("candle_ts") or 0),
+            reverse=True,
+        )
 
         if matching_keys:
             k = matching_keys[0]
             rec = signals_state[k]
-            tr = dict(rec.get("okx_trade") or {})
-            if not tr.get("enabled") or tr.get("closed_on_okx") or abs(float(tr.get("remaining_contracts") or 0.0) - contracts) > 1e-9:
-                dir_use = direction or rec.get("direction") or "LONG"
-                entry_use = entry_px if entry_px > 0 else float(rec.get("entry") or 0.0)
-                tr.update({
-                    "enabled": True,
-                    "symbol": symbol,
-                    "direction": dir_use,
-                    "margin_usd": float(tr.get("margin_usd") or OKX_MARGIN_USD),
-                    "leverage": int(tr.get("leverage") or OKX_LEVERAGE),
-                    "entry_price": entry_use if entry_use > 0 else float(tr.get("entry_price") or 0.0),
-                    "initial_contracts": max(float(tr.get("initial_contracts") or 0.0), contracts),
-                    "remaining_contracts": contracts,
-                    "closed_on_okx": False,
-                })
-                if not tr.get("sl_order_id") and entry_use > 0:
-                    be_sl = calc_fee_protected_be_price(entry_use, dir_use, OKX_BE_BUFFER_PCT)
-                    fallback_sl = float(rec.get("sl") or 0.0)
-                    target_sl = be_sl if rec.get("breakeven_active") or "tp1" in (rec.get("reported") or []) else (
-                        fallback_sl if fallback_sl > 0 else be_sl
-                    )
-                    sl_id = _place_stop_loss_order(tx, symbol, dir_use, contracts, target_sl, is_breakeven=bool(rec.get("breakeven_active")), ref_price=entry_use)
-                    if sl_id:
-                        tr["sl_order_id"] = sl_id
-                        if rec.get("breakeven_active") or "tp1" in (rec.get("reported") or []):
-                            tr["be_stop_price"] = target_sl
-                signals_state[k] = {**rec, "closed": False, "okx_trade": tr}
-                changed = True
-                print(f"OKX position synced to state: {symbol} {dir_use} qty={contracts} (key={k})")
+        else:
+            dir_use = direction or "LONG"
+            k = f"{symbol}:{dir_use}:live_{now_ts}"
+            rec = {
+                "symbol": symbol,
+                "direction": dir_use,
+                "candle_ts": now_ts * 1000,
+                "published_at": float(now_ts),
+                "entry": entry_px,
+                "reported": [],
+            }
+
+        tr = dict(rec.get("okx_trade") or {})
+        if not tr.get("enabled") or tr.get("closed_on_okx") or abs(float(tr.get("remaining_contracts") or 0.0) - contracts) > 1e-9:
+            dir_use = direction or rec.get("direction") or "LONG"
+            entry_use = entry_px if entry_px > 0 else float(rec.get("entry") or 0.0)
+            tr.update({
+                "enabled": True,
+                "symbol": symbol,
+                "direction": dir_use,
+                "margin_usd": float(tr.get("margin_usd") or OKX_MARGIN_USD),
+                "leverage": int(tr.get("leverage") or OKX_LEVERAGE),
+                "entry_price": entry_use if entry_use > 0 else float(tr.get("entry_price") or 0.0),
+                "initial_contracts": max(float(tr.get("initial_contracts") or 0.0), contracts),
+                "remaining_contracts": contracts,
+                "closed_on_okx": False,
+            })
+            if not tr.get("sl_order_id") and entry_use > 0:
+                be_sl = calc_fee_protected_be_price(entry_use, dir_use, OKX_BE_BUFFER_PCT)
+                fallback_sl = float(rec.get("sl") or 0.0)
+                target_sl = be_sl if rec.get("breakeven_active") or "tp1" in (rec.get("reported") or []) else (
+                    fallback_sl if fallback_sl > 0 else be_sl
+                )
+                sl_id = _place_stop_loss_order(tx, symbol, dir_use, contracts, target_sl, is_breakeven=bool(rec.get("breakeven_active")), ref_price=entry_use)
+                if sl_id:
+                    tr["sl_order_id"] = sl_id
+                    if rec.get("breakeven_active") or "tp1" in (rec.get("reported") or []):
+                        tr["be_stop_price"] = target_sl
+            signals_state[k] = {
+                **rec,
+                "entry": float(rec.get("entry") or 0.0) or entry_use,
+                "closed": False,
+                "okx_trade": tr,
+            }
+            changed = True
+            print(f"OKX position synced to state: {symbol} {dir_use} qty={contracts} (key={k})")
     return changed
 
 
