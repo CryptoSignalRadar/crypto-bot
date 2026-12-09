@@ -82,7 +82,7 @@ OKX_TP2_TRAIL_TP1_CUSHION_PCT = float(os.environ.get("OKX_TP2_TRAIL_TP1_CUSHION_
 OKX_FALLBACK_SL_BUFFER_PCT = float(os.environ.get("OKX_FALLBACK_SL_BUFFER_PCT") or "0.60")
 # Place real reduceOnly conditional TP orders on OKX for TP1, TP2, TP3
 OKX_PLACE_EXCHANGE_TP_ORDERS = True
-# Prevent stacking multiple open entries on the same symbol while a position is still active
+# Prevent stacking multiple open entries or immediate re-entries after SL/BE on the same symbol
 PREVENT_REENTRY_WHILE_OPEN = True
 REENTRY_COOLDOWN_HOURS = 6.0
 REENTRY_LOOKBACK_HOURS = float(os.environ.get("REENTRY_LOOKBACK_HOURS") or "24.0")
@@ -141,6 +141,7 @@ QUIET_CARD_INTERVAL_HOURS = 4
 DIGEST_STATE_FILE = ".last_digest_slot.txt"
 DIGEST_HISTORY_FILE = ".digest_history.json"
 SIGNALS_STATE_FILE = ".active_signals.json"
+SENT_EVENTS_STATE_FILE = ".sent_report_events.json"
 
 STRICT_CRYPTO_WHITELIST = False
 
@@ -356,31 +357,53 @@ def _clamp_stop_vs_liquidation(tx, symbol, direction, stop_price, entry_price):
     return float(tx.price_to_precision(symbol, max(1e-12, px)))
 
 
-def has_active_position_for_symbol(signals_state, symbol, live_open_symbols=None):
+def has_active_position_for_symbol(signals_state, symbol, live_open_symbols=None, sent_events=None):
     if not PREVENT_REENTRY_WHILE_OPEN:
         return False
     sym_str = str(symbol or "")
     if live_open_symbols and sym_str in live_open_symbols:
         return True
     now_ts = datetime.now(timezone.utc).timestamp()
+    cooldown_sec = float(REENTRY_COOLDOWN_HOURS) * 3600.0
+
+    # Block re-entry on the same symbol if any SL/BE/TP3 exit event occurred within cooldown window
+    for ev_key, ev_ts in (sent_events or {}).items():
+        if not isinstance(ev_key, str) or not ev_key.startswith(f"{sym_str}:"):
+            continue
+        parts = ev_key.split(":")
+        ev_tag = parts[-1] if parts else ""
+        if ev_tag in ("sl", "be", "tp3"):
+            ts_val = float(ev_ts or 0.0)
+            if ts_val > 0 and (now_ts - ts_val) < cooldown_sec:
+                return True
+
     for rec in (signals_state or {}).values():
         if not isinstance(rec, dict) or str(rec.get("symbol") or "") != sym_str:
             continue
-        if bool(rec.get("closed")):
-            closed_ts = float(rec.get("closed_at") or rec.get("published_at") or 0.0)
-            if closed_ts > 0 and (now_ts - closed_ts) < (REENTRY_COOLDOWN_HOURS * 3600.0):
-                return True
-            continue
         reported = set(rec.get("reported") or [])
-        if "tp3" in reported or "be" in reported or ("sl" in reported and "tp1" not in reported):
+        is_closed_rec = (
+            bool(rec.get("closed"))
+            or "tp3" in reported
+            or "be" in reported
+            or ("sl" in reported and "tp1" not in reported)
+        )
+        if is_closed_rec:
+            closed_ts = float(
+                rec.get("closed_at")
+                or ((rec.get("last_event") or {}).get("ts") if isinstance(rec.get("last_event"), dict) else 0.0)
+                or rec.get("published_at")
+                or (float(rec.get("candle_ts") or 0.0) / 1000.0)
+            )
+            if closed_ts > 0 and (now_ts - closed_ts) < cooldown_sec:
+                return True
             continue
         tr = rec.get("okx_trade") or {}
         if isinstance(tr, dict) and tr.get("enabled") and not tr.get("closed_on_okx"):
             if float(tr.get("remaining_contracts") or 0.0) > 0:
                 return True
         if rec.get("message_id"):
-            pub_ts = float(rec.get("published_at") or 0.0)
-            if pub_ts > 0 and (now_ts - pub_ts) < (REENTRY_COOLDOWN_HOURS * 3600.0):
+            pub_ts = float(rec.get("published_at") or (float(rec.get("candle_ts") or 0.0) / 1000.0))
+            if pub_ts > 0 and (now_ts - pub_ts) < cooldown_sec:
                 return True
     return False
 
@@ -2889,8 +2912,36 @@ def _format_signal_ref_line(clean_symbol, direction, entry, primary_msg_id, rela
     return f"🔗 <b>Entry Signal:</b> #{clean_symbol} {direction} @ {fmt_price(entry)}"
 
 
-def _is_recent_duplicate_event(signals_state, symbol, direction, event_tag, now_ts):
+def _prune_sent_events(sent_events, now_ts):
+    if not isinstance(sent_events, dict):
+        return {}
+    max_keep_sec = max(float(UPDATE_DEDUP_COOLDOWN_HOURS), float(REENTRY_COOLDOWN_HOURS), 48.0) * 3600.0
+    return {
+        k: float(v)
+        for k, v in sent_events.items()
+        if isinstance(k, str) and isinstance(v, (int, float)) and (now_ts - float(v)) <= max_keep_sec
+    }
+
+
+def _record_sent_event(sent_events, symbol, direction, event_tag, now_ts):
+    if not isinstance(sent_events, dict):
+        return
+    ev_key = f"{symbol}:{direction}:{event_tag}"
+    sent_events[ev_key] = float(now_ts)
+    cleaned = _prune_sent_events(sent_events, now_ts)
+    sent_events.clear()
+    sent_events.update(cleaned)
+    save_json_state(SENT_EVENTS_STATE_FILE, sent_events)
+
+
+def _is_recent_duplicate_event(signals_state, symbol, direction, event_tag, now_ts, sent_events=None):
     cooldown_sec = float(UPDATE_DEDUP_COOLDOWN_HOURS) * 3600.0
+    ev_key = f"{symbol}:{direction}:{event_tag}"
+    if isinstance(sent_events, dict) and ev_key in sent_events:
+        ev_ts = float(sent_events.get(ev_key) or 0.0)
+        if ev_ts > 0 and (now_ts - ev_ts) < cooldown_sec:
+            return True
+
     for rec in (signals_state or {}).values():
         if not isinstance(rec, dict):
             continue
@@ -2909,7 +2960,8 @@ def _is_recent_duplicate_event(signals_state, symbol, direction, event_tag, now_
     return False
 
 
-def propagate_event_for_pair(signals_state, symbol, direction, event_tag, now_ts, close_siblings=False):
+def propagate_event_for_pair(signals_state, symbol, direction, event_tag, now_ts, close_siblings=False, sent_events=None):
+    _record_sent_event(sent_events, symbol, direction, event_tag, now_ts)
     if not isinstance(signals_state, dict):
         return
     add_map = {
@@ -3462,7 +3514,7 @@ def _apply_breakeven_on_tp1(sig_rec, entry, sl):
     return updated
 
 
-def check_past_signals_tp(df, symbol, x_wins, signals_state, current_price=None):
+def check_past_signals_tp(df, symbol, x_wins, signals_state, current_price=None, sent_events=None):
     if not is_valid_crypto_perp(symbol, require_major=False):
         return 0
 
@@ -3529,17 +3581,17 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state, current_price=None)
         )
 
         if hit_tp3_before and "tp3" not in reported_events:
-            if _is_recent_duplicate_event(signals_state, symbol, direction, "tp3", now_ts):
+            if _is_recent_duplicate_event(signals_state, symbol, direction, "tp3", now_ts, sent_events=sent_events):
                 synced_okx = sync_okx_trade_on_tp2_or_tp3(sig_rec, 3, tp1_price=tp1)
                 signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx}
-                propagate_event_for_pair(signals_state, symbol, direction, "tp3", now_ts, close_siblings=True)
+                propagate_event_for_pair(signals_state, symbol, direction, "tp3", now_ts, close_siblings=True, sent_events=sent_events)
                 save_json_state(SIGNALS_STATE_FILE, signals_state)
                 continue
             if send_tp_report(symbol, direction, entry, tp3, 3, reply_msg_id, related_msg_ids=symbol_msg_ids, tp1_price=tp1):
                 reports_sent += 1
                 synced_okx = sync_okx_trade_on_tp2_or_tp3(sig_rec, 3, tp1_price=tp1)
                 signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx}
-                propagate_event_for_pair(signals_state, symbol, direction, "tp3", now_ts, close_siblings=True)
+                propagate_event_for_pair(signals_state, symbol, direction, "tp3", now_ts, close_siblings=True, sent_events=sent_events)
                 save_json_state(SIGNALS_STATE_FILE, signals_state)
                 profit_pct = ((tp3 - entry) / entry) * 100 if is_long else ((entry - tp3) / entry) * 100
                 x_wins.append({
@@ -3557,7 +3609,7 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state, current_price=None)
         if hit_tp3_before:
             synced_okx = sync_okx_trade_on_tp2_or_tp3(sig_rec, 3, tp1_price=tp1)
             signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx}
-            propagate_event_for_pair(signals_state, symbol, direction, "tp3", now_ts, close_siblings=True)
+            propagate_event_for_pair(signals_state, symbol, direction, "tp3", now_ts, close_siblings=True, sent_events=sent_events)
             save_json_state(SIGNALS_STATE_FILE, signals_state)
             continue
 
@@ -3573,7 +3625,7 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state, current_price=None)
             if sl_before and not hit_tp1_before:
                 synced_okx = sync_okx_trade_on_exit(sig_rec)
                 signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx}
-                propagate_event_for_pair(signals_state, symbol, direction, "sl", now_ts, close_siblings=True)
+                propagate_event_for_pair(signals_state, symbol, direction, "sl", now_ts, close_siblings=True, sent_events=sent_events)
                 save_json_state(SIGNALS_STATE_FILE, signals_state)
                 continue
 
@@ -3586,32 +3638,32 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state, current_price=None)
         if sl_hit_now:
             if hit_tp1_before:
                 if "be" not in reported_events:
-                    if _is_recent_duplicate_event(signals_state, symbol, direction, "be", now_ts):
+                    if _is_recent_duplicate_event(signals_state, symbol, direction, "be", now_ts, sent_events=sent_events):
                         synced_okx = sync_okx_trade_on_exit(sig_rec)
                         signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx}
-                        propagate_event_for_pair(signals_state, symbol, direction, "be", now_ts, close_siblings=True)
+                        propagate_event_for_pair(signals_state, symbol, direction, "be", now_ts, close_siblings=True, sent_events=sent_events)
                         save_json_state(SIGNALS_STATE_FILE, signals_state)
                         continue
                     if send_breakeven_report(symbol, direction, entry, reply_msg_id, related_msg_ids=symbol_msg_ids):
                         synced_okx = sync_okx_trade_on_exit(sig_rec)
                         reports_sent += 1
                         signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx}
-                        propagate_event_for_pair(signals_state, symbol, direction, "be", now_ts, close_siblings=True)
+                        propagate_event_for_pair(signals_state, symbol, direction, "be", now_ts, close_siblings=True, sent_events=sent_events)
                         save_json_state(SIGNALS_STATE_FILE, signals_state)
                         print(f"Breakeven report sent: {symbol} (signal msg_id={reply_msg_id})")
                 continue
             elif "sl" not in reported_events:
-                if _is_recent_duplicate_event(signals_state, symbol, direction, "sl", now_ts):
+                if _is_recent_duplicate_event(signals_state, symbol, direction, "sl", now_ts, sent_events=sent_events):
                     synced_okx = sync_okx_trade_on_exit(sig_rec)
                     signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx}
-                    propagate_event_for_pair(signals_state, symbol, direction, "sl", now_ts, close_siblings=True)
+                    propagate_event_for_pair(signals_state, symbol, direction, "sl", now_ts, close_siblings=True, sent_events=sent_events)
                     save_json_state(SIGNALS_STATE_FILE, signals_state)
                     continue
                 if send_sl_report(symbol, direction, entry, initial_sl, reply_msg_id, related_msg_ids=symbol_msg_ids):
                     synced_okx = sync_okx_trade_on_exit(sig_rec)
                     reports_sent += 1
                     signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx}
-                    propagate_event_for_pair(signals_state, symbol, direction, "sl", now_ts, close_siblings=True)
+                    propagate_event_for_pair(signals_state, symbol, direction, "sl", now_ts, close_siblings=True, sent_events=sent_events)
                     save_json_state(SIGNALS_STATE_FILE, signals_state)
                     print(f"SL report sent: {symbol} (signal msg_id={reply_msg_id})")
                 continue
@@ -3645,8 +3697,8 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state, current_price=None)
         for lvl_num, cond_now, cond_before, target_px in tp_checks:
             tag = f"tp{lvl_num}"
             if cond_now and not cond_before and tag not in reported_events:
-                if _is_recent_duplicate_event(signals_state, symbol, direction, tag, now_ts):
-                    propagate_event_for_pair(signals_state, symbol, direction, tag, now_ts, close_siblings=(lvl_num >= 3))
+                if _is_recent_duplicate_event(signals_state, symbol, direction, tag, now_ts, sent_events=sent_events):
+                    propagate_event_for_pair(signals_state, symbol, direction, tag, now_ts, close_siblings=(lvl_num >= 3), sent_events=sent_events)
                     save_json_state(SIGNALS_STATE_FILE, signals_state)
                     continue
                 if send_tp_report(
@@ -3670,7 +3722,7 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state, current_price=None)
                         if tr_after.get("be_stop_price"):
                             updated_rec["sl"] = float(tr_after["be_stop_price"])
                     signals_state[sig_key] = updated_rec
-                    propagate_event_for_pair(signals_state, symbol, direction, tag, now_ts, close_siblings=(lvl_num >= 3))
+                    propagate_event_for_pair(signals_state, symbol, direction, tag, now_ts, close_siblings=(lvl_num >= 3), sent_events=sent_events)
                     save_json_state(SIGNALS_STATE_FILE, signals_state)
                     print(f"TP{lvl_num} report sent: {symbol} (signal msg_id={reply_msg_id})")
                     if lvl_num >= 2:
@@ -3764,9 +3816,14 @@ def run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols):
 
 def analyze_market():
     signals_state = {}
+    sent_events = {}
     if not TELEGRAM_TOKEN or not CHANNEL_ID:
         print("Missing TELEGRAM_TOKEN or CHANNEL_ID environment variables; aborting run.")
         return
+
+    now_boot_ts = datetime.now(timezone.utc).timestamp()
+    sent_events = _prune_sent_events(load_json_state(SENT_EVENTS_STATE_FILE, {}), now_boot_ts)
+    save_json_state(SENT_EVENTS_STATE_FILE, sent_events)
 
     raw_state = load_json_state(SIGNALS_STATE_FILE, {})
     signals_state = {
@@ -3838,7 +3895,7 @@ def analyze_market():
                     continue
                 df = enrich_indicators(pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"]))
                 cur_sym_px = (tickers.get(symbol) or {}).get("last")
-                reports_sent += check_past_signals_tp(df, symbol, x_wins, signals_state, current_price=cur_sym_px)
+                reports_sent += check_past_signals_tp(df, symbol, x_wins, signals_state, current_price=cur_sym_px, sent_events=sent_events)
                 checked_tracked_symbols.add(symbol)
 
                 last = df.iloc[-2]
@@ -3897,7 +3954,7 @@ def analyze_market():
                 if len(ohlcv) >= 3:
                     df = enrich_indicators(pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"]))
                     cur_extra_px = (tickers.get(extra_sym) or {}).get("last")
-                    reports_sent += check_past_signals_tp(df, extra_sym, x_wins, signals_state, current_price=cur_extra_px)
+                    reports_sent += check_past_signals_tp(df, extra_sym, x_wins, signals_state, current_price=cur_extra_px, sent_events=sent_events)
             except Exception as e:
                 print(f"Error checking tracked signal {extra_sym}: {e}")
 
@@ -3910,8 +3967,8 @@ def analyze_market():
         live_open_syms = _get_live_open_symbols(trading_exchange)
         eligible_candidates = []
         for c in candidate_signals:
-            if has_active_position_for_symbol(signals_state, c["symbol"], live_open_symbols=live_open_syms):
-                print(f"Skipping duplicate/re-entry candidate {c['symbol']} while position is active.")
+            if has_active_position_for_symbol(signals_state, c["symbol"], live_open_symbols=live_open_syms, sent_events=sent_events):
+                print(f"Skipping duplicate/re-entry candidate {c['symbol']} while position or cooldown is active.")
                 continue
             c_copy = dict(c)
             c_copy["quality_score"] = calc_signal_quality_score(c_copy)
@@ -4018,6 +4075,8 @@ def analyze_market():
     finally:
         if signals_state:
             save_json_state(SIGNALS_STATE_FILE, signals_state)
+        if sent_events:
+            save_json_state(SENT_EVENTS_STATE_FILE, sent_events)
 
 
 if __name__ == "__main__":
