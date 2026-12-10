@@ -52,7 +52,7 @@ X_ACCESS_TOKEN_SECRET = (os.environ.get("X_ACCESS_TOKEN_SECRET") or "").strip()
 ENABLE_X_AUTO_POST = False
 X_VIDEO_MIN_PROFIT_PCT = 3.5
 
-# OKX live execution settings — conservative dynamic sizing & anti-spike guardrails
+# OKX live execution settings — conservative capital-growth & anti-liquidation guardrails
 OKX_API_KEY = (os.environ.get("OKX_API_KEY") or "").strip()
 OKX_SECRET_KEY = (os.environ.get("OKX_SECRET_KEY") or "").strip()
 OKX_PASSPHRASE = (os.environ.get("OKX_PASSPHRASE") or "").strip()
@@ -64,29 +64,29 @@ ENABLE_OKX_AUTO_TRADE = (
     in ("1", "true", "yes", "on")
 )
 OKX_BASE_EQUITY_USD = float(os.environ.get("OKX_BASE_EQUITY_USD") or "100.0")
-OKX_MARGIN_USD_FALLBACK = float(os.environ.get("OKX_MARGIN_USD") or "12.0")
-OKX_LEVERAGE_FALLBACK = int(float(os.environ.get("OKX_LEVERAGE") or "10"))
-OKX_MAX_LEVERAGE = int(float(os.environ.get("OKX_MAX_LEVERAGE") or "10"))
+OKX_MARGIN_USD_FALLBACK = float(os.environ.get("OKX_MARGIN_USD") or "10.0")
+OKX_LEVERAGE_FALLBACK = int(float(os.environ.get("OKX_LEVERAGE") or "5"))
+OKX_MAX_LEVERAGE = int(float(os.environ.get("OKX_MAX_LEVERAGE") or "5"))
 OKX_MIN_LEVERAGE = int(float(os.environ.get("OKX_MIN_LEVERAGE") or "1"))
-OKX_MIN_MARGIN_PCT = float(os.environ.get("OKX_MIN_MARGIN_PCT") or "0.12")
-OKX_MAX_MARGIN_PCT = float(os.environ.get("OKX_MAX_MARGIN_PCT") or "0.50")
-OKX_MAX_TOTAL_MARGIN_RATIO = float(os.environ.get("OKX_MAX_TOTAL_MARGIN_RATIO") or "0.45")
-OKX_MAX_OPEN_POSITIONS = int(float(os.environ.get("OKX_MAX_OPEN_POSITIONS") or "3"))
-OKX_MAX_SAME_DIR_POSITIONS = int(float(os.environ.get("OKX_MAX_SAME_DIR_POSITIONS") or "2"))
-OKX_MAX_RISK_PER_TRADE_PCT = float(os.environ.get("OKX_MAX_RISK_PER_TRADE_PCT") or "1.8")
-OKX_MIN_MARGIN_BUFFER_MULT = float(os.environ.get("OKX_MIN_MARGIN_BUFFER_MULT") or "1.15")
+OKX_MIN_MARGIN_PCT = float(os.environ.get("OKX_MIN_MARGIN_PCT") or "0.10")
+OKX_MAX_MARGIN_PCT = float(os.environ.get("OKX_MAX_MARGIN_PCT") or "0.30")
+OKX_MAX_TOTAL_MARGIN_RATIO = float(os.environ.get("OKX_MAX_TOTAL_MARGIN_RATIO") or "0.30")
+OKX_MAX_OPEN_POSITIONS = int(float(os.environ.get("OKX_MAX_OPEN_POSITIONS") or "2"))
+OKX_MAX_SAME_DIR_POSITIONS = int(float(os.environ.get("OKX_MAX_SAME_DIR_POSITIONS") or "1"))
+OKX_MAX_RISK_PER_TRADE_PCT = float(os.environ.get("OKX_MAX_RISK_PER_TRADE_PCT") or "1.2")
+OKX_MIN_MARGIN_BUFFER_MULT = float(os.environ.get("OKX_MIN_MARGIN_BUFFER_MULT") or "1.25")
 OKX_MARGIN_MODE = (os.environ.get("OKX_MARGIN_MODE") or "isolated").strip().lower()
-_DEFAULT_MAX_SL_PCT = min(5.5, max(2.0, (100.0 / max(OKX_MAX_LEVERAGE, 1)) * 0.60))
+_DEFAULT_MAX_SL_PCT = min(2.2, max(1.2, (100.0 / max(OKX_MAX_LEVERAGE, 1)) * 0.45))
 OKX_MAX_SL_PCT = float(os.environ.get("OKX_MAX_SL_PCT") or str(_DEFAULT_MAX_SL_PCT))
-OKX_LIQ_BUFFER_MULT = float(os.environ.get("OKX_LIQ_BUFFER_MULT") or "1.02")
-OKX_TP1_CLOSE_RATIO = 0.34
-OKX_TP2_CLOSE_RATIO = 0.33
-OKX_BE_BUFFER_PCT = float(os.environ.get("OKX_BE_BUFFER_PCT") or "0.40")
-OKX_TP2_TRAIL_TP1_CUSHION_PCT = float(os.environ.get("OKX_TP2_TRAIL_TP1_CUSHION_PCT") or "0.10")
+OKX_LIQ_BUFFER_MULT = float(os.environ.get("OKX_LIQ_BUFFER_MULT") or "1.05")
+OKX_TP1_CLOSE_RATIO = 0.50
+OKX_TP2_CLOSE_RATIO = 0.30
+OKX_BE_BUFFER_PCT = float(os.environ.get("OKX_BE_BUFFER_PCT") or "0.45")
+OKX_TP2_TRAIL_TP1_CUSHION_PCT = float(os.environ.get("OKX_TP2_TRAIL_TP1_CUSHION_PCT") or "0.15")
 OKX_FALLBACK_SL_BUFFER_PCT = float(os.environ.get("OKX_FALLBACK_SL_BUFFER_PCT") or "0.60")
 OKX_PLACE_EXCHANGE_TP_ORDERS = True
 PREVENT_REENTRY_WHILE_OPEN = True
-REENTRY_COOLDOWN_HOURS = 6.0
+REENTRY_COOLDOWN_HOURS = 12.0
 REENTRY_LOOKBACK_HOURS = float(os.environ.get("REENTRY_LOOKBACK_HOURS") or "24.0")
 UPDATE_DEDUP_COOLDOWN_HOURS = 24.0
 
@@ -99,17 +99,17 @@ TIKTOK_TTS_RATE = (os.environ.get("TIKTOK_TTS_RATE") or "+6%").strip()
 
 TIMEFRAME = "15m"
 HTF_TIMEFRAME = "1h"
-MIN_24H_VOLUME = 10_000_000
-MIN_TP1_PCT = 0.7
+MIN_24H_VOLUME = 15_000_000
+MIN_TP1_PCT = 0.9
 FEE_BUFFER_PCT = 0.12
 
-VOLUME_SPIKE_MULT = 1.55
-MIN_BODY_RATIO = 0.35
-MAX_RSI_LONG = 66.0
-MIN_RSI_SHORT = 34.0
+VOLUME_SPIKE_MULT = 1.95
+MIN_BODY_RATIO = 0.45
+MAX_RSI_LONG = 63.0
+MIN_RSI_SHORT = 37.0
 REQUIRE_HTF_TREND = True
 REQUIRE_ADX_FILTER = True
-MIN_ADX = 18.0
+MIN_ADX = 23.0
 MAX_SIGNALS_PER_RUN = 1
 
 ENABLE_SCENARIO_B_WATCH = False
@@ -282,8 +282,8 @@ def compute_dynamic_sizing(equity_usd, entry_price, sl_price, used_margin_usd=0.
 
     entry_f = float(entry_price or 0.0)
     sl_f = float(sl_price or 0.0)
-    sl_dist_pct = abs(entry_f - sl_f) / entry_f if entry_f > 0 and sl_f > 0 else 0.025
-    sl_dist_pct = max(sl_dist_pct, 0.003)
+    sl_dist_pct = abs(entry_f - sl_f) / entry_f if entry_f > 0 and sl_f > 0 else 0.02
+    sl_dist_pct = max(sl_dist_pct, 0.004)
 
     max_risk_usd = eq * (float(OKX_MAX_RISK_PER_TRADE_PCT) / 100.0)
     max_notional_by_risk = max_risk_usd / sl_dist_pct
@@ -571,10 +571,10 @@ def calc_signal_quality_score(sig):
     tp1 = float(sig.get("tp1") or entry)
     tp1_pct = abs((tp1 - entry) / entry) * 100.0 if entry > 0 else 0.0
 
-    vol_score = min(vol_ratio, 6.0) * 1.35
-    adx_score = min(max(adx_val, 0.0), 60.0) * 0.08
-    tp1_score = min(tp1_pct, 4.0) * 0.65
-    rsi_penalty = max(0.0, abs(rsi_val - 55.0) - 10.0) * 0.05
+    vol_score = min(vol_ratio, 6.0) * 1.45
+    adx_score = min(max(adx_val, 0.0), 60.0) * 0.10
+    tp1_score = min(tp1_pct, 4.0) * 0.70
+    rsi_penalty = max(0.0, abs(rsi_val - 55.0) - 8.0) * 0.08
     return vol_score + adx_score + tp1_score - rsi_penalty
 
 
@@ -1583,18 +1583,18 @@ def build_signal_permalink(message_id):
 def calc_levels(entry, atr, direction):
     fee_mult = 1.0 + (FEE_BUFFER_PCT / 100.0)
     max_sl_dist = float(entry) * (max(1.0, float(OKX_MAX_SL_PCT)) / 100.0)
-    raw_sl_dist = float(atr) * 1.7
+    raw_sl_dist = float(atr) * 1.35
     sl_dist = min(raw_sl_dist, max_sl_dist) if max_sl_dist > 0 else raw_sl_dist
     if direction == "LONG":
         sl = round(entry - sl_dist, 6)
-        tp1 = round(entry + (atr * 1.6) * fee_mult, 6)
-        tp2 = round(entry + (atr * 2.8) * fee_mult, 6)
-        tp3 = round(entry + (atr * 4.2) * fee_mult, 6)
+        tp1 = round(entry + (atr * 1.65) * fee_mult, 6)
+        tp2 = round(entry + (atr * 2.85) * fee_mult, 6)
+        tp3 = round(entry + (atr * 4.20) * fee_mult, 6)
     else:
         sl = round(entry + sl_dist, 6)
-        tp1 = round(entry - (atr * 1.6) * fee_mult, 6)
-        tp2 = round(entry - (atr * 2.8) * fee_mult, 6)
-        tp3 = round(entry - (atr * 4.2) * fee_mult, 6)
+        tp1 = round(entry - (atr * 1.65) * fee_mult, 6)
+        tp2 = round(entry - (atr * 2.85) * fee_mult, 6)
+        tp3 = round(entry - (atr * 4.20) * fee_mult, 6)
     return sl, tp1, tp2, tp3
 
 
@@ -1675,14 +1675,14 @@ def evaluate_row_filters(
 
     rsi_f = float(rsi_val)
     if row["close"] > row["open"]:
-        if 45.0 < rsi_f < MAX_RSI_LONG:
+        if 48.0 < rsi_f < MAX_RSI_LONG:
             return "LONG"
         if drop_stats is not None:
             drop_stats["rsi_range"] = drop_stats.get("rsi_range", 0) + 1
         return None
 
     if row["close"] < row["open"]:
-        if MIN_RSI_SHORT < rsi_f < 55.0:
+        if MIN_RSI_SHORT < rsi_f < 52.0:
             return "SHORT"
         if drop_stats is not None:
             drop_stats["rsi_range"] = drop_stats.get("rsi_range", 0) + 1
@@ -1705,9 +1705,9 @@ def get_htf_trend_state(symbol, cache=None):
             ema20 = df_1h["close"].ewm(span=20, adjust=False).mean().iloc[-2]
             ema50 = df_1h["close"].ewm(span=50, adjust=False).mean().iloc[-2]
 
-            if ema20 > ema50 * 1.001:
+            if ema20 > ema50 * 1.0015:
                 res = ("LONG", "1H Trend: Bullish (LONG)")
-            elif ema20 < ema50 * 0.999:
+            elif ema20 < ema50 * 0.9985:
                 res = ("SHORT", "1H Trend: Bearish (SHORT)")
             else:
                 res = ("FLAT", "1H Trend: Range / Chop")
@@ -3762,9 +3762,8 @@ def send_quiet_educational_card(tickers):
     return post_channel_message(f"🎓 <b>BREAKDOWN</b>\n\n{title}\n\n{body_txt}").ok
 
 
-def collect_published_signal_stats(signals_state, window_hours):
-    now_ts = datetime.now(timezone.utc).timestamp()
-    cutoff_ts = now_ts - (window_hours * 3600.0)
+def collect_published_signal_stats(signals_state, window_hours=None):
+    # Counts all published signals (with message_id), including open trades, so goal counters stay accurate.
     total = tp1 = tp2 = tp3 = be = sl = 0
     for rec in (signals_state or {}).values():
         if not isinstance(rec, dict) or not rec.get("message_id"):
@@ -3772,19 +3771,9 @@ def collect_published_signal_stats(signals_state, window_hours):
         sym = str(rec.get("symbol") or "").upper()
         if not is_valid_crypto_perp(sym, require_major=False):
             continue
-        raw_pub = rec.get("published_at")
-        raw_candle = rec.get("candle_ts")
-        if raw_pub is not None and float(raw_pub) > 0:
-            pub_ts = float(raw_pub)
-        elif raw_candle is not None and float(raw_candle) > 0:
-            pub_ts = float(raw_candle) / 1000.0
-        else:
-            continue
-        if pub_ts < cutoff_ts or pub_ts > now_ts + 3600:
-            continue
         total += 1
         reported = set(rec.get("reported") or [])
-        if "tp1" in reported:
+        if "tp1" in reported or bool(rec.get("breakeven_active")):
             tp1 += 1
         if "tp2" in reported:
             tp2 += 1
@@ -3792,7 +3781,7 @@ def collect_published_signal_stats(signals_state, window_hours):
             tp3 += 1
         if "be" in reported:
             be += 1
-        if "sl" in reported and "tp1" not in reported:
+        if "sl" in reported and "tp1" not in reported and "be" not in reported:
             sl += 1
     return {"total": total, "tp1": tp1, "tp2": tp2, "tp3": tp3, "be": be, "sl": sl}
 
@@ -3801,6 +3790,47 @@ def format_tp_line(label, hits, total):
     if total <= 0:
         return f"• <b>{label}:</b> 0.0% (0/0)"
     return f"• <b>{label}:</b> {(hits / total) * 100:.1f}% ({hits}/{total})"
+
+
+def _has_recent_channel_digest(slot_key, now_ts, max_age_hours=8.0):
+    if not TELEGRAM_TOKEN or not CHANNEL_ID:
+        return False
+    expected_marker = f"slot:{slot_key}"
+    try:
+        r = http_request_with_retry(
+            "GET",
+            f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getUpdates",
+            params={"limit": 50, "allowed_updates": json.dumps(["channel_post", "edited_channel_post"])},
+            timeout=15,
+        )
+        if not r.ok:
+            return False
+        data = r.json()
+        if not data.get("ok"):
+            return False
+        ch_str = str(CHANNEL_ID).strip()
+        for upd in reversed(data.get("result") or []):
+            post = upd.get("channel_post") or upd.get("edited_channel_post") or {}
+            chat = post.get("chat") or {}
+            chat_id = str(chat.get("id") or "")
+            chat_user = f"@{chat.get('username')}" if chat.get("username") else ""
+            if ch_str not in (chat_id, chat_user):
+                continue
+            post_date = float(post.get("date") or 0.0)
+            if post_date > 0 and (now_ts - post_date) > max_age_hours * 3600.0:
+                continue
+            txt = str(post.get("text") or post.get("caption") or "")
+            if expected_marker in txt:
+                return True
+            if "evening" in slot_key and "MARKET WRAP (UTC)" in txt:
+                return True
+            if "morning" in slot_key and "MARKET BRIEF (UTC)" in txt:
+                return True
+            if "weekly" in slot_key and "WEEKLY SUMMARY (UTC)" in txt:
+                return True
+    except Exception as e:
+        print(f"Channel digest dedup check warning: {e}")
+    return False
 
 
 def _should_skip_duplicate_digest(slot_key, now_ts):
@@ -3823,6 +3853,8 @@ def _should_skip_duplicate_digest(slot_key, now_ts):
             ts_v = float(v.get("ts") or 0.0) if isinstance(v, dict) else float(v or 0.0)
             if ts_v > 0 and (now_ts - ts_v) < 12 * 3600:
                 return True
+    if _has_recent_channel_digest(slot_key, now_ts, max_age_hours=8.0):
+        return True
     return False
 
 
@@ -3881,27 +3913,24 @@ def send_scheduled_digests(tickers, symbols, signals_state=None):
     losers_txt = "\n".join([f"🔴 <b>#{sym}</b>: {chg:+.1f}%" for sym, chg, _ in top_losers]) or "No major decliners in 24h"
 
     state_ref = signals_state or {}
-    s_24h = collect_published_signal_stats(state_ref, 24)
-    s_7d = collect_published_signal_stats(state_ref, 24 * 7)
-    s_30d = collect_published_signal_stats(state_ref, 24 * 30)
-    print(f"Digest signal stats ({slot_key}): 24h={s_24h}, 7d={s_7d}, 30d={s_30d}")
+    s_all = collect_published_signal_stats(state_ref)
+    print(f"Digest signal stats ({slot_key}): all={s_all}")
 
     if is_weekly:
         header = "🗓️ <b>WEEKLY SUMMARY (UTC)</b>"
         tp_stats_txt = (
-            f"📊 <b>Published Signals Stats ({TIMEFRAME}):</b>\n"
-            f"• <b>24h ({s_24h['total']} sig):</b> TP1 {s_24h['tp1']} | TP2 {s_24h['tp2']} | TP3 {s_24h['tp3']} | BE {s_24h['be']} | SL {s_24h['sl']}\n"
-            f"• <b>7d ({s_7d['total']} sig):</b> TP1 {s_7d['tp1']} | TP2 {s_7d['tp2']} | TP3 {s_7d['tp3']} | BE {s_7d['be']} | SL {s_7d['sl']}\n"
-            f"• <b>30d ({s_30d['total']} sig):</b> TP1 {s_30d['tp1']} | TP2 {s_30d['tp2']} | TP3 {s_30d['tp3']} | BE {s_30d['be']} | SL {s_30d['sl']}"
+            f"📊 <b>Published Signals Stats ({TIMEFRAME}, {s_all['total']} sig):</b>\n"
+            f"• <b>TP1 / TP2 / TP3:</b> {s_all['tp1']} / {s_all['tp2']} / {s_all['tp3']}\n"
+            f"• <b>BE / SL:</b> {s_all['be']} / {s_all['sl']}"
         )
     else:
         header = "🌆 <b>MARKET WRAP (UTC)</b>" if is_evening else "☀️ <b>MARKET BRIEF (UTC)</b>"
         tp_stats_txt = (
-            f"🎯 <b>Published Signals (24h, {s_24h['total']} sig):</b>\n"
-            f"{format_tp_line('TP1 Hit', s_24h['tp1'], s_24h['total'])}\n"
-            f"{format_tp_line('TP2 Hit', s_24h['tp2'], s_24h['total'])}\n"
-            f"{format_tp_line('TP3 Hit', s_24h['tp3'], s_24h['total'])}\n"
-            f"<i>BE: {s_24h['be']} • SL: {s_24h['sl']} • 7d: {s_7d['total']} sig (TP1 {s_7d['tp1']}) • 30d: {s_30d['total']} sig (TP1 {s_30d['tp1']})</i>"
+            f"🎯 <b>Published Signals ({s_all['total']} sig):</b>\n"
+            f"{format_tp_line('TP1 Hit', s_all['tp1'], s_all['total'])}\n"
+            f"{format_tp_line('TP2 Hit', s_all['tp2'], s_all['total'])}\n"
+            f"{format_tp_line('TP3 Hit', s_all['tp3'], s_all['total'])}\n"
+            f"<i>BE: {s_all['be']} • SL: {s_all['sl']}</i>"
         )
 
     text = (
@@ -3911,7 +3940,8 @@ def send_scheduled_digests(tickers, symbols, signals_state=None):
         f"{highlight_txt}"
         f"🚀 <b>Top Gainers (24h, majors):</b>\n{gainers_txt}\n\n"
         f"📉 <b>Top Losers (24h, majors):</b>\n{losers_txt}\n\n"
-        f"{tp_stats_txt}"
+        f"{tp_stats_txt}\n"
+        f"<code>slot:{slot_key}</code>"
     )
 
     _mark_digest_sent(slot_key, now_ts)
@@ -4378,7 +4408,7 @@ def analyze_market():
                     continue
 
                 htf_dir, htf_text = get_htf_trend_state(symbol)
-                if REQUIRE_HTF_TREND and htf_dir in ("LONG", "SHORT") and htf_dir != direction:
+                if REQUIRE_HTF_TREND and htf_dir != direction:
                     drop_stats["htf_mismatch"] = drop_stats.get("htf_mismatch", 0) + 1
                     continue
 
