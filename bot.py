@@ -3811,44 +3811,6 @@ def format_tp_line(label, hits, total):
     return f"• <b>{label}:</b> {(hits / total) * 100:.1f}% ({hits}/{total})"
 
 
-def _has_recent_channel_digest(slot_key, now_ts, max_age_hours=18.0):
-    if not TELEGRAM_TOKEN or not CHANNEL_ID:
-        return False
-    try:
-        r = http_request_with_retry(
-            "GET",
-            f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getUpdates",
-            params={"limit": 50},
-            timeout=15,
-        )
-        if not r.ok:
-            return False
-        data = r.json()
-        if not data.get("ok"):
-            return False
-        ch_str = str(CHANNEL_ID).strip()
-        for upd in reversed(data.get("result") or []):
-            post = upd.get("channel_post") or upd.get("edited_channel_post") or {}
-            chat = post.get("chat") or {}
-            chat_id = str(chat.get("id") or "")
-            chat_user = f"@{chat.get('username')}" if chat.get("username") else ""
-            if ch_str not in (chat_id, chat_user):
-                continue
-            post_date = float(post.get("date") or 0.0)
-            if post_date > 0 and (now_ts - post_date) > max_age_hours * 3600.0:
-                continue
-            txt = str(post.get("text") or post.get("caption") or "")
-            if "evening" in slot_key and "MARKET WRAP (UTC)" in txt:
-                return True
-            if "morning" in slot_key and "MARKET BRIEF (UTC)" in txt:
-                return True
-            if "weekly" in slot_key and "WEEKLY SUMMARY (UTC)" in txt:
-                return True
-    except Exception as e:
-        print(f"Channel digest dedup check warning: {e}")
-    return False
-
-
 def _should_skip_duplicate_digest(slot_key, now_ts):
     if os.path.exists(DIGEST_STATE_FILE):
         try:
@@ -3864,14 +3826,6 @@ def _should_skip_duplicate_digest(slot_key, now_ts):
         if (now_ts - ts_prev) < 20 * 3600:
             return True
     if isinstance(prev, (int, float)) and (now_ts - float(prev)) < 20 * 3600:
-        return True
-    slot_suffix = slot_key.split("-")[-1] if "-" in slot_key else slot_key
-    for k, v in (history or {}).items():
-        if k.endswith(f"-{slot_suffix}") and k != slot_key:
-            ts_v = float(v.get("ts") or 0.0) if isinstance(v, dict) else float(v or 0.0)
-            if ts_v > 0 and (now_ts - ts_v) < 18 * 3600:
-                return True
-    if _has_recent_channel_digest(slot_key, now_ts, max_age_hours=18.0):
         return True
     return False
 
@@ -3897,9 +3851,9 @@ def _mark_digest_sent(slot_key, now_ts):
 def send_scheduled_digests(tickers, symbols, signals_state=None):
     now_utc = datetime.now(timezone.utc)
     now_ts = now_utc.timestamp()
-    is_morning = 8 <= now_utc.hour <= 12
-    is_weekly = now_utc.weekday() == 6 and (18 <= now_utc.hour <= 23)
-    is_evening = (now_utc.weekday() != 6) and (19 <= now_utc.hour <= 23)
+    is_morning = now_utc.hour == 8 and now_utc.minute < 30
+    is_weekly = now_utc.weekday() == 6 and now_utc.hour == 19 and now_utc.minute < 30
+    is_evening = (now_utc.weekday() != 6) and now_utc.hour == 19 and now_utc.minute < 30
     if not (is_morning or is_evening or is_weekly):
         return False, False
 
