@@ -33,7 +33,7 @@ jobs:
         run: |
           START_TS=$(date +%s)
           HOUR_UTC=$(date -u +%H)
-          if [ "${GITHUB_EVENT_NAME}" != "workflow_dispatch" ] && [ "$((10#${HOUR_UTC}))" -lt 19 ]; then
+          if [ "${GITHUB_EVENT_NAME}" != "workflow_dispatch" ] && [ "$((10#${HOUR_UTC}))" -lt 18 ]; then
             echo "Skipping ffmpeg install outside evening window (UTC hour: ${HOUR_UTC})."
             exit 0
           fi
@@ -88,7 +88,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          KEY_STATE_FILES=".active_signals.json .sent_report_events.json .digest_history.json .last_digest_slot.txt .last_tt_daily_recap_date.txt"
+          KEY_STATE_FILES=".active_signals.json .sent_report_events.json .digest_history.json .last_digest_slot.txt .last_x_daily_post_date.txt .last_tt_daily_recap_date.txt"
           ALL_STATE_FILES="$KEY_STATE_FILES .last_radar_ts.txt .last_24h_watch_ts.txt .last_24h_backtest_date.txt"
 
           TMP_STATE_DIR=$(mktemp -d)
