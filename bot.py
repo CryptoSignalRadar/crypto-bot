@@ -3811,7 +3811,7 @@ def format_tp_line(label, hits, total):
     return f"• <b>{label}:</b> {(hits / total) * 100:.1f}% ({hits}/{total})"
 
 
-def _has_recent_channel_digest(slot_key, now_ts, max_age_hours=14.0):
+def _has_recent_channel_digest(slot_key, now_ts, max_age_hours=18.0):
     if not TELEGRAM_TOKEN or not CHANNEL_ID:
         return False
     try:
@@ -3860,16 +3860,18 @@ def _should_skip_duplicate_digest(slot_key, now_ts):
     history = load_json_state(DIGEST_HISTORY_FILE, {})
     prev = history.get(slot_key)
     if isinstance(prev, dict) and prev.get("sent"):
-        return True
-    if isinstance(prev, (int, float)) and (now_ts - float(prev)) < 18 * 3600:
+        ts_prev = float(prev.get("ts") or now_ts)
+        if (now_ts - ts_prev) < 20 * 3600:
+            return True
+    if isinstance(prev, (int, float)) and (now_ts - float(prev)) < 20 * 3600:
         return True
     slot_suffix = slot_key.split("-")[-1] if "-" in slot_key else slot_key
     for k, v in (history or {}).items():
         if k.endswith(f"-{slot_suffix}") and k != slot_key:
             ts_v = float(v.get("ts") or 0.0) if isinstance(v, dict) else float(v or 0.0)
-            if ts_v > 0 and (now_ts - ts_v) < 14 * 3600:
+            if ts_v > 0 and (now_ts - ts_v) < 18 * 3600:
                 return True
-    if _has_recent_channel_digest(slot_key, now_ts, max_age_hours=14.0):
+    if _has_recent_channel_digest(slot_key, now_ts, max_age_hours=18.0):
         return True
     return False
 
@@ -3963,9 +3965,10 @@ def send_scheduled_digests(tickers, symbols, signals_state=None):
         f"{tp_stats_txt}"
     )
 
-    _mark_digest_sent(slot_key, now_ts)
     r = post_channel_message(text)
     print(f"Digest status ({header}): {r.status_code} {r.text if not r.ok else 'OK'}")
+    if r.ok:
+        _mark_digest_sent(slot_key, now_ts)
     return r.ok, False
 
 
