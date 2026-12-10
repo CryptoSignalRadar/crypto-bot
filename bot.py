@@ -3763,14 +3763,29 @@ def send_quiet_educational_card(tickers):
 
 
 def collect_published_signal_stats(signals_state, window_hours=None):
-    # Counts all published signals (with message_id), including open trades, so goal counters stay accurate.
+    now_ts = datetime.now(timezone.utc).timestamp()
+    cutoff_ts = (now_ts - float(window_hours) * 3600.0) if window_hours else None
     total = tp1 = tp2 = tp3 = be = sl = 0
+
     for rec in (signals_state or {}).values():
         if not isinstance(rec, dict) or not rec.get("message_id"):
             continue
         sym = str(rec.get("symbol") or "").upper()
         if not is_valid_crypto_perp(sym, require_major=False):
             continue
+
+        if cutoff_ts is not None:
+            raw_pub = rec.get("published_at")
+            raw_candle = rec.get("candle_ts")
+            if raw_pub is not None and float(raw_pub) > 0:
+                pub_ts = float(raw_pub)
+            elif raw_candle is not None and float(raw_candle) > 0:
+                pub_ts = float(raw_candle) / 1000.0
+            else:
+                continue
+            if pub_ts < cutoff_ts or pub_ts > now_ts + 3600:
+                continue
+
         total += 1
         reported = set(rec.get("reported") or [])
         if "tp1" in reported or bool(rec.get("breakeven_active")):
@@ -3783,6 +3798,7 @@ def collect_published_signal_stats(signals_state, window_hours=None):
             be += 1
         if "sl" in reported and "tp1" not in reported and "be" not in reported:
             sl += 1
+
     return {"total": total, "tp1": tp1, "tp2": tp2, "tp3": tp3, "be": be, "sl": sl}
 
 
@@ -3792,15 +3808,14 @@ def format_tp_line(label, hits, total):
     return f"• <b>{label}:</b> {(hits / total) * 100:.1f}% ({hits}/{total})"
 
 
-def _has_recent_channel_digest(slot_key, now_ts, max_age_hours=8.0):
+def _has_recent_channel_digest(slot_key, now_ts, max_age_hours=14.0):
     if not TELEGRAM_TOKEN or not CHANNEL_ID:
         return False
-    expected_marker = f"slot:{slot_key}"
     try:
         r = http_request_with_retry(
             "GET",
             f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getUpdates",
-            params={"limit": 50, "allowed_updates": json.dumps(["channel_post", "edited_channel_post"])},
+            params={"limit": 50},
             timeout=15,
         )
         if not r.ok:
@@ -3820,8 +3835,6 @@ def _has_recent_channel_digest(slot_key, now_ts, max_age_hours=8.0):
             if post_date > 0 and (now_ts - post_date) > max_age_hours * 3600.0:
                 continue
             txt = str(post.get("text") or post.get("caption") or "")
-            if expected_marker in txt:
-                return True
             if "evening" in slot_key and "MARKET WRAP (UTC)" in txt:
                 return True
             if "morning" in slot_key and "MARKET BRIEF (UTC)" in txt:
@@ -3851,9 +3864,9 @@ def _should_skip_duplicate_digest(slot_key, now_ts):
     for k, v in (history or {}).items():
         if k.endswith(f"-{slot_suffix}") and k != slot_key:
             ts_v = float(v.get("ts") or 0.0) if isinstance(v, dict) else float(v or 0.0)
-            if ts_v > 0 and (now_ts - ts_v) < 12 * 3600:
+            if ts_v > 0 and (now_ts - ts_v) < 14 * 3600:
                 return True
-    if _has_recent_channel_digest(slot_key, now_ts, max_age_hours=8.0):
+    if _has_recent_channel_digest(slot_key, now_ts, max_age_hours=14.0):
         return True
     return False
 
@@ -3913,24 +3926,28 @@ def send_scheduled_digests(tickers, symbols, signals_state=None):
     losers_txt = "\n".join([f"🔴 <b>#{sym}</b>: {chg:+.1f}%" for sym, chg, _ in top_losers]) or "No major decliners in 24h"
 
     state_ref = signals_state or {}
-    s_all = collect_published_signal_stats(state_ref)
-    print(f"Digest signal stats ({slot_key}): all={s_all}")
+    s_24h = collect_published_signal_stats(state_ref, window_hours=24)
+    s_7d = collect_published_signal_stats(state_ref, window_hours=24 * 7)
+    s_30d = collect_published_signal_stats(state_ref, window_hours=24 * 30)
+    print(f"Digest signal stats ({slot_key}): 24h={s_24h}, 7d={s_7d}, 30d={s_30d}")
 
     if is_weekly:
         header = "🗓️ <b>WEEKLY SUMMARY (UTC)</b>"
         tp_stats_txt = (
-            f"📊 <b>Published Signals Stats ({TIMEFRAME}, {s_all['total']} sig):</b>\n"
-            f"• <b>TP1 / TP2 / TP3:</b> {s_all['tp1']} / {s_all['tp2']} / {s_all['tp3']}\n"
-            f"• <b>BE / SL:</b> {s_all['be']} / {s_all['sl']}"
+            f"📊 <b>Published Signals Stats ({TIMEFRAME}, {s_7d['total']} sig / 7d):</b>\n"
+            f"• <b>TP1 / TP2 / TP3:</b> {s_7d['tp1']} / {s_7d['tp2']} / {s_7d['tp3']}\n"
+            f"• <b>BE / SL:</b> {s_7d['be']} / {s_7d['sl']}\n"
+            f"<i>30d ({s_30d['total']} sig): TP1 {s_30d['tp1']} | TP2 {s_30d['tp2']} | TP3 {s_30d['tp3']} | BE {s_30d['be']} | SL {s_30d['sl']}</i>"
         )
     else:
         header = "🌆 <b>MARKET WRAP (UTC)</b>" if is_evening else "☀️ <b>MARKET BRIEF (UTC)</b>"
         tp_stats_txt = (
-            f"🎯 <b>Published Signals ({s_all['total']} sig):</b>\n"
-            f"{format_tp_line('TP1 Hit', s_all['tp1'], s_all['total'])}\n"
-            f"{format_tp_line('TP2 Hit', s_all['tp2'], s_all['total'])}\n"
-            f"{format_tp_line('TP3 Hit', s_all['tp3'], s_all['total'])}\n"
-            f"<i>BE: {s_all['be']} • SL: {s_all['sl']}</i>"
+            f"🎯 <b>Published Signals (24h, {s_24h['total']} sig):</b>\n"
+            f"{format_tp_line('TP1 Hit', s_24h['tp1'], s_24h['total'])}\n"
+            f"{format_tp_line('TP2 Hit', s_24h['tp2'], s_24h['total'])}\n"
+            f"{format_tp_line('TP3 Hit', s_24h['tp3'], s_24h['total'])}\n"
+            f"<i>BE: {s_24h['be']} • SL: {s_24h['sl']} • "
+            f"7d: {s_7d['total']} sig (TP1 {s_7d['tp1']}) • 30d: {s_30d['total']} sig (TP1 {s_30d['tp1']})</i>"
         )
 
     text = (
@@ -3940,8 +3957,7 @@ def send_scheduled_digests(tickers, symbols, signals_state=None):
         f"{highlight_txt}"
         f"🚀 <b>Top Gainers (24h, majors):</b>\n{gainers_txt}\n\n"
         f"📉 <b>Top Losers (24h, majors):</b>\n{losers_txt}\n\n"
-        f"{tp_stats_txt}\n"
-        f"<code>slot:{slot_key}</code>"
+        f"{tp_stats_txt}"
     )
 
     _mark_digest_sent(slot_key, now_ts)
