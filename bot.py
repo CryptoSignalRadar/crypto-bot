@@ -130,8 +130,10 @@ BACKTEST_24H_STATE_FILE = ".last_24h_backtest_date.txt"
 
 RADAR_SPIKE_MULT = 2.6
 RADAR_MIN_COINS = 8
-RADAR_COOLDOWN_HOURS = 4
+RADAR_COOLDOWN_HOURS = 6
+RADAR_MIN_GAP_HOURS = 6.0
 RADAR_STATE_FILE = ".last_radar_ts.txt"
+RADAR_SLOT_STATE_FILE = ".last_radar_slot.txt"
 
 LOOKBACK_24H_BARS = 96
 LOOKBACK_7D_BARS = 672
@@ -1853,10 +1855,14 @@ def get_top_symbols(tickers, markets=None):
     return symbols
 
 
+# =====================================================================
+# ПУНКТ 3: ПОДПИСИ НА ГРАФИКАХ (РАЗНЕСЕНИЕ И ОФОРМЛЕНИЕ МЕТОК)
+# =====================================================================
+
 def _spread_y_labels(ax, labels_spec):
     y_min, y_max = ax.get_ylim()
     span = max(abs(float(y_max) - float(y_min)), 1e-12)
-    min_gap = span * 0.032
+    min_gap = span * 0.045
 
     indexed = sorted(
         [(idx, float(p), tag, col) for idx, (p, tag, col) in enumerate(labels_spec)],
@@ -1865,9 +1871,9 @@ def _spread_y_labels(ax, labels_spec):
     adjusted = []
     last_y = None
     for idx, price_val, tag, col in indexed:
-        y_pos = price_val
+        y_pos = max(y_min + span * 0.02, min(y_max - span * 0.02, price_val))
         if last_y is not None and (y_pos - last_y) < min_gap:
-            y_pos = last_y + min_gap
+            y_pos = min(y_max - span * 0.015, last_y + min_gap)
         adjusted.append((idx, price_val, y_pos, tag, col))
         last_y = y_pos
 
@@ -1893,12 +1899,12 @@ def generate_chart(
     line_vals = [entry, tp1, tp2, tp3]
     line_cols = ["#2962FF", "#00C853", "#00A844", "#007E33"]
     line_styles = ["--", "--", "--", "--"]
-    line_widths = [1.1, 1.1, 1.1, 1.1]
+    line_widths = [1.15, 1.15, 1.15, 1.15]
     labels_spec = [
-        (entry, "BE (Entry)" if breakeven_active else "Entry", "#FF9100" if breakeven_active else "#2962FF"),
-        (tp1, "TP1", "#00C853"),
-        (tp2, "TP2", "#00A844"),
-        (tp3, "TP3", "#007E33"),
+        (entry, f"BE {fmt_price(entry)}" if breakeven_active else f"Entry {fmt_price(entry)}", "#FF9100" if breakeven_active else "#2962FF"),
+        (tp1, f"TP1 {fmt_price(tp1)}", "#00C853"),
+        (tp2, f"TP2 {fmt_price(tp2)}", "#00A844"),
+        (tp3, f"TP3 {fmt_price(tp3)}", "#007E33"),
     ]
 
     if breakeven_active:
@@ -1907,17 +1913,19 @@ def generate_chart(
         line_styles.append("-")
         line_widths.append(1.5)
         if initial_sl is not None and abs(float(initial_sl) - float(entry)) > 1e-12:
-            line_vals.append(float(initial_sl))
+            init_sl_f = float(initial_sl)
+            line_vals.append(init_sl_f)
             line_cols.append("#90A4AE")
             line_styles.append(":")
             line_widths.append(1.0)
-            labels_spec.append((float(initial_sl), "Init SL", "#78909C"))
+            labels_spec.append((init_sl_f, f"Init SL {fmt_price(init_sl_f)}", "#78909C"))
     else:
-        line_vals.append(sl)
+        sl_f = float(sl)
+        line_vals.append(sl_f)
         line_cols.append("#FF1744")
         line_styles.append("--")
-        line_widths.append(1.1)
-        labels_spec.append((sl, "SL", "#FF1744"))
+        line_widths.append(1.15)
+        labels_spec.append((sl_f, f"SL {fmt_price(sl_f)}", "#FF1744"))
 
     hlines = dict(
         hlines=line_vals,
@@ -1933,23 +1941,35 @@ def generate_chart(
         title=f"\n{symbol.replace(':USDT', '')} ({TIMEFRAME})",
         hlines=hlines,
         returnfig=True,
-        figsize=(9, 5.2),
+        figsize=(9.6, 5.4),
     )
 
     try:
+        fig.subplots_adjust(right=0.82)
         ax_price = axes[0]
-        x_pos = len(plot_df) - 1
+        x_right = len(plot_df) - 0.35
         for price_val, y_label_pos, tag, color in _spread_y_labels(ax_price, labels_spec):
+            if abs(y_label_pos - price_val) > 1e-12:
+                ax_price.plot(
+                    [len(plot_df) - 1.0, x_right],
+                    [price_val, y_label_pos],
+                    color=color,
+                    linestyle=":",
+                    linewidth=0.8,
+                    alpha=0.7,
+                    clip_on=False,
+                )
             ax_price.text(
-                x_pos,
+                x_right,
                 y_label_pos,
-                f" {tag}",
+                f" {tag} ",
                 color=color,
-                fontsize=8.5,
+                fontsize=8.0,
                 fontweight="bold",
                 va="center",
                 ha="left",
-                bbox=dict(boxstyle="round,pad=0.15", facecolor="white", edgecolor="none", alpha=0.8),
+                clip_on=False,
+                bbox=dict(boxstyle="round,pad=0.18", facecolor="#FFFFFF", edgecolor=color, linewidth=0.7, alpha=0.92),
             )
 
         fig.savefig(filename, dpi=150, bbox_inches="tight")
@@ -2189,7 +2209,7 @@ def render_animated_slides_to_mp4(s1, s2, s3, video_path, narration_text=None, t
 
 
 # =====================================================================
-# X (TWITTER) DAILY EVENING POST (1x / 24h) + DRAFT DISPATCH TO TG
+# ПУНКТ 4: ЧЕРНОВИКИ ДЛЯ X И TIKTOK (ВЕЧЕРНИЙ СЛОТ + ПОВОД «БЕЗ ВОДЫ»)
 # =====================================================================
 
 def _format_x_error(exc):
@@ -2279,8 +2299,26 @@ def _mark_x_daily_post_sent(today_str):
         print(f"Failed to save X daily post state: {e}")
 
 
+def _has_meaningful_x_recap_reason(summary, scanned_cache=None):
+    total = int((summary or {}).get("total") or 0)
+    tp1 = int((summary or {}).get("tp1") or 0)
+    tp2 = int((summary or {}).get("tp2") or 0)
+    tp3 = int((summary or {}).get("tp3") or 0)
+    be = int((summary or {}).get("be") or 0)
+    sl = int((summary or {}).get("sl") or 0)
+    btc_chg = abs(float((summary or {}).get("btc_chg") or 0.0))
+    eth_chg = abs(float((summary or {}).get("eth_chg") or 0.0))
+
+    max_vol = max(
+        [float(x.get("vol_ratio") or 0.0) for x in (scanned_cache or []) if isinstance(x, dict)] or [0.0]
+    )
+    has_trade_events = (total > 0) or ((tp1 + tp2 + tp3 + be + sl) > 0)
+    has_market_impulse = (btc_chg >= 2.0) or (eth_chg >= 2.5) or (max_vol >= 2.5)
+    return has_trade_events or has_market_impulse
+
+
 def build_x_daily_recap_tweet(tickers, signals_state, scanned_cache=None):
-    summary = collect_24h_honest_deal_summary(signals_state or {}, scanned_cache=scanned_cache)
+    summary = collect_24h_honest_deal_summary(signals_state or {}, scanned_cache=scanned_cache, tickers=tickers)
     btc = (tickers or {}).get("BTC/USDT:USDT", {})
     eth = (tickers or {}).get("ETH/USDT:USDT", {})
     btc_chg = float(btc.get("percentage") or 0.0)
@@ -2333,6 +2371,11 @@ def maybe_publish_daily_x_recap(tickers, signals_state, scanned_cache=None):
 
     today_str = now_utc.strftime("%Y-%m-%d")
     if _has_sent_x_daily_post_today(today_str):
+        return False
+
+    summary = collect_24h_honest_deal_summary(signals_state or {}, scanned_cache=scanned_cache, tickers=tickers)
+    if not _has_meaningful_x_recap_reason(summary, scanned_cache=scanned_cache):
+        print("Skipping X daily recap draft: no meaningful trade events or market impulse today.")
         return False
 
     tweet_text = build_x_daily_recap_tweet(tickers, signals_state, scanned_cache=scanned_cache)
@@ -2476,12 +2519,10 @@ def generate_x_deal_video(deal_info, video_path="x_deal_reel.mp4"):
 
 
 def publish_tp_win_to_x(win_info):
-    # Kept for compatibility; daily evening X recap is handled in maybe_publish_daily_x_recap
     return False
 
 
 def publish_digest_to_x(digest_html_text):
-    # Kept for compatibility; daily evening X recap is handled in maybe_publish_daily_x_recap
     return False
 
 
@@ -2824,7 +2865,7 @@ def collect_24h_honest_deal_summary(signals_state, scanned_cache=None, tickers=N
         has_tp2 = "tp2" in reported
         has_tp3 = "tp3" in reported
         has_be = "be" in reported
-        has_sl = "sl" in reported and not has_tp1
+        has_sl = "sl" in reported and not has_tp1 and not has_be
 
         if has_tp1:
             tp1_cnt += 1
@@ -3562,6 +3603,43 @@ def _cooldown_passed(state_file, cooldown_hours, now_ts):
         return True
 
 
+# =====================================================================
+# ПУНКТ 2: РАДАР АКТИВНОСТИ (2 РАЗА В СУТКИ: УТРО И ВЕЧЕР, БЕЗ ДУБЛЕЙ)
+# =====================================================================
+
+def _get_radar_slot_info(now_utc):
+    hour = now_utc.hour
+    date_str = now_utc.strftime("%Y-%m-%d")
+    if 7 <= hour <= 8:
+        return f"{date_str}-morning", "MORNING"
+    if 18 <= hour <= 19:
+        return f"{date_str}-evening", "EVENING"
+    return None, None
+
+
+def _has_sent_radar_slot(slot_key):
+    if not slot_key or not os.path.exists(RADAR_SLOT_STATE_FILE):
+        return False
+    try:
+        with open(RADAR_SLOT_STATE_FILE, encoding="utf-8") as f:
+            return f.read().strip() == slot_key
+    except Exception:
+        return False
+
+
+def _mark_radar_slot_sent(slot_key, now_ts):
+    try:
+        with open(RADAR_SLOT_STATE_FILE, "w", encoding="utf-8") as f:
+            f.write(slot_key)
+    except Exception as e:
+        print(f"Failed to save radar slot marker: {e}")
+    try:
+        with open(RADAR_STATE_FILE, "w", encoding="utf-8") as f:
+            f.write(str(now_ts))
+    except Exception as e:
+        print(f"Failed to save radar timestamp: {e}")
+
+
 def send_market_radar(radar_hits, has_activity=False):
     if has_activity:
         return False
@@ -3569,8 +3647,14 @@ def send_market_radar(radar_hits, has_activity=False):
         h for h in (radar_hits or [])
         if is_valid_crypto_perp(f"{str(h.get('sym') or '').upper()}/USDT:USDT", require_major=False)
     ]
-    now_ts = datetime.now(timezone.utc).timestamp()
-    if len(crypto_hits) < RADAR_MIN_COINS or not _cooldown_passed(RADAR_STATE_FILE, RADAR_COOLDOWN_HOURS, now_ts):
+    now_utc = datetime.now(timezone.utc)
+    now_ts = now_utc.timestamp()
+    slot_key, slot_label = _get_radar_slot_info(now_utc)
+    if not slot_key:
+        return False
+    if _has_sent_radar_slot(slot_key):
+        return False
+    if len(crypto_hits) < RADAR_MIN_COINS or not _cooldown_passed(RADAR_STATE_FILE, RADAR_MIN_GAP_HOURS, now_ts):
         return False
 
     crypto_hits.sort(key=lambda x: x["vol_ratio"], reverse=True)
@@ -3579,7 +3663,7 @@ def send_market_radar(radar_hits, has_activity=False):
         for item in crypto_hits[:6]
     ]
     text = (
-        f"📡 <b>MARKET ACTIVITY RADAR ({TIMEFRAME})</b>\n\n"
+        f"📡 <b>MARKET ACTIVITY RADAR • {slot_label} ({TIMEFRAME})</b>\n\n"
         f"Volume spike (from x{RADAR_SPIKE_MULT:.1f}) across <b>{len(crypto_hits)}</b> crypto pairs:\n\n"
         + "\n".join(lines)
         + "\n\n<i>Watching for follow-through and clean signal triggers.</i>"
@@ -3588,12 +3672,8 @@ def send_market_radar(radar_hits, has_activity=False):
     if not r.ok:
         print(f"Radar send error: {r.status_code} {r.text}")
         return False
-    try:
-        with open(RADAR_STATE_FILE, "w", encoding="utf-8") as f:
-            f.write(str(now_ts))
-    except Exception as e:
-        print(f"Failed to save radar timestamp: {e}")
-    print(f"Market radar sent for {len(crypto_hits)} pairs.")
+    _mark_radar_slot_sent(slot_key, now_ts)
+    print(f"Market radar ({slot_key}) sent for {len(crypto_hits)} pairs.")
     return True
 
 
@@ -3765,41 +3845,72 @@ def send_quiet_educational_card(tickers):
     return post_channel_message(f"🎓 <b>BREAKDOWN</b>\n\n{title}\n\n{body_txt}").ok
 
 
+# =====================================================================
+# ПУНКТ 1: СТАТИСТИКА В ДАЙДЖЕСТАХ (СИГНАЛЫ + СОБЫТИЯ ЗА ОКНО, БЕЗ ДУБЛЕЙ)
+# =====================================================================
+
+def _extract_record_event_ts(rec):
+    last_ev = rec.get("last_event") if isinstance(rec.get("last_event"), dict) else {}
+    for cand in (last_ev.get("ts"), rec.get("closed_at")):
+        if cand is not None and float(cand) > 0:
+            return float(cand)
+    return 0.0
+
+
 def collect_published_signal_stats(signals_state, window_hours=None):
     now_ts = datetime.now(timezone.utc).timestamp()
     cutoff_ts = (now_ts - float(window_hours) * 3600.0) if window_hours else None
     total = tp1 = tp2 = tp3 = be = sl = 0
+    seen_keys = set()
 
-    for rec in (signals_state or {}).values():
+    for key, rec in (signals_state or {}).items():
         if not isinstance(rec, dict) or not rec.get("message_id"):
             continue
         sym = str(rec.get("symbol") or "").upper()
         if not is_valid_crypto_perp(sym, require_major=False):
             continue
 
+        raw_pub = rec.get("published_at")
+        raw_candle = rec.get("candle_ts")
+        if raw_pub is not None and float(raw_pub) > 0:
+            pub_ts = float(raw_pub)
+        elif raw_candle is not None and float(raw_candle) > 0:
+            pub_ts = float(raw_candle) / 1000.0
+        else:
+            pub_ts = 0.0
+
+        ev_ts = _extract_record_event_ts(rec)
+        in_window = True
         if cutoff_ts is not None:
-            raw_pub = rec.get("published_at")
-            raw_candle = rec.get("candle_ts")
-            if raw_pub is not None and float(raw_pub) > 0:
-                pub_ts = float(raw_pub)
-            elif raw_candle is not None and float(raw_candle) > 0:
-                pub_ts = float(raw_candle) / 1000.0
-            else:
-                continue
-            if pub_ts < cutoff_ts or pub_ts > now_ts + 3600:
-                continue
+            pub_in = (pub_ts > 0) and (cutoff_ts <= pub_ts <= now_ts + 3600)
+            ev_in = (ev_ts > 0) and (cutoff_ts <= ev_ts <= now_ts + 3600)
+            in_window = pub_in or ev_in
+
+        if not in_window:
+            continue
+
+        dedup_id = f"{sym}:{str(rec.get('direction') or '').upper()}:{int(rec.get('message_id'))}"
+        if dedup_id in seen_keys:
+            continue
+        seen_keys.add(dedup_id)
 
         total += 1
         reported = set(rec.get("reported") or [])
-        if "tp1" in reported or bool(rec.get("breakeven_active")):
+        has_tp1 = ("tp1" in reported) or bool(rec.get("breakeven_active")) or ("be" in reported)
+        has_tp2 = "tp2" in reported
+        has_tp3 = "tp3" in reported
+        has_be = "be" in reported
+        has_sl = ("sl" in reported) and (not has_tp1) and (not has_be)
+
+        if has_tp1:
             tp1 += 1
-        if "tp2" in reported:
+        if has_tp2:
             tp2 += 1
-        if "tp3" in reported:
+        if has_tp3:
             tp3 += 1
-        if "be" in reported:
+        if has_be:
             be += 1
-        if "sl" in reported and "tp1" not in reported and "be" not in reported:
+        if has_sl:
             sl += 1
 
     return {"total": total, "tp1": tp1, "tp2": tp2, "tp3": tp3, "be": be, "sl": sl}
@@ -3906,7 +4017,8 @@ def send_scheduled_digests(tickers, symbols, signals_state=None):
             f"{format_tp_line('TP2 Hit', s_24h['tp2'], s_24h['total'])}\n"
             f"{format_tp_line('TP3 Hit', s_24h['tp3'], s_24h['total'])}\n"
             f"<i>BE: {s_24h['be']} • SL: {s_24h['sl']} • "
-            f"7d: {s_7d['total']} sig (TP1 {s_7d['tp1']}) • 30d: {s_30d['total']} sig (TP1 {s_30d['tp1']})</i>"
+            f"7d: {s_7d['total']} sig (TP1 {s_7d['tp1']}, TP2 {s_7d['tp2']}, TP3 {s_7d['tp3']}, BE {s_7d['be']}, SL {s_7d['sl']}) • "
+            f"30d: {s_30d['total']} sig (TP1 {s_30d['tp1']}, TP2 {s_30d['tp2']}, TP3 {s_30d['tp3']}, BE {s_30d['be']}, SL {s_30d['sl']})</i>"
         )
 
     text = (
@@ -4490,28 +4602,32 @@ def analyze_market():
                             "published_at": float(existing.get("published_at") or now_pub_ts),
                             "entry": float(sig["entry"]), "tp1": float(sig["tp1"]),
                             "tp2": float(sig["tp2"]), "tp3": float(sig["tp3"]),
-                            "sl": active_sl,
-                            "initial_sl": init_sl,
+                            "sl": float(active_sl), "initial_sl": float(init_sl),
                             "breakeven_active": be_active,
-                            "closed": bool(existing.get("closed", False)),
                             "vol_ratio": float(sig["vol_ratio"]), "rsi": float(sig["rsi"]),
                             "adx": adx_num, "message_id": int(msg_id),
-                            "reported": existing.get("reported", []),
+                            "reported": sorted(set(existing.get("reported", []))),
                             "okx_trade": okx_trade_rec,
                         },
                         now_ts=now_pub_ts,
                     )
                     save_json_state(SIGNALS_STATE_FILE, signals_state)
-                    print(f"Signal sent: {sig['symbol']} (score={sig['quality_score']:.2f}, msg_id={msg_id})")
             except Exception as e:
-                print(f"Signal send error {sig['symbol']}: {e}")
+                print(f"Error publishing signal for {sig.get('symbol')}: {e}")
+                continue
+
+        has_any_activity = (signals_sent > 0) or (reports_sent > 0)
+        radar_sent = send_market_radar(radar_hits, has_activity=has_any_activity)
+        watch_sent = send_24h_watchlist_radar(watch_24h_hits) if (not has_any_activity and not radar_sent) else False
+        digest_sent, _ = send_scheduled_digests(tickers, symbols, signals_state=signals_state)
+
+        if not has_any_activity and not radar_sent and not watch_sent and not digest_sent:
+            send_quiet_educational_card(tickers)
 
         if maybe_publish_daily_x_recap(tickers, signals_state, scanned_cache=scanned_cache):
             x_posts_sent += 1
 
-        send_scheduled_digests(tickers, symbols, signals_state=signals_state)
-
-        reels_created = maybe_generate_tiktok_reels(
+        maybe_generate_tiktok_reels(
             symbols,
             candidate_signals=candidate_signals,
             scanned_cache=scanned_cache,
@@ -4519,29 +4635,16 @@ def analyze_market():
             tickers=tickers,
         )
 
-        has_run_activity = (signals_sent > 0) or (reports_sent > 0)
-        radar_sent = 1 if send_market_radar(radar_hits, has_activity=has_run_activity) else 0
-        watch_sent = 0
-        if signals_sent == 0 and reports_sent == 0 and radar_sent == 0:
-            if send_24h_watchlist_radar(watch_24h_hits):
-                watch_sent = 1
-
-        quiet_sent = 0
-        if signals_sent == 0 and reports_sent == 0 and radar_sent == 0 and watch_sent == 0:
-            if send_quiet_educational_card(tickers):
-                quiet_sent = 1
-
-        print(
-            f"Run summary: new signals — {signals_sent} "
-            f"(candidates: {len(candidate_signals)}, cap: {MAX_SIGNALS_PER_RUN}), "
-            f"TP/SL reports — {reports_sent}, X posts — {x_posts_sent}, radars — {radar_sent}, "
-            f"24h watch — {watch_sent}, quiet cards — {quiet_sent}, TikTok reels — {reels_created}."
-        )
-    except Exception as e:
-        print(f"Critical execution error: {e}")
+        print(f"Done. New signals: {signals_sent}, TP/BE/SL updates: {reports_sent}, X posts: {x_posts_sent}")
     finally:
         save_json_state(SENT_EVENTS_STATE_FILE, sent_events)
         save_json_state(SIGNALS_STATE_FILE, signals_state)
+        for f_name in ("chart.png", "x_reel_chart.png", "x_deal_reel.mp4", "reel_slide1.png", "reel_slide2.png", "reel_slide3.png", "reel_voice.mp3"):
+            if os.path.exists(f_name):
+                try:
+                    os.remove(f_name)
+                except Exception:
+                    pass
 
 
 if __name__ == "__main__":
