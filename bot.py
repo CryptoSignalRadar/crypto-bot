@@ -65,6 +65,15 @@ X_DAILY_POST_STATE_FILE = ".last_x_daily_post_date.txt"
 
 # Unified idempotent slot registry (commit this file in GitHub Actions workflow alongside .active_signals.json)
 SCHEDULE_SLOTS_STATE_FILE = ".schedule_slots_state.json"
+DAILY_RISK_STATE_FILE = ".daily_risk_state.json"
+
+# Capital growth target & risk guardrails
+TARGET_EQUITY_USD = float(os.environ.get("TARGET_EQUITY_USD") or "150000.0")
+OKX_MAX_DAILY_LOSS_PCT = float(os.environ.get("OKX_MAX_DAILY_LOSS_PCT") or "3.5")
+OKX_MAX_CONSECUTIVE_SL = int(float(os.environ.get("OKX_MAX_CONSECUTIVE_SL") or "2"))
+MAX_ATR_PCT = float(os.environ.get("MAX_ATR_PCT") or "2.6")
+MIN_NET_RR_TP1 = float(os.environ.get("MIN_NET_RR_TP1") or "1.25")
+MIN_NET_RR_TP2 = float(os.environ.get("MIN_NET_RR_TP2") or "2.2")
 
 # OKX live execution settings — conservative capital-growth & anti-liquidation guardrails
 OKX_API_KEY = (os.environ.get("OKX_API_KEY") or "").strip()
@@ -79,20 +88,20 @@ ENABLE_OKX_AUTO_TRADE = (
 )
 OKX_BASE_EQUITY_USD = float(os.environ.get("OKX_BASE_EQUITY_USD") or "100.0")
 OKX_MARGIN_USD_FALLBACK = float(os.environ.get("OKX_MARGIN_USD") or "10.0")
-OKX_LEVERAGE_FALLBACK = int(float(os.environ.get("OKX_LEVERAGE") or "5"))
-OKX_MAX_LEVERAGE = int(float(os.environ.get("OKX_MAX_LEVERAGE") or "5"))
+OKX_LEVERAGE_FALLBACK = int(float(os.environ.get("OKX_LEVERAGE") or "3"))
+OKX_MAX_LEVERAGE = int(float(os.environ.get("OKX_MAX_LEVERAGE") or "3"))
 OKX_MIN_LEVERAGE = int(float(os.environ.get("OKX_MIN_LEVERAGE") or "1"))
-OKX_MIN_MARGIN_PCT = float(os.environ.get("OKX_MIN_MARGIN_PCT") or "0.10")
-OKX_MAX_MARGIN_PCT = float(os.environ.get("OKX_MAX_MARGIN_PCT") or "0.30")
-OKX_MAX_TOTAL_MARGIN_RATIO = float(os.environ.get("OKX_MAX_TOTAL_MARGIN_RATIO") or "0.30")
+OKX_MIN_MARGIN_PCT = float(os.environ.get("OKX_MIN_MARGIN_PCT") or "0.08")
+OKX_MAX_MARGIN_PCT = float(os.environ.get("OKX_MAX_MARGIN_PCT") or "0.22")
+OKX_MAX_TOTAL_MARGIN_RATIO = float(os.environ.get("OKX_MAX_TOTAL_MARGIN_RATIO") or "0.25")
 OKX_MAX_OPEN_POSITIONS = int(float(os.environ.get("OKX_MAX_OPEN_POSITIONS") or "2"))
-OKX_MAX_SAME_DIR_POSITIONS = int(float(os.environ.get("OKX_MAX_SAME_DIR_POSITIONS") or "2"))
-OKX_MAX_RISK_PER_TRADE_PCT = float(os.environ.get("OKX_MAX_RISK_PER_TRADE_PCT") or "1.2")
+OKX_MAX_SAME_DIR_POSITIONS = int(float(os.environ.get("OKX_MAX_SAME_DIR_POSITIONS") or "1"))
+OKX_MAX_RISK_PER_TRADE_PCT = float(os.environ.get("OKX_MAX_RISK_PER_TRADE_PCT") or "1.0")
 OKX_MIN_MARGIN_BUFFER_MULT = float(os.environ.get("OKX_MIN_MARGIN_BUFFER_MULT") or "1.25")
 OKX_MARGIN_MODE = (os.environ.get("OKX_MARGIN_MODE") or "isolated").strip().lower()
-_DEFAULT_MAX_SL_PCT = min(2.2, max(1.2, (100.0 / max(OKX_MAX_LEVERAGE, 1)) * 0.45))
+_DEFAULT_MAX_SL_PCT = min(2.0, max(1.0, (100.0 / max(OKX_MAX_LEVERAGE, 1)) * 0.40))
 OKX_MAX_SL_PCT = float(os.environ.get("OKX_MAX_SL_PCT") or str(_DEFAULT_MAX_SL_PCT))
-OKX_LIQ_BUFFER_MULT = float(os.environ.get("OKX_LIQ_BUFFER_MULT") or "1.05")
+OKX_LIQ_BUFFER_MULT = float(os.environ.get("OKX_LIQ_BUFFER_MULT") or "1.10")
 OKX_TP1_CLOSE_RATIO = 0.50
 OKX_TP2_CLOSE_RATIO = 0.30
 OKX_BE_BUFFER_PCT = float(os.environ.get("OKX_BE_BUFFER_PCT") or "0.45")
@@ -114,8 +123,9 @@ TIKTOK_TTS_RATE = (os.environ.get("TIKTOK_TTS_RATE") or "+4%").strip()
 TIMEFRAME = "15m"
 HTF_TIMEFRAME = "1h"
 MIN_24H_VOLUME = 15_000_000
-MIN_TP1_PCT = 0.9
+MIN_TP1_PCT = 0.75
 FEE_BUFFER_PCT = 0.12
+SLIPPAGE_BUFFER_PCT = 0.08
 
 VOLUME_SPIKE_MULT = 1.95
 MIN_BODY_RATIO = 0.45
@@ -228,12 +238,6 @@ trading_exchange = _build_trading_exchange()
 # =====================================================================
 
 def get_active_schedule_slot(now_utc=None):
-    """
-    Determines whether the current run falls into a scheduled UTC slot:
-    - Morning slot: 08:00..08:29 UTC -> ('morning', 'YYYY-MM-DD:morning')
-    - Evening slot: 19:00..19:29 UTC -> ('evening', 'YYYY-MM-DD:evening') or ('weekly', 'YYYY-MM-DD:weekly')
-    Returns (slot_type, slot_id) or (None, None) outside scheduled windows.
-    """
     dt = now_utc or datetime.now(timezone.utc)
     date_str = dt.strftime("%Y-%m-%d")
     if dt.hour == MORNING_SLOT_HOUR_UTC and 0 <= dt.minute <= MORNING_SLOT_MAX_MINUTE_UTC:
@@ -273,10 +277,6 @@ def _is_schedule_task_claimed(task_key, now_ts, legacy_check_fn=None):
 
 
 def _claim_schedule_task(task_key, now_ts, meta=None):
-    """
-    Atomically claims a scheduled task BEFORE external API calls so retries/crashes
-    or overlapping GitHub Actions workers cannot send duplicate digests/drafts.
-    """
     slots = load_json_state(SCHEDULE_SLOTS_STATE_FILE, {})
     if _is_schedule_task_claimed(task_key, now_ts):
         return False
@@ -366,20 +366,120 @@ def _inspect_live_swap_positions(tx):
     return info
 
 
-def compute_dynamic_sizing(equity_usd, entry_price, sl_price, used_margin_usd=0.0):
-    eq = max(float(equity_usd or 0.0), float(OKX_BASE_EQUITY_USD))
-    base_eq = max(float(OKX_BASE_EQUITY_USD), 1.0)
+# =====================================================================
+# DAILY CIRCUIT BREAKER & COMPOUNDING RISK GOVERNOR
+# =====================================================================
 
-    raw_lev = float(OKX_MAX_LEVERAGE) * ((base_eq / eq) ** 0.28)
-    lev = int(round(raw_lev))
-    lev = max(int(OKX_MIN_LEVERAGE), min(int(OKX_MAX_LEVERAGE), lev))
+def update_and_check_daily_risk_guard(equity_usd, signals_state=None, now_ts=None):
+    """
+    Tracks daily starting equity and consecutive SL streaks.
+    Blocks new entries when daily drawdown >= OKX_MAX_DAILY_LOSS_PCT
+    or consecutive SL count >= OKX_MAX_CONSECUTIVE_SL.
+    Returns (allowed: bool, reason: str, risk_mult: float).
+    """
+    ts = float(now_ts or datetime.now(timezone.utc).timestamp())
+    day_key = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
+    eq = max(0.0, float(equity_usd or 0.0))
+    state = load_json_state(DAILY_RISK_STATE_FILE, {})
+
+    day_rec = state.get(day_key)
+    if not isinstance(day_rec, dict) or float(day_rec.get("start_equity") or 0.0) <= 0:
+        day_rec = {
+            "date": day_key,
+            "start_equity": eq,
+            "peak_equity": eq,
+            "consecutive_sl": 0,
+            "last_seen_sl_ts": 0.0,
+        }
+    else:
+        day_rec["peak_equity"] = max(float(day_rec.get("peak_equity") or eq), eq)
+
+    # Count recent closed SL (without TP1) events in current UTC day
+    day_start_ts = datetime.strptime(day_key, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
+    today_sl_events = []
+    for rec in (signals_state or {}).values():
+        if not isinstance(rec, dict):
+            continue
+        rep = set(rec.get("reported") or [])
+        if "sl" in rep and "tp1" not in rep and "be" not in rep:
+            ev_ts = float(
+                ((rec.get("last_event") or {}).get("ts") if isinstance(rec.get("last_event"), dict) else 0.0)
+                or rec.get("closed_at")
+                or 0.0
+            )
+            if ev_ts >= day_start_ts:
+                today_sl_events.append(ev_ts)
+
+    # Also check if any recent win/tp1 happened after the last SL today
+    last_win_ts = 0.0
+    for rec in (signals_state or {}).values():
+        if not isinstance(rec, dict):
+            continue
+        rep = set(rec.get("reported") or [])
+        if "tp1" in rep or "tp2" in rep or "tp3" in rep:
+            ev_ts = float(
+                ((rec.get("last_event") or {}).get("ts") if isinstance(rec.get("last_event"), dict) else 0.0)
+                or rec.get("published_at")
+                or 0.0
+            )
+            if ev_ts >= day_start_ts:
+                last_win_ts = max(last_win_ts, ev_ts)
+
+    streak = sum(1 for t in today_sl_events if t > last_win_ts)
+    day_rec["consecutive_sl"] = streak
+    state[day_key] = day_rec
+
+    # Keep only last 14 days
+    cutoff_day = datetime.fromtimestamp(ts - 14 * 86400, tz=timezone.utc).strftime("%Y-%m-%d")
+    pruned = {k: v for k, v in state.items() if k >= cutoff_day}
+    _write_json_atomic(DAILY_RISK_STATE_FILE, pruned)
+
+    start_eq = float(day_rec.get("start_equity") or eq)
+    daily_dd_pct = ((start_eq - eq) / start_eq * 100.0) if start_eq > 0 and eq < start_eq else 0.0
+
+    if daily_dd_pct >= float(OKX_MAX_DAILY_LOSS_PCT):
+        return False, f"daily_dd={daily_dd_pct:.2f}% >= {OKX_MAX_DAILY_LOSS_PCT:.2f}%", 0.0
+
+    if streak >= int(OKX_MAX_CONSECUTIVE_SL):
+        return False, f"consecutive_sl={streak} >= {OKX_MAX_CONSECUTIVE_SL}", 0.0
+
+    # Reduce risk slightly during recovery below base equity or after 1 SL
+    risk_mult = 1.0
+    if eq < float(OKX_BASE_EQUITY_USD):
+        risk_mult *= 0.80
+    if streak >= 1:
+        risk_mult *= 0.70
+
+    return True, f"ok (daily_dd={daily_dd_pct:.2f}%, sl_streak={streak}, mult={risk_mult:.2f})", risk_mult
+
+
+def compute_dynamic_sizing(equity_usd, entry_price, sl_price, used_margin_usd=0.0, risk_mult=1.0):
+    """
+    Capital-preserving dynamic sizing:
+    - When equity is below OKX_BASE_EQUITY_USD, keeps leverage conservative (2x-3x)
+      and scales risk proportionally so drawdowns shrink rather than accelerate.
+    - Enforces strict dollar risk cap (including round-trip fees + slippage buffer).
+    """
+    eq = max(0.0, float(equity_usd or 0.0))
+    if eq <= 0:
+        return {
+            "equity_usd": 0.0,
+            "leverage": max(1, int(OKX_MIN_LEVERAGE)),
+            "margin_usd": 0.0,
+            "notional_usd": 0.0,
+            "max_risk_usd": 0.0,
+            "sl_dist_pct": 0.0,
+        }
+
+    base_eq = max(float(OKX_BASE_EQUITY_USD), 1.0)
+    # In drawdown below base equity, keep leverage low (2..OKX_MAX_LEVERAGE); above base, allow up to OKX_MAX_LEVERAGE
+    if eq < base_eq:
+        lev = max(int(OKX_MIN_LEVERAGE), min(int(OKX_MAX_LEVERAGE), 2))
+    else:
+        lev = max(int(OKX_MIN_LEVERAGE), min(int(OKX_MAX_LEVERAGE), int(OKX_LEVERAGE_FALLBACK)))
     lev = max(1, lev)
 
-    lev_span = max(float(OKX_MAX_LEVERAGE - OKX_MIN_LEVERAGE), 1.0)
-    progress = max(0.0, min(1.0, (float(OKX_MAX_LEVERAGE) - float(lev)) / lev_span))
-    margin_pct = float(OKX_MIN_MARGIN_PCT) + progress * (float(OKX_MAX_MARGIN_PCT) - float(OKX_MIN_MARGIN_PCT))
-    margin_pct = max(float(OKX_MIN_MARGIN_PCT), min(float(OKX_MAX_MARGIN_PCT), margin_pct))
-
+    margin_pct = max(float(OKX_MIN_MARGIN_PCT), min(float(OKX_MAX_MARGIN_PCT), 0.14))
     target_margin = eq * margin_pct
     max_total_margin = eq * float(OKX_MAX_TOTAL_MARGIN_RATIO)
     rem_margin_budget = max(0.0, max_total_margin - float(used_margin_usd or 0.0))
@@ -387,11 +487,12 @@ def compute_dynamic_sizing(equity_usd, entry_price, sl_price, used_margin_usd=0.
 
     entry_f = float(entry_price or 0.0)
     sl_f = float(sl_price or 0.0)
-    sl_dist_pct = abs(entry_f - sl_f) / entry_f if entry_f > 0 and sl_f > 0 else 0.02
-    sl_dist_pct = max(sl_dist_pct, 0.004)
+    raw_sl_pct = abs(entry_f - sl_f) / entry_f if entry_f > 0 and sl_f > 0 else 0.015
+    total_cost_pct = max(0.004, raw_sl_pct) + ((FEE_BUFFER_PCT * 2.0 + SLIPPAGE_BUFFER_PCT) / 100.0)
 
-    max_risk_usd = eq * (float(OKX_MAX_RISK_PER_TRADE_PCT) / 100.0)
-    max_notional_by_risk = max_risk_usd / sl_dist_pct
+    eff_risk_pct = max(0.25, float(OKX_MAX_RISK_PER_TRADE_PCT) * float(risk_mult or 1.0))
+    max_risk_usd = eq * (eff_risk_pct / 100.0)
+    max_notional_by_risk = max_risk_usd / total_cost_pct
     desired_notional = margin_usd * float(lev)
     final_notional = min(desired_notional, max_notional_by_risk)
     final_margin = final_notional / float(lev)
@@ -402,7 +503,7 @@ def compute_dynamic_sizing(equity_usd, entry_price, sl_price, used_margin_usd=0.
         "margin_usd": max(0.0, final_margin),
         "notional_usd": max(0.0, final_notional),
         "max_risk_usd": max_risk_usd,
-        "sl_dist_pct": sl_dist_pct * 100.0,
+        "sl_dist_pct": total_cost_pct * 100.0,
     }
 
 
@@ -596,7 +697,7 @@ def _fetch_position_liq_price(tx, symbol):
 def _clamp_stop_vs_liquidation(tx, symbol, direction, stop_price, entry_price):
     px = float(stop_price)
     entry_f = float(entry_price or 0.0)
-    max_pct = max(1.0, float(OKX_MAX_SL_PCT)) / 100.0
+    max_pct = max(0.8, float(OKX_MAX_SL_PCT)) / 100.0
     if entry_f > 0:
         if direction == "LONG":
             min_safe_sl = entry_f * (1.0 - max_pct)
@@ -609,7 +710,7 @@ def _clamp_stop_vs_liquidation(tx, symbol, direction, stop_price, entry_price):
 
     liq_px = _fetch_position_liq_price(tx, symbol)
     if liq_px and liq_px > 0:
-        buf = max(1.005, float(OKX_LIQ_BUFFER_MULT))
+        buf = max(1.05, float(OKX_LIQ_BUFFER_MULT))
         if direction == "LONG" and px <= liq_px * buf:
             px = liq_px * buf
         elif direction == "SHORT" and px >= liq_px / buf:
@@ -1179,10 +1280,11 @@ def sync_live_okx_positions_with_state(signals_state, sent_events=None):
                 "okx_trade": tr,
             }
             if be_needed and entry_use > 0:
+                be_buf_px = calc_fee_protected_be_price(entry_use, dir_use, OKX_BE_BUFFER_PCT)
                 updated_rec["breakeven_active"] = True
                 if "initial_sl" not in updated_rec and rec.get("sl"):
                     updated_rec["initial_sl"] = float(rec["sl"])
-                updated_rec["sl"] = float(tr.get("be_stop_price") or entry_use)
+                updated_rec["sl"] = float(tr.get("be_stop_price") or be_buf_px)
             signals_state[k] = updated_rec
             changed = True
             print(f"OKX position synced to state: {symbol} {dir_use} qty={contracts} be={be_needed} (key={k})")
@@ -1239,7 +1341,7 @@ def sync_live_okx_positions_with_state(signals_state, sent_events=None):
     return changed
 
 
-def execute_okx_entry_for_signal(sig, markets=None):
+def execute_okx_entry_for_signal(sig, markets=None, signals_state=None):
     tx = trading_exchange
     if tx is None:
         return None
@@ -1260,6 +1362,15 @@ def execute_okx_entry_for_signal(sig, markets=None):
             print(f"OKX trading market not found for {symbol}; skipping auto-trade.")
             return None
 
+        free_usdt, total_usdt = _get_free_and_total_usdt_balance(tx)
+        allowed, guard_reason, risk_mult = update_and_check_daily_risk_guard(
+            equity_usd=total_usdt,
+            signals_state=signals_state,
+        )
+        if not allowed:
+            print(f"OKX circuit breaker blocked entry for {symbol}: {guard_reason}")
+            return None
+
         pos_info = _inspect_live_swap_positions(tx)
         if pos_info["count"] >= int(OKX_MAX_OPEN_POSITIONS):
             print(f"OKX max open positions reached ({pos_info['count']}/{OKX_MAX_OPEN_POSITIONS}); skipping {symbol}.")
@@ -1268,23 +1379,23 @@ def execute_okx_entry_for_signal(sig, markets=None):
         same_dir_cnt = pos_info["long_count"] if direction == "LONG" else pos_info["short_count"]
         if same_dir_cnt >= int(OKX_MAX_SAME_DIR_POSITIONS):
             print(
-                f"OKX conservative directional cap reached ({direction}: {same_dir_cnt}/{OKX_MAX_SAME_DIR_POSITIONS}); "
+                f"OKX directional cap reached ({direction}: {same_dir_cnt}/{OKX_MAX_SAME_DIR_POSITIONS}); "
                 f"skipping {symbol}."
             )
             return None
 
-        free_usdt, total_usdt = _get_free_and_total_usdt_balance(tx)
         sizing = compute_dynamic_sizing(
             equity_usd=total_usdt,
             entry_price=entry,
             sl_price=sl,
             used_margin_usd=pos_info["used_margin_usd"],
+            risk_mult=risk_mult,
         )
         margin_usd = float(sizing["margin_usd"])
         leverage = int(sizing["leverage"])
         if margin_usd <= 0 or sizing["notional_usd"] <= 0:
             print(
-                f"OKX conservative margin/risk budget exhausted for {symbol} "
+                f"OKX margin/risk budget exhausted for {symbol} "
                 f"(equity=${total_usdt:.2f}, used_margin=${pos_info['used_margin_usd']:.2f}, max_risk=${sizing['max_risk_usd']:.2f}); skipping."
             )
             return None
@@ -1310,6 +1421,12 @@ def execute_okx_entry_for_signal(sig, markets=None):
             print(f"OKX precision-rounded contract size is 0 for {symbol}; skipping.")
             return None
 
+        min_cost = float(((market.get("limits") or {}).get("cost") or {}).get("min") or 0.0)
+        actual_notional = contracts * float(entry) * contract_size
+        if min_cost > 0 and actual_notional < min_cost:
+            print(f"OKX notional below exchange min cost (${actual_notional:.2f} < ${min_cost:.2f}) for {symbol}; skipping.")
+            return None
+
         _purge_okx_algos_for_symbol(tx, symbol, cancel_sl=True, cancel_tp=True)
 
         side = "buy" if direction == "LONG" else "sell"
@@ -1332,15 +1449,14 @@ def execute_okx_entry_for_signal(sig, markets=None):
             tx, symbol, direction, filled_amt, safe_entry_sl, is_breakeven=False, ref_price=avg_px
         )
         if not sl_order_id:
-            closed_ok = _emergency_close_unprotected_position(tx, symbol, direction, filled_amt)
-            if closed_ok:
-                return None
+            _emergency_close_unprotected_position(tx, symbol, direction, filled_amt)
+            return None
 
         tp_orders = _place_initial_tp_orders_for_trade(tx, symbol, direction, filled_amt, tp1, tp2, tp3)
 
         print(
             f"OKX LIVE ENTRY: {symbol} {direction} | equity=${total_usdt:.2f} margin=${margin_usd:.2f} x{leverage} "
-            f"(risk_cap=${sizing['max_risk_usd']:.2f}, sl_dist={sizing['sl_dist_pct']:.2f}%, free_usdt=${free_usdt:.2f}) "
+            f"(risk_cap=${sizing['max_risk_usd']:.2f}, sl_cost_est={sizing['sl_dist_pct']:.2f}%, free_usdt=${free_usdt:.2f}) "
             f"| qty={filled_amt} @ ~{fmt_price(avg_px)} | sl={fmt_price(safe_entry_sl)} | order_id={order_id} | sl_id={sl_order_id}"
         )
         return {
@@ -1685,20 +1801,22 @@ def build_signal_permalink(message_id):
 
 
 def calc_levels(entry, atr, direction):
-    fee_mult = 1.0 + (FEE_BUFFER_PCT / 100.0)
-    max_sl_dist = float(entry) * (max(1.0, float(OKX_MAX_SL_PCT)) / 100.0)
-    raw_sl_dist = float(atr) * 1.35
+    entry_f = float(entry)
+    atr_f = float(atr)
+    total_fee_mult = 1.0 + ((FEE_BUFFER_PCT * 2.0 + SLIPPAGE_BUFFER_PCT) / 100.0)
+    max_sl_dist = entry_f * (max(0.8, float(OKX_MAX_SL_PCT)) / 100.0)
+    raw_sl_dist = atr_f * 1.35
     sl_dist = min(raw_sl_dist, max_sl_dist) if max_sl_dist > 0 else raw_sl_dist
     if direction == "LONG":
-        sl = round(entry - sl_dist, 6)
-        tp1 = round(entry + (atr * 1.65) * fee_mult, 6)
-        tp2 = round(entry + (atr * 2.85) * fee_mult, 6)
-        tp3 = round(entry + (atr * 4.20) * fee_mult, 6)
+        sl = round(entry_f - sl_dist, 6)
+        tp1 = round(entry_f + (atr_f * 1.65) * total_fee_mult, 6)
+        tp2 = round(entry_f + (atr_f * 2.85) * total_fee_mult, 6)
+        tp3 = round(entry_f + (atr_f * 4.20) * total_fee_mult, 6)
     else:
-        sl = round(entry + sl_dist, 6)
-        tp1 = round(entry - (atr * 1.65) * fee_mult, 6)
-        tp2 = round(entry - (atr * 2.85) * fee_mult, 6)
-        tp3 = round(entry - (atr * 4.20) * fee_mult, 6)
+        sl = round(entry_f + sl_dist, 6)
+        tp1 = round(entry_f - (atr_f * 1.65) * total_fee_mult, 6)
+        tp2 = round(entry_f - (atr_f * 2.85) * total_fee_mult, 6)
+        tp3 = round(entry_f - (atr_f * 4.20) * total_fee_mult, 6)
     return sl, tp1, tp2, tp3
 
 
@@ -1716,7 +1834,7 @@ def has_valid_tp1_distance(entry, tp1):
 
 def calc_rr(entry, sl, target):
     risk = abs(entry - sl)
-    fee_cost = abs(entry) * (FEE_BUFFER_PCT / 100.0) * 2.0
+    fee_cost = abs(entry) * ((FEE_BUFFER_PCT * 2.0 + SLIPPAGE_BUFFER_PCT) / 100.0)
     reward = max(0.0, abs(target - entry) - fee_cost)
     if risk <= 0:
         return 0.0
@@ -1748,9 +1866,16 @@ def evaluate_row_filters(
     vol_ma = row["vol_ma20"]
     atr = row["atr"]
     rsi_val = row["rsi"]
-    if pd.isna(vol_ma) or pd.isna(atr) or pd.isna(rsi_val) or float(vol_ma) <= 0:
+    close_f = float(row["close"])
+    if pd.isna(vol_ma) or pd.isna(atr) or pd.isna(rsi_val) or float(vol_ma) <= 0 or close_f <= 0:
         if drop_stats is not None:
             drop_stats["na_ind"] = drop_stats.get("na_ind", 0) + 1
+        return None
+
+    atr_pct = (float(atr) / close_f) * 100.0
+    if atr_pct > float(MAX_ATR_PCT):
+        if drop_stats is not None:
+            drop_stats["high_atr"] = drop_stats.get("high_atr", 0) + 1
         return None
 
     adx_val = row.get("adx", pd.NA)
@@ -1771,7 +1896,7 @@ def evaluate_row_filters(
             drop_stats["zero_range"] = drop_stats.get("zero_range", 0) + 1
         return None
 
-    body_ratio = abs(float(row["close"]) - float(row["open"])) / candle_range
+    body_ratio = abs(close_f - float(row["open"])) / candle_range
     if body_ratio < min_body:
         if drop_stats is not None:
             drop_stats["small_body"] = drop_stats.get("small_body", 0) + 1
@@ -2611,7 +2736,7 @@ def generate_x_deal_video(deal_info, video_path="x_deal_reel.mp4"):
     d3.text((110, 365), "Consistent execution\nover hype", fill=text_main, font=f_title, spacing=14)
     d3.text(
         (110, 520),
-        "1. Lock partial profit at TP1\n2. Move SL to breakeven (+buffer)\n3. Trail stop after TP2\n4. Risk 1–2% max per position",
+        f"1. Lock partial profit at TP1\n2. Move SL to breakeven (+{OKX_BE_BUFFER_PCT:.2f}% buf)\n3. Trail stop after TP2\n4. Risk max {OKX_MAX_RISK_PER_TRADE_PCT:.1f}% per position",
         fill=text_main, font=f_body, spacing=22,
     )
     d3.text((110, H - 345), "Full real-time logs in Telegram.\nNot financial or investment advice.", fill=text_muted, font=f_small, spacing=10)
@@ -2999,9 +3124,9 @@ def collect_24h_honest_deal_summary(signals_state, scanned_cache=None, tickers=N
         elif has_tp2 and entry > 0 and tp2 > 0:
             stage_label = "TP2"
             deal_est_pct = abs((tp2 - entry) / entry) * 100.0
-        elif has_be and entry > 0 and tp1 > 0:
+        elif has_be and entry > 0:
             stage_label = "BE"
-            deal_est_pct = abs((tp1 - entry) / entry) * 100.0
+            deal_est_pct = float(OKX_BE_BUFFER_PCT)
         elif has_tp1 and entry > 0 and tp1 > 0:
             stage_label = "TP1"
             deal_est_pct = abs((tp1 - entry) / entry) * 100.0
@@ -3449,7 +3574,7 @@ def send_telegram_signal(
         f"🎯 <b>TP2:</b> <code>{fmt_price(tp2)}</code> (<code>{pct_tp2:+.2f}%</code> | net R:R 1:{rr2:.1f})\n"
         f"🎯 <b>TP3:</b> <code>{fmt_price(tp3)}</code> (<code>{pct_tp3:+.2f}%</code> | net R:R 1:{rr3:.1f})\n"
         f"🛑 <b>SL:</b> <code>{fmt_price(sl)}</code> (<code>{pct_sl:+.2f}%</code>)\n\n"
-        f"<i>⚠️ Not financial advice (est. fee buffer {FEE_BUFFER_PCT:.2f}%/side). Risk 1–2% per trade.</i>"
+        f"<i>⚠️ Not financial advice (est. fee+slip buffer {FEE_BUFFER_PCT*2+SLIPPAGE_BUFFER_PCT:.2f}%). Max risk {OKX_MAX_RISK_PER_TRADE_PCT:.1f}%/trade.</i>"
     )
 
     reply_markup = build_compact_signal_buttons(
@@ -3608,7 +3733,8 @@ def propagate_event_for_pair(signals_state, symbol, direction, event_tag, now_ts
             if entry_val > 0:
                 if "initial_sl" not in updated:
                     updated["initial_sl"] = init_sl_val
-                updated["sl"] = entry_val
+                be_buf_px = calc_fee_protected_be_price(entry_val, direction, OKX_BE_BUFFER_PCT)
+                updated["sl"] = be_buf_px
                 updated["breakeven_active"] = True
         if close_siblings or event_tag in ("be", "sl", "tp3"):
             updated["closed"] = True
@@ -3861,7 +3987,7 @@ def _simulate_outcome_on_bars(future_df, direction, entry, tp1, tp2, tp3, sl):
                 return "BE" if hit_tp1 else "SL"
             if hi >= tp1:
                 hit_tp1 = True
-                active_sl = max(active_sl, entry)
+                active_sl = max(active_sl, calc_fee_protected_be_price(entry, direction, OKX_BE_BUFFER_PCT))
             if hi >= tp2:
                 hit_tp2 = True
             if hi >= tp3:
@@ -3871,7 +3997,7 @@ def _simulate_outcome_on_bars(future_df, direction, entry, tp1, tp2, tp3, sl):
                 return "BE" if hit_tp1 else "SL"
             if lo <= tp1:
                 hit_tp1 = True
-                active_sl = min(active_sl, entry)
+                active_sl = min(active_sl, calc_fee_protected_be_price(entry, direction, OKX_BE_BUFFER_PCT))
             if lo <= tp2:
                 hit_tp2 = True
             if lo <= tp3:
@@ -4187,15 +4313,6 @@ def send_scheduled_digests(tickers, symbols, signals_state=None, slot_type=None,
 
 
 def run_scheduled_slot_tasks(tickers, symbols, signals_state, scanned_cache=None, candidate_signals=None):
-    """
-    Single deterministic orchestrator for scheduled UTC slots:
-    - Morning slot (08:00-08:29 UTC): Morning Telegram digest only.
-    - Evening / Weekly slot (19:00-19:29 UTC):
-        1) Evening / Weekly Telegram digest
-        2) X daily recap draft / post
-        3) TikTok daily recap video / draft
-    All tasks are bound to the exact slot_id and atomically claimed before sending.
-    """
     now_utc = datetime.now(timezone.utc)
     slot_type, slot_id = get_active_schedule_slot(now_utc)
     if not slot_type or not slot_id:
@@ -4540,312 +4657,293 @@ def run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols):
         try:
             free_usdt, total_usdt = _get_free_and_total_usdt_balance(trading_exchange)
             pos_info = _inspect_live_swap_positions(trading_exchange)
-            sample_sz = compute_dynamic_sizing(total_usdt, 100.0, 97.5, used_margin_usd=pos_info["used_margin_usd"])
+            allowed, guard_reason, risk_mult = update_and_check_daily_risk_guard(total_usdt)
+            sample_sz = compute_dynamic_sizing(
+                total_usdt, 100.0, 98.5, used_margin_usd=pos_info["used_margin_usd"], risk_mult=risk_mult
+            )
             print(
-                f"[OK] OKX Conservative Dynamic Auto-Trade ready (equity=${total_usdt:.2f}, free_usdt=${free_usdt:.2f}, "
-                f"next_lev={sample_sz['leverage']}x, next_margin=${sample_sz['margin_usd']:.2f}, "
-                f"max_pos={OKX_MAX_OPEN_POSITIONS}, max_same_dir={OKX_MAX_SAME_DIR_POSITIONS}, "
-                f"max_total_mgn={OKX_MAX_TOTAL_MARGIN_RATIO*100:.0f}%, max_risk={OKX_MAX_RISK_PER_TRADE_PCT:.1f}%, "
-                f"max_sl={OKX_MAX_SL_PCT:.2f}%, mode={OKX_MARGIN_MODE}, be_buf={OKX_BE_BUFFER_PCT:.2f}%, "
-                f"open_pos={pos_info['count']} [L={pos_info['long_count']}/S={pos_info['short_count']}])"
+                f"[OK] OKX live trading ready (free={free_usdt:.2f} USDT, total={total_usdt:.2f} USDT, "
+                f"pos={pos_info['count']}/{OKX_MAX_OPEN_POSITIONS}, "
+                f"used_margin=${pos_info['used_margin_usd']:.2f}/{total_usdt * OKX_MAX_TOTAL_MARGIN_RATIO:.2f}, "
+                f"next_margin=${sample_sz['margin_usd']:.2f} x{sample_sz['leverage']}, "
+                f"max_risk=${sample_sz['max_risk_usd']:.2f}, guard={guard_reason})"
             )
         except Exception as e:
-            print(f"[WARN] OKX trading account check failed: {e}")
+            print(f"[WARN] OKX trading balance check failed: {e}")
     else:
-        print("[WARN] OKX Auto-Trade disabled or credentials missing")
-
-    print("[OK] X (Twitter) API credentials configured" if (X_API_KEY and X_API_SECRET and X_ACCESS_TOKEN and X_ACCESS_TOKEN_SECRET) else "[WARN] X (Twitter) API credentials missing")
-
-    for name, raw in [
-        ("REFERRAL_LINK (Binance)", BINANCE_REF_LINK),
-        ("BYBIT_REF_LINK", BYBIT_REF_LINK),
-        ("MEXC_REF_LINK", MEXC_REF_LINK),
-        ("OKX_REF_LINK", OKX_REF_LINK),
-        ("TG_CHANNEL_URL", TG_CHANNEL_URL),
-    ]:
-        cleaned = clean_url(raw)
-        print(f"[OK] {name}: valid URL ({cleaned})" if cleaned else f"[WARN] {name}: invalid URL")
-
-    ff_check = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True)
-    print(f"[OK] ffmpeg available ({shutil.which('ffmpeg')})" if ff_check.returncode == 0 else "[WARN] ffmpeg not found")
+        print("[INFO] OKX live auto-trade is disabled.")
 
     print(
-        f"[OK] Scheduled UTC slots: Morning {MORNING_SLOT_HOUR_UTC:02d}:00–{MORNING_SLOT_HOUR_UTC:02d}:{MORNING_SLOT_MAX_MINUTE_UTC:02d} UTC (TG) | "
-        f"Evening {EVENING_SLOT_HOUR_UTC:02d}:00–{EVENING_SLOT_HOUR_UTC:02d}:{EVENING_SLOT_MAX_MINUTE_UTC:02d} UTC (TG + X + TikTok) | "
-        f"TikTok voice: {TIKTOK_TTS_VOICE} | mode: {TIKTOK_PUBLISH_MODE}"
+        f"[OK] Market scan ready: {len(tickers)} tickers, {len(symbols)} liquid pairs (>={MIN_24H_VOLUME/1e6:.0f}M USDT), "
+        f"Binance={len(binance_coins)}, Bybit={len(bybit_coins)}, MEXC={len(mexc_coins)}"
     )
-    print(
-        f"[OK] Quiet watch: {ENABLE_SCENARIO_B_WATCH} (24h move >={WATCHLIST_24H_MIN_MOVE_PCT}% or "
-        f"vol >=x{WATCHLIST_EARLY_VOL_MULT}, cooldown {WATCHLIST_COOLDOWN_HOURS}h)"
-    )
-    mode_label = "STRICT_WHITELIST" if STRICT_CRYPTO_WHITELIST else "DYNAMIC_CRYPTO_PERP"
-    print(f"[OK] Liquid crypto pairs ({mode_label}) >= ${MIN_24H_VOLUME:,}: {len(symbols)}, min TP1: {MIN_TP1_PCT}%")
-    print(f"[OK] Exchange lists — Binance: {len(binance_coins)}, Bybit: {len(bybit_coins)}, MEXC: {len(mexc_coins)}")
+    print(f"[INFO] X auto-post: {ENABLE_X_AUTO_POST} | TikTok reels: {ENABLE_TIKTOK_REELS} (evening draft -> {TIKTOK_DRAFT_CHAT_ID or 'not set'})")
     print("=== END DIAGNOSTICS ===")
 
 
-def analyze_market():
-    signals_state = {}
-    sent_events = {}
+def main():
     if not TELEGRAM_TOKEN or not CHANNEL_ID:
-        print("Missing TELEGRAM_TOKEN or CHANNEL_ID environment variables; aborting run.")
+        print("Error: TELEGRAM_TOKEN or CHANNEL_ID is missing.")
         return
 
-    now_boot_ts = datetime.now(timezone.utc).timestamp()
-    sent_events = _prune_sent_events(load_json_state(SENT_EVENTS_STATE_FILE, {}), now_boot_ts)
+    is_manual_run = (os.environ.get("GITHUB_EVENT_NAME") or "").lower() == "workflow_dispatch"
+    now_utc = datetime.now(timezone.utc)
+    now_ts = now_utc.timestamp()
+    slot_type, active_slot_id = get_active_schedule_slot(now_utc)
 
-    raw_state = load_json_state(SIGNALS_STATE_FILE, {})
-    signals_state = {
-        k: normalize_signal_record(v, now_ts=now_boot_ts)
-        for k, v in (raw_state or {}).items()
-        if isinstance(v, dict) and is_valid_crypto_perp(str(v.get("symbol") or ""), require_major=False)
-    }
-    state_sanitized = sanitize_loaded_signals_state(signals_state, now_boot_ts, sent_events=sent_events)
-    state_synced = sync_live_okx_positions_with_state(signals_state, sent_events=sent_events)
-    save_json_state(SENT_EVENTS_STATE_FILE, sent_events)
-    if state_sanitized or state_synced or signals_state != raw_state:
+    signals_state = load_json_state(SIGNALS_STATE_FILE, {})
+    sent_events = _prune_sent_events(load_json_state(SENT_EVENTS_STATE_FILE, {}), now_ts)
+    if sanitize_loaded_signals_state(signals_state, now_ts, sent_events=sent_events):
         save_json_state(SIGNALS_STATE_FILE, signals_state)
+        save_json_state(SENT_EVENTS_STATE_FILE, sent_events)
 
-    with_msg_count = sum(1 for v in signals_state.values() if v.get("message_id"))
-    print(f"Active signals loaded from {SIGNALS_STATE_FILE}: total={len(signals_state)}, with_message_id={with_msg_count}")
+    if sync_live_okx_positions_with_state(signals_state, sent_events=sent_events):
+        save_json_state(SIGNALS_STATE_FILE, signals_state)
 
     try:
-        markets = {}
-        try:
-            markets = exchange.load_markets()
-        except Exception as e:
-            print(f"OKX market metadata error: {e}")
-
+        markets = exchange.load_markets()
         tickers = exchange.fetch_tickers()
-        binance_coins = get_binance_coins()
-        bybit_coins = get_bybit_coins(binance_coins)
-        mexc_coins = get_mexc_coins()
-        okx_coins = {
-            s.split("/")[0].upper()
-            for s, m in (markets or {}).items()
-            if is_valid_crypto_perp(s, m, require_major=False)
-        }
-        symbols = get_top_symbols(tickers, markets)
+    except Exception as e:
+        print(f"Exchange fetch error: {e}")
+        return
 
-        if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
-            run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols)
+    okx_coins = {
+        s.split("/")[0].upper()
+        for s, m in (markets or {}).items()
+        if is_valid_crypto_perp(s, m, require_major=False)
+    }
 
-        maybe_run_24h_reverse_backtest(symbols, force=False)
+    binance_coins = get_binance_coins()
+    bybit_coins = get_bybit_coins(binance_coins)
+    mexc_coins = get_mexc_coins()
+    symbols = get_top_symbols(tickers, markets=markets)
 
-        signals_sent = 0
-        reports_sent = 0
-        radar_hits = []
-        watch_hits = []
-        x_wins = []
-        candidate_signals = []
-        scanned_cache = []
-        htf_cache = {}
-        drop_stats = {"low_vol": 0, "small_body": 0, "rsi_range": 0, "htf": 0, "low_tp1": 0, "low_adx": 0}
+    if is_manual_run:
+        run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols)
 
-        live_open_symbols = _get_live_open_symbols(trading_exchange)
+    # Check daily risk guard early for informational logging
+    guard_allowed = True
+    guard_reason = "no_okx_tx"
+    guard_risk_mult = 1.0
+    if ENABLE_OKX_AUTO_TRADE and trading_exchange is not None:
+        try:
+            _, total_eq_now = _get_free_and_total_usdt_balance(trading_exchange)
+            guard_allowed, guard_reason, guard_risk_mult = update_and_check_daily_risk_guard(
+                total_eq_now, signals_state=signals_state, now_ts=now_ts
+            )
+            print(f"Risk guard status: allowed={guard_allowed} ({guard_reason})")
+        except Exception as e:
+            print(f"Risk guard pre-check warning: {e}")
 
-        active_syms = {
-            v["symbol"] for v in signals_state.values()
-            if isinstance(v, dict)
-            and is_valid_crypto_perp(str(v.get("symbol") or ""), require_major=False)
-            and not v.get("closed")
-        } | {
-            s for s in live_open_symbols if is_valid_crypto_perp(s, markets.get(s), require_major=False)
-        }
-        scan_list = list(dict.fromkeys(list(active_syms) + symbols))
+    x_wins = []
+    candidate_signals = []
+    scanned_cache = []
+    radar_hits = []
+    watch_hits = []
+    reports_sent = 0
+    htf_cache = {}
+    drop_stats = {}
 
-        for symbol in scan_list:
-            if not is_valid_crypto_perp(symbol, markets.get(symbol), require_major=False):
+    live_open_symbols = _get_live_open_symbols(trading_exchange) if trading_exchange is not None else set()
+
+    for s in symbols:
+        try:
+            ohlcv = exchange.fetch_ohlcv(s, timeframe=TIMEFRAME, limit=120)
+            if len(ohlcv) < 35:
+                drop_stats["short_df"] = drop_stats.get("short_df", 0) + 1
                 continue
-            try:
-                ohlcv = exchange.fetch_ohlcv(symbol, timeframe=TIMEFRAME, limit=65)
-                if not ohlcv or len(ohlcv) < 30:
-                    continue
 
-                df = enrich_indicators(pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"]))
-                last_closed = df.iloc[-2]
-                cur_px = float((tickers.get(symbol) or {}).get("last") or df.iloc[-1]["close"] or 0.0)
-                reports_sent += check_past_signals_tp(df, symbol, x_wins, signals_state, current_price=cur_px, sent_events=sent_events)
+            df = enrich_indicators(pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"]))
+            last_closed = df.iloc[-2]
+            prev_closed = df.iloc[-3]
 
-                vol_ma_val = float(last_closed["vol_ma20"]) if pd.notna(last_closed["vol_ma20"]) else 0.0
-                vol_ratio = (float(last_closed["volume"]) / vol_ma_val) if vol_ma_val > 0 else 0.0
-                if vol_ratio > 0:
-                    scanned_cache.append({"symbol": symbol, "df": df, "vol_ratio": vol_ratio})
+            vol_ma = last_closed["vol_ma20"]
+            vol_ratio = (float(last_closed["volume"]) / float(vol_ma)) if (pd.notna(vol_ma) and float(vol_ma) > 0) else 0.0
+            chg_15m = (
+                ((float(last_closed["close"]) - float(prev_closed["close"])) / float(prev_closed["close"])) * 100
+                if float(prev_closed["close"]) > 0 else 0.0
+            )
+            chg_24h = (tickers.get(s) or {}).get("percentage")
+            if chg_24h is None and len(df) >= 98:
+                base_24h = float(df.iloc[-98]["close"])
+                if base_24h > 0:
+                    chg_24h = ((float(last_closed["close"]) - base_24h) / base_24h) * 100.0
+            chg_24h_f = float(chg_24h) if chg_24h is not None else 0.0
 
-                chg_24h = float((tickers.get(symbol) or {}).get("percentage") or 0)
-                if symbol in symbols and vol_ratio >= RADAR_SPIKE_MULT:
-                    chg_15m = ((last_closed["close"] - last_closed["open"]) / last_closed["open"]) * 100
-                    radar_hits.append({"sym": symbol.split("/")[0], "vol_ratio": vol_ratio, "chg_15m": chg_15m})
+            scanned_cache.append({
+                "symbol": s,
+                "df": df,
+                "vol_ratio": vol_ratio,
+                "chg_15m": chg_15m,
+                "chg_24h": chg_24h_f,
+            })
 
-                if symbol in symbols and ENABLE_SCENARIO_B_WATCH:
-                    if abs(chg_24h) >= WATCHLIST_24H_MIN_MOVE_PCT or vol_ratio >= WATCHLIST_EARLY_VOL_MULT:
-                        watch_hits.append({"sym": symbol.split("/")[0], "chg_24h": chg_24h, "vol_ratio": vol_ratio})
+            cur_px = (tickers.get(s) or {}).get("last")
+            reports_sent += check_past_signals_tp(
+                df, s, x_wins, signals_state, current_price=cur_px, sent_events=sent_events
+            )
 
-                if symbol not in symbols:
-                    continue
+            if vol_ratio >= RADAR_SPIKE_MULT:
+                radar_hits.append({"sym": s.split("/")[0].upper(), "vol_ratio": vol_ratio, "chg_15m": chg_15m})
 
-                direction = evaluate_row_filters(last_closed, drop_stats)
-                if not direction:
-                    continue
+            if ENABLE_SCENARIO_B_WATCH and (abs(chg_24h_f) >= WATCHLIST_24H_MIN_MOVE_PCT or vol_ratio >= WATCHLIST_EARLY_VOL_MULT):
+                watch_hits.append({
+                    "sym": s.split("/")[0].upper(),
+                    "vol_ratio": vol_ratio,
+                    "chg_24h": chg_24h_f,
+                })
 
-                htf_dir, htf_text = get_htf_trend_state(symbol, htf_cache)
-                if REQUIRE_HTF_TREND and htf_dir != direction:
-                    drop_stats["htf"] += 1
-                    continue
+            if not guard_allowed:
+                drop_stats["daily_guard_block"] = drop_stats.get("daily_guard_block", 0) + 1
+                continue
 
-                entry = float(last_closed["close"])
-                atr = float(last_closed["atr"])
-                sl, tp1, tp2, tp3 = calc_levels(entry, atr, direction)
-                if not has_valid_tp1_distance(entry, tp1):
-                    drop_stats["low_tp1"] += 1
-                    continue
+            direction = evaluate_row_filters(last_closed, drop_stats=drop_stats)
+            if not direction:
+                continue
 
-                sig_item = {
-                    "symbol": symbol,
-                    "df": df,
-                    "direction": direction,
+            htf_dir, htf_text = get_htf_trend_state(s, cache=htf_cache)
+            if REQUIRE_HTF_TREND and htf_dir != direction:
+                drop_stats["htf_mismatch"] = drop_stats.get("htf_mismatch", 0) + 1
+                continue
+
+            entry = float(last_closed["close"])
+            atr = float(last_closed["atr"])
+            sl, tp1, tp2, tp3 = calc_levels(entry, atr, direction)
+
+            if not has_valid_tp1_distance(entry, tp1):
+                drop_stats["short_tp1"] = drop_stats.get("short_tp1", 0) + 1
+                continue
+
+            rr1_net = calc_rr(entry, sl, tp1)
+            rr2_net = calc_rr(entry, sl, tp2)
+            if rr1_net < MIN_NET_RR_TP1 or rr2_net < MIN_NET_RR_TP2:
+                drop_stats["low_rr"] = drop_stats.get("low_rr", 0) + 1
+                continue
+
+            candle_ts = int(last_closed["timestamp"])
+            sig_key = f"{s}:{direction}:{candle_ts}"
+            if sig_key in signals_state:
+                drop_stats["dup_candle"] = drop_stats.get("dup_candle", 0) + 1
+                continue
+
+            if has_active_position_for_symbol(signals_state, s, live_open_symbols=live_open_symbols, sent_events=sent_events):
+                drop_stats["active_or_cooldown"] = drop_stats.get("active_or_cooldown", 0) + 1
+                continue
+
+            candidate_signals.append({
+                "sig_key": sig_key,
+                "symbol": s,
+                "df": df,
+                "direction": direction,
+                "candle_ts": candle_ts,
+                "entry": entry,
+                "sl": sl,
+                "tp1": tp1,
+                "tp2": tp2,
+                "tp3": tp3,
+                "vol_ratio": vol_ratio,
+                "rsi": float(last_closed["rsi"]),
+                "adx": last_closed.get("adx", pd.NA),
+                "htf_text": htf_text,
+                "score": calc_signal_quality_score({
+                    "vol_ratio": vol_ratio,
+                    "adx": last_closed.get("adx", pd.NA),
+                    "rsi": float(last_closed["rsi"]),
                     "entry": entry,
                     "tp1": tp1,
-                    "tp2": tp2,
-                    "tp3": tp3,
-                    "sl": sl,
-                    "vol_ratio": vol_ratio,
-                    "rsi": float(last_closed["rsi"]),
-                    "adx": last_closed.get("adx", pd.NA),
-                    "htf_text": htf_text,
-                    "candle_ts": int(last_closed["timestamp"]),
-                }
-                sig_item["quality_score"] = calc_signal_quality_score(sig_item)
-                candidate_signals.append(sig_item)
-            except Exception as e:
-                print(f"Error processing {symbol}: {e}")
+                }),
+            })
+        except Exception as e:
+            print(f"Scan error on {s}: {e}")
+            continue
 
-        candidate_signals.sort(key=lambda s: float(s.get("quality_score") or 0.0), reverse=True)
+    candidate_signals.sort(key=lambda x: x["score"], reverse=True)
+    signals_sent = 0
+    for idx, cand in enumerate(candidate_signals[:MAX_SIGNALS_PER_RUN]):
+        s = cand["symbol"]
+        if has_active_position_for_symbol(signals_state, s, live_open_symbols=live_open_symbols, sent_events=sent_events):
+            continue
 
-        for sig in candidate_signals:
-            if signals_sent >= MAX_SIGNALS_PER_RUN:
-                break
-
-            symbol = sig["symbol"]
-            direction = sig["direction"]
-            candle_ts = int(sig["candle_ts"])
-            sig_key = f"{symbol}:{direction}:{candle_ts}"
-
-            if sig_key in signals_state:
-                continue
-
-            if has_active_position_for_symbol(signals_state, symbol, live_open_symbols=live_open_symbols, sent_events=sent_events):
-                print(f"Skipping {symbol} {direction}: active open position or recent exit cooldown active.")
-                continue
-
-            prior_signals = find_prior_signals_for_symbol(
-                signals_state, symbol, exclude_key=sig_key, direction=direction, max_age_hours=REENTRY_LOOKBACK_HOURS
-            )
-            if prior_signals:
-                print(f"Skipping {symbol} {direction}: cooldown/re-entry window active ({REENTRY_LOOKBACK_HOURS}h).")
-                continue
-
-            okx_trade_meta = execute_okx_entry_for_signal(sig, markets=markets)
-            if ENABLE_OKX_AUTO_TRADE and trading_exchange is not None and not okx_trade_meta:
-                print(f"Skipping Telegram signal for {symbol} {direction}: OKX entry skipped by risk/position guardrails.")
-                continue
-
-            generate_chart(sig["df"], symbol, sig["entry"], sig["tp1"], sig["tp2"], sig["tp3"], sig["sl"])
-            msg_id = send_telegram_signal(
-                symbol, direction, sig["entry"], sig["tp1"], sig["tp2"], sig["tp3"], sig["sl"],
-                sig["vol_ratio"], sig["rsi"], sig["adx"], sig["htf_text"],
-                binance_coins, bybit_coins, mexc_coins,
-                okx_coins=okx_coins, rotation_idx=signals_sent,
-                prior_signals=prior_signals, exec_meta=okx_trade_meta,
-            )
-            if msg_id:
-                signals_sent += 1
-                live_open_symbols.add(symbol)
-                pub_now = datetime.now(timezone.utc).timestamp()
-                signals_state[sig_key] = normalize_signal_record(
-                    {
-                        "symbol": symbol,
-                        "direction": direction,
-                        "candle_ts": candle_ts,
-                        "published_at": pub_now,
-                        "entry": sig["entry"],
-                        "tp1": sig["tp1"],
-                        "tp2": sig["tp2"],
-                        "tp3": sig["tp3"],
-                        "sl": (okx_trade_meta.get("sl_price") if isinstance(okx_trade_meta, dict) and okx_trade_meta.get("sl_price") else sig["sl"]),
-                        "initial_sl": sig["sl"],
-                        "breakeven_active": False,
-                        "closed": False,
-                        "vol_ratio": sig["vol_ratio"],
-                        "rsi": sig["rsi"],
-                        "adx": float(sig["adx"]) if pd.notna(sig["adx"]) else None,
-                        "message_id": msg_id,
-                        "reported": [],
-                        "okx_trade": okx_trade_meta,
-                    },
-                    now_ts=pub_now,
-                )
-                save_json_state(SIGNALS_STATE_FILE, signals_state)
-                print(f"Signal sent: {symbol} {direction} (score={sig.get('quality_score', 0):.2f}, msg_id={msg_id})")
-            elif okx_trade_meta:
-                pub_now = datetime.now(timezone.utc).timestamp()
-                signals_state[sig_key] = normalize_signal_record(
-                    {
-                        "symbol": symbol,
-                        "direction": direction,
-                        "candle_ts": candle_ts,
-                        "published_at": pub_now,
-                        "entry": sig["entry"],
-                        "tp1": sig["tp1"],
-                        "tp2": sig["tp2"],
-                        "tp3": sig["tp3"],
-                        "sl": (okx_trade_meta.get("sl_price") if isinstance(okx_trade_meta, dict) and okx_trade_meta.get("sl_price") else sig["sl"]),
-                        "initial_sl": sig["sl"],
-                        "breakeven_active": False,
-                        "closed": False,
-                        "vol_ratio": sig["vol_ratio"],
-                        "rsi": sig["rsi"],
-                        "adx": float(sig["adx"]) if pd.notna(sig["adx"]) else None,
-                        "message_id": None,
-                        "reported": [],
-                        "okx_trade": okx_trade_meta,
-                    },
-                    now_ts=pub_now,
-                )
-                save_json_state(SIGNALS_STATE_FILE, signals_state)
-
-        # Single deterministic entry point for Morning (08:00 UTC) and Evening/Weekly (19:00 UTC) scheduled slots
-        digest_sent, x_posts_sent, tt_reels_sent = run_scheduled_slot_tasks(
-            tickers,
-            symbols,
-            signals_state=signals_state,
-            scanned_cache=scanned_cache,
-            candidate_signals=candidate_signals,
+        prior_sigs = find_prior_signals_for_symbol(
+            signals_state, s, exclude_key=cand["sig_key"], direction=cand["direction"]
         )
+        okx_trade_rec = execute_okx_entry_for_signal(cand, markets=markets, signals_state=signals_state)
+        if ENABLE_OKX_AUTO_TRADE and trading_exchange is not None and not okx_trade_rec:
+            print(f"Skipping Telegram signal for {s} {cand['direction']}: OKX execution did not open a position.")
+            continue
 
-        has_activity = (signals_sent > 0) or (reports_sent > 0)
-        radar_sent = send_market_radar(radar_hits, has_activity=has_activity)
+        actual_entry = float((okx_trade_rec or {}).get("entry_price") or cand["entry"])
+        actual_sl = float((okx_trade_rec or {}).get("sl_price") or cand["sl"])
+        generate_chart(cand["df"], s, actual_entry, cand["tp1"], cand["tp2"], cand["tp3"], actual_sl, filename="chart.png")
 
-        watch_sent = False
-        if not has_activity and not radar_sent and not digest_sent:
-            watch_sent = send_24h_watchlist_radar(watch_hits)
+        msg_id = send_telegram_signal(
+            s, cand["direction"], actual_entry, cand["tp1"], cand["tp2"], cand["tp3"], actual_sl,
+            cand["vol_ratio"], cand["rsi"], cand["adx"], cand["htf_text"],
+            binance_coins, bybit_coins, mexc_coins,
+            okx_coins=okx_coins, rotation_idx=idx, prior_signals=prior_sigs, exec_meta=okx_trade_rec,
+        )
+        if msg_id is not None:
+            signals_sent += 1
+            live_open_symbols.add(s)
+            adx_raw = cand["adx"]
+            signals_state[cand["sig_key"]] = normalize_signal_record(
+                {
+                    "symbol": s,
+                    "direction": cand["direction"],
+                    "candle_ts": cand["candle_ts"],
+                    "published_at": now_ts,
+                    "entry": actual_entry,
+                    "tp1": cand["tp1"],
+                    "tp2": cand["tp2"],
+                    "tp3": cand["tp3"],
+                    "sl": actual_sl,
+                    "initial_sl": actual_sl,
+                    "breakeven_active": False,
+                    "closed": False,
+                    "vol_ratio": round(float(cand["vol_ratio"]), 2),
+                    "rsi": round(float(cand["rsi"]), 1),
+                    "adx": round(float(adx_raw), 1) if pd.notna(adx_raw) else None,
+                    "message_id": msg_id,
+                    "reported": [],
+                    "okx_trade": okx_trade_rec,
+                },
+                now_ts=now_ts,
+            )
+            save_json_state(SIGNALS_STATE_FILE, signals_state)
 
-        card_sent = False
-        if not has_activity and not digest_sent and not radar_sent and not watch_sent:
-            card_sent = send_quiet_educational_card(tickers)
+    if os.path.exists("chart.png"):
+        try:
+            os.remove("chart.png")
+        except Exception:
+            pass
 
-        now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    for win in x_wins:
+        publish_tp_win_to_x(win)
+
+    has_any_activity = (signals_sent + reports_sent) > 0
+    send_market_radar(radar_hits, has_activity=has_any_activity)
+    send_24h_watchlist_radar(watch_hits)
+    maybe_run_24h_reverse_backtest(symbols)
+
+    digest_sent, x_posts_sent, tt_reels_sent = run_scheduled_slot_tasks(
+        tickers,
+        symbols,
+        signals_state,
+        scanned_cache=scanned_cache,
+        candidate_signals=candidate_signals,
+    )
+
+    if not has_any_activity and not digest_sent and x_posts_sent == 0 and tt_reels_sent == 0:
+        send_quiet_educational_card(tickers)
+
+    if is_manual_run or signals_sent > 0 or reports_sent > 0:
         print(
-            f"[{now_str}] Scanned {len(scan_list)} pairs ({len(symbols)} liquid). "
-            f"Signals: {signals_sent}, TP/SL/BE reports: {reports_sent}, X posts: {x_posts_sent}, "
-            f"TikTok reels: {tt_reels_sent}, Radar: {radar_sent}, Watch24h: {watch_sent}, "
-            f"Digest: {digest_sent}, Card: {card_sent} | Filtered: {drop_stats}"
+            f"Run summary: scanned={len(scanned_cache)}/{len(symbols)} | "
+            f"candidates={len(candidate_signals)} | signals_sent={signals_sent} | "
+            f"reports_sent={reports_sent} | x_posts={x_posts_sent} | tt_reels={tt_reels_sent} | "
+            f"drops={drop_stats}"
         )
-    except Exception as e:
-        print(f"Execution error: {e}")
-    finally:
-        save_json_state(SIGNALS_STATE_FILE, signals_state)
 
 
 if __name__ == "__main__":
-    analyze_market()
+    main()
