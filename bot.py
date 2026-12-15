@@ -118,7 +118,7 @@ TTS_VOICE = "en-US-AndrewNeural"
 TTS_RATE = "-4%"
 TIKTOK_TTS_VOICE = (os.environ.get("TIKTOK_TTS_VOICE") or "ru-RU-SvetlanaNeural").strip()
 TIKTOK_TTS_FALLBACK_VOICE = "ru-RU-DmitryNeural"
-TIKTOK_TTS_RATE = (os.environ.get("TIKTOK_TTS_RATE") or "+4%").strip()
+TIKTOK_TTS_RATE = (os.environ.get("TIKTOK_TTS_RATE") or "-2%").strip()
 
 TIMEFRAME = "15m"
 HTF_TIMEFRAME = "1h"
@@ -258,6 +258,21 @@ def _write_json_atomic(path, payload):
     os.replace(tmp_path, path)
 
 
+def _related_task_keys(task_key):
+    """
+    Returns equivalent/mutually-exclusive task keys for the same UTC day
+    (e.g., Sunday evening/weekly digest or same-day slot variants).
+    """
+    keys = [task_key]
+    parts = str(task_key or "").split(":")
+    if len(parts) >= 3:
+        day_str, slot_name, suffix = parts[0], parts[1], ":".join(parts[2:])
+        if slot_name in ("evening", "weekly"):
+            keys.append(f"{day_str}:evening:{suffix}")
+            keys.append(f"{day_str}:weekly:{suffix}")
+    return list(dict.fromkeys(keys))
+
+
 def _is_schedule_task_claimed(task_key, now_ts, legacy_check_fn=None):
     if legacy_check_fn is not None:
         try:
@@ -266,20 +281,24 @@ def _is_schedule_task_claimed(task_key, now_ts, legacy_check_fn=None):
         except Exception:
             pass
     slots = load_json_state(SCHEDULE_SLOTS_STATE_FILE, {})
-    entry = slots.get(task_key)
-    if isinstance(entry, dict):
-        ts_val = float(entry.get("ts") or 0.0)
-        if entry.get("status") in ("claimed", "sent") and (ts_val <= 0 or (now_ts - ts_val) < 20 * 3600):
+    for candidate_key in _related_task_keys(task_key):
+        entry = slots.get(candidate_key)
+        if isinstance(entry, dict):
+            ts_val = float(entry.get("ts") or 0.0)
+            status = str(entry.get("status") or "").lower()
+            if status == "sent" and (ts_val <= 0 or (now_ts - ts_val) < 22 * 3600):
+                return True
+            if status == "claimed" and ts_val > 0 and (now_ts - ts_val) < 900:
+                return True
+        elif isinstance(entry, (int, float)) and (now_ts - float(entry)) < 22 * 3600:
             return True
-    elif isinstance(entry, (int, float)) and (now_ts - float(entry)) < 20 * 3600:
-        return True
     return False
 
 
 def _claim_schedule_task(task_key, now_ts, meta=None):
-    slots = load_json_state(SCHEDULE_SLOTS_STATE_FILE, {})
     if _is_schedule_task_claimed(task_key, now_ts):
         return False
+    slots = load_json_state(SCHEDULE_SLOTS_STATE_FILE, {})
     slots[task_key] = {
         "status": "claimed",
         "ts": float(now_ts),
@@ -301,15 +320,27 @@ def _claim_schedule_task(task_key, now_ts, meta=None):
 
 def _finalize_schedule_task(task_key, now_ts, ok=True):
     slots = load_json_state(SCHEDULE_SLOTS_STATE_FILE, {})
-    cur = slots.get(task_key)
-    if isinstance(cur, dict):
-        cur["status"] = "sent" if ok else "failed_locked"
-        cur["finished_ts"] = float(now_ts)
-        slots[task_key] = cur
-        try:
-            _write_json_atomic(SCHEDULE_SLOTS_STATE_FILE, slots)
-        except Exception:
-            pass
+    if ok:
+        for candidate_key in _related_task_keys(task_key):
+            cur = slots.get(candidate_key)
+            if isinstance(cur, dict):
+                cur["status"] = "sent"
+                cur["finished_ts"] = float(now_ts)
+                slots[candidate_key] = cur
+            else:
+                slots[candidate_key] = {
+                    "status": "sent",
+                    "ts": float(now_ts),
+                    "finished_ts": float(now_ts),
+                    "run_id": os.environ.get("GITHUB_RUN_ID") or "local",
+                }
+    else:
+        # Release failed claim so a subsequent run in the same window can retry cleanly
+        slots.pop(task_key, None)
+    try:
+        _write_json_atomic(SCHEDULE_SLOTS_STATE_FILE, slots)
+    except Exception:
+        pass
 
 
 def _get_free_and_total_usdt_balance(tx):
@@ -371,12 +402,6 @@ def _inspect_live_swap_positions(tx):
 # =====================================================================
 
 def update_and_check_daily_risk_guard(equity_usd, signals_state=None, now_ts=None):
-    """
-    Tracks daily starting equity and consecutive SL streaks.
-    Blocks new entries when daily drawdown >= OKX_MAX_DAILY_LOSS_PCT
-    or consecutive SL count >= OKX_MAX_CONSECUTIVE_SL.
-    Returns (allowed: bool, reason: str, risk_mult: float).
-    """
     ts = float(now_ts or datetime.now(timezone.utc).timestamp())
     day_key = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
     eq = max(0.0, float(equity_usd or 0.0))
@@ -394,7 +419,6 @@ def update_and_check_daily_risk_guard(equity_usd, signals_state=None, now_ts=Non
     else:
         day_rec["peak_equity"] = max(float(day_rec.get("peak_equity") or eq), eq)
 
-    # Count recent closed SL (without TP1) events in current UTC day
     day_start_ts = datetime.strptime(day_key, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
     today_sl_events = []
     for rec in (signals_state or {}).values():
@@ -410,7 +434,6 @@ def update_and_check_daily_risk_guard(equity_usd, signals_state=None, now_ts=Non
             if ev_ts >= day_start_ts:
                 today_sl_events.append(ev_ts)
 
-    # Also check if any recent win/tp1 happened after the last SL today
     last_win_ts = 0.0
     for rec in (signals_state or {}).values():
         if not isinstance(rec, dict):
@@ -429,7 +452,6 @@ def update_and_check_daily_risk_guard(equity_usd, signals_state=None, now_ts=Non
     day_rec["consecutive_sl"] = streak
     state[day_key] = day_rec
 
-    # Keep only last 14 days
     cutoff_day = datetime.fromtimestamp(ts - 14 * 86400, tz=timezone.utc).strftime("%Y-%m-%d")
     pruned = {k: v for k, v in state.items() if k >= cutoff_day}
     _write_json_atomic(DAILY_RISK_STATE_FILE, pruned)
@@ -443,7 +465,6 @@ def update_and_check_daily_risk_guard(equity_usd, signals_state=None, now_ts=Non
     if streak >= int(OKX_MAX_CONSECUTIVE_SL):
         return False, f"consecutive_sl={streak} >= {OKX_MAX_CONSECUTIVE_SL}", 0.0
 
-    # Reduce risk slightly during recovery below base equity or after 1 SL
     risk_mult = 1.0
     if eq < float(OKX_BASE_EQUITY_USD):
         risk_mult *= 0.80
@@ -454,12 +475,6 @@ def update_and_check_daily_risk_guard(equity_usd, signals_state=None, now_ts=Non
 
 
 def compute_dynamic_sizing(equity_usd, entry_price, sl_price, used_margin_usd=0.0, risk_mult=1.0):
-    """
-    Capital-preserving dynamic sizing:
-    - When equity is below OKX_BASE_EQUITY_USD, keeps leverage conservative (2x-3x)
-      and scales risk proportionally so drawdowns shrink rather than accelerate.
-    - Enforces strict dollar risk cap (including round-trip fees + slippage buffer).
-    """
     eq = max(0.0, float(equity_usd or 0.0))
     if eq <= 0:
         return {
@@ -472,7 +487,6 @@ def compute_dynamic_sizing(equity_usd, entry_price, sl_price, used_margin_usd=0.
         }
 
     base_eq = max(float(OKX_BASE_EQUITY_USD), 1.0)
-    # In drawdown below base equity, keep leverage low (2..OKX_MAX_LEVERAGE); above base, allow up to OKX_MAX_LEVERAGE
     if eq < base_eq:
         lev = max(int(OKX_MIN_LEVERAGE), min(int(OKX_MAX_LEVERAGE), 2))
     else:
@@ -2281,12 +2295,16 @@ def wrap_text_lines(draw, text, font, max_width):
 
 def _format_voiceover_for_tts(raw_text):
     txt = str(raw_text or "")
-    txt = re.sub(r"\bTP1\b", "тейк один", txt, flags=re.IGNORECASE)
-    txt = re.sub(r"\bTP2\b", "тейк два", txt, flags=re.IGNORECASE)
-    txt = re.sub(r"\bTP3\b", "тейк три", txt, flags=re.IGNORECASE)
+    txt = txt.replace("+", " плюс ").replace("-", " минус ")
+    txt = re.sub(r"\bTP1\b", "первую цель", txt, flags=re.IGNORECASE)
+    txt = re.sub(r"\bTP2\b", "вторую цель", txt, flags=re.IGNORECASE)
+    txt = re.sub(r"\bTP3\b", "третью цель", txt, flags=re.IGNORECASE)
     txt = re.sub(r"\bBE\b", "безубыток", txt)
     txt = re.sub(r"\bSL\b", "стоп", txt)
-    return re.sub(r"\s+", " ", txt).strip()
+    txt = re.sub(r"\bBTC\b", "биткоин", txt, flags=re.IGNORECASE)
+    txt = re.sub(r"\bETH\b", "эфир", txt, flags=re.IGNORECASE)
+    txt = re.sub(r"\s+", " ", txt).strip()
+    return txt
 
 
 async def _synthesize_tts_async(text, audio_path, voice, rate):
@@ -2353,14 +2371,14 @@ def generate_voiceover_audio(narration_text, audio_path="voiceover.mp3", voice=N
         return False
 
     primary_voice = (voice or TTS_VOICE or "en-US-AndrewNeural").strip()
-    use_rate = (rate or TTS_RATE or "-3%").strip()
+    use_rate = (rate or TTS_RATE or "-2%").strip()
     voices_to_try = [primary_voice]
     if primary_voice.startswith("ru-RU") and TIKTOK_TTS_FALLBACK_VOICE not in voices_to_try:
         voices_to_try.append(TIKTOK_TTS_FALLBACK_VOICE)
 
     last_err = None
     for v_name in voices_to_try:
-        for r_try in (use_rate, "+4%"):
+        for r_try in (use_rate, "+0%"):
             for attempt in range(2):
                 try:
                     if _run_tts_attempt(spoken_text, audio_path, v_name, r_try):
@@ -2538,10 +2556,8 @@ def _has_meaningful_x_recap_reason(summary, scanned_cache=None):
 def build_x_daily_recap_tweet(tickers, signals_state, scanned_cache=None, summary=None):
     if summary is None:
         summary = collect_24h_honest_deal_summary(signals_state or {}, scanned_cache=scanned_cache, tickers=tickers)
-    btc = (tickers or {}).get("BTC/USDT:USDT", {})
-    eth = (tickers or {}).get("ETH/USDT:USDT", {})
-    btc_chg = float(btc.get("percentage") or 0.0)
-    eth_chg = float(eth.get("percentage") or 0.0)
+    btc_chg = float((summary or {}).get("btc_chg") or 0.0)
+    eth_chg = float((summary or {}).get("eth_chg") or 0.0)
 
     vol_spikes = sorted(
         [
@@ -2556,18 +2572,18 @@ def build_x_daily_recap_tweet(tickers, signals_state, scanned_cache=None, summar
         for x in vol_spikes[:2]
     )
 
-    top_deals = summary.get("top_deals") or []
+    top_deals = (summary or {}).get("top_deals") or []
     deals_str = ", ".join(
         f"${d['sym']} {d['pct']:+.1f}% ({d['stage']})"
         for d in top_deals[:3]
     )
 
-    total = int(summary.get("total") or 0)
-    tp1 = int(summary.get("tp1") or 0)
-    tp2 = int(summary.get("tp2") or 0)
-    tp3 = int(summary.get("tp3") or 0)
-    be = int(summary.get("be") or 0)
-    sl = int(summary.get("sl") or 0)
+    total = int((summary or {}).get("total") or 0)
+    tp1 = int((summary or {}).get("tp1") or 0)
+    tp2 = int((summary or {}).get("tp2") or 0)
+    tp3 = int((summary or {}).get("tp3") or 0)
+    be = int((summary or {}).get("be") or 0)
+    sl = int((summary or {}).get("sl") or 0)
     tg_link = clean_url(TG_CHANNEL_URL) or "https://t.me/CryptoSignalRadar2026"
 
     lines = [
@@ -2606,10 +2622,11 @@ def maybe_publish_daily_x_recap(tickers, signals_state, scanned_cache=None, slot
 
     if not _claim_schedule_task(task_key, now_ts, meta={"date": today_str}):
         return False
-    _mark_x_daily_post_sent(today_str)
 
     tweet_text = build_x_daily_recap_tweet(tickers, signals_state, scanned_cache=scanned_cache, summary=summary)
     sent_ok = dispatch_x_draft_to_telegram(tweet_text, context_label="DAILY 24H RECAP")
+    if sent_ok:
+        _mark_x_daily_post_sent(today_str)
 
     if not ENABLE_X_AUTO_POST:
         _finalize_schedule_task(task_key, now_ts, ok=sent_ok)
@@ -2627,6 +2644,7 @@ def maybe_publish_daily_x_recap(tickers, signals_state, scanned_cache=None, slot
         resp = client.create_tweet(text=tweet_text)
         tweet_id = (resp.data or {}).get("id")
         print(f"Posted daily 24h recap to X (tweet_id={tweet_id}).")
+        _mark_x_daily_post_sent(today_str)
         _finalize_schedule_task(task_key, now_ts, ok=True)
         return True
     except Exception as e:
@@ -2946,11 +2964,11 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4", char
             has_vo = bool(vo_text) and generate_voiceover_audio(vo_text, raw_mp3, voice=TIKTOK_TTS_VOICE, rate=TIKTOK_TTS_RATE)
 
             if has_vo:
-                vo_dur = get_media_duration(raw_mp3, default_dur=12.5)
-                seg_dur = round(max(11.5, vo_dur + 0.55), 2)
+                vo_dur = get_media_duration(raw_mp3, default_dur=11.0)
+                seg_dur = round(max(10.5, vo_dur + 0.55), 2)
                 audio_files.append(raw_mp3)
             else:
-                seg_dur = 12.5
+                seg_dur = 11.0
                 fb_mp3 = os.path.join(tmp_dir, f"fb_{idx + 1}.mp3")
                 if _create_fallback_audio(fb_mp3, duration_sec=seg_dur):
                     audio_files.append(fb_mp3)
@@ -3029,12 +3047,163 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4", char
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
-def collect_24h_honest_deal_summary(signals_state, scanned_cache=None, tickers=None):
-    now_ts = datetime.now(timezone.utc).timestamp()
-    cutoff_ts = now_ts - (24.0 * 3600.0)
+# =====================================================================
+# ЕДИНАЯ СТАТИСТИКА СИГНАЛОВ (24Ч / 7Д / 30Д) И СВОДКА ДЛЯ X / TIKTOK
+# =====================================================================
 
-    total = 0
-    tp1_cnt = tp2_cnt = tp3_cnt = be_cnt = sl_cnt = open_cnt = 0
+def _extract_record_event_ts(rec):
+    last_ev = rec.get("last_event") if isinstance(rec.get("last_event"), dict) else {}
+    for cand in (last_ev.get("ts"), rec.get("closed_at")):
+        if cand is not None and float(cand) > 0:
+            return float(cand)
+    return 0.0
+
+
+def _extract_record_published_ts(rec):
+    raw_pub = rec.get("published_at")
+    raw_candle = rec.get("candle_ts")
+    if raw_pub is not None and float(raw_pub) > 0:
+        return float(raw_pub)
+    if raw_candle is not None and float(raw_candle) > 0:
+        return float(raw_candle) / 1000.0
+    return 0.0
+
+
+def _collect_window_signal_records(signals_state, window_hours=None, now_ts=None):
+    """
+    Single source of truth for signals published within `window_hours`.
+    Also returns `recent_events_in_window` separately so deal updates on older
+    open positions do not inflate the "new signals published in 24h" count.
+    """
+    ts_now = float(now_ts or datetime.now(timezone.utc).timestamp())
+    cutoff_ts = (ts_now - float(window_hours) * 3600.0) if window_hours else None
+
+    published_recs = []
+    recent_event_recs = []
+    seen_pub = set()
+    seen_ev = set()
+
+    for _, rec in (signals_state or {}).items():
+        if not isinstance(rec, dict) or not rec.get("message_id"):
+            continue
+        sym = str(rec.get("symbol") or "").upper()
+        if not is_valid_crypto_perp(sym, require_major=False):
+            continue
+
+        pub_ts = _extract_record_published_ts(rec)
+        ev_ts = _extract_record_event_ts(rec)
+        dedup_id = f"{sym}:{str(rec.get('direction') or '').upper()}:{int(rec.get('message_id'))}"
+
+        pub_in = (cutoff_ts is None) or (pub_ts > 0 and cutoff_ts <= pub_ts <= ts_now + 3600)
+        ev_in = (cutoff_ts is None) or (ev_ts > 0 and cutoff_ts <= ev_ts <= ts_now + 3600)
+
+        if pub_in and dedup_id not in seen_pub:
+            seen_pub.add(dedup_id)
+            published_recs.append((pub_ts, rec))
+
+        if ev_in and dedup_id not in seen_ev:
+            seen_ev.add(dedup_id)
+            recent_event_recs.append((ev_ts or pub_ts, rec))
+
+    published_recs.sort(key=lambda x: x[0], reverse=True)
+    recent_event_recs.sort(key=lambda x: x[0], reverse=True)
+    return [r for _, r in published_recs], [r for _, r in recent_event_recs]
+
+
+def collect_published_signal_stats(signals_state, window_hours=None):
+    pub_recs, _ = _collect_window_signal_records(signals_state, window_hours=window_hours)
+    total = tp1 = tp2 = tp3 = be = sl = 0
+
+    for rec in pub_recs:
+        total += 1
+        reported = set(rec.get("reported") or [])
+        has_tp1 = ("tp1" in reported) or bool(rec.get("breakeven_active")) or ("be" in reported)
+        has_tp2 = "tp2" in reported
+        has_tp3 = "tp3" in reported
+        has_be = "be" in reported
+        has_sl = ("sl" in reported) and (not has_tp1) and (not has_be)
+
+        if has_tp1:
+            tp1 += 1
+        if has_tp2:
+            tp2 += 1
+        if has_tp3:
+            tp3 += 1
+        if has_be:
+            be += 1
+        if has_sl:
+            sl += 1
+
+    return {"total": total, "tp1": tp1, "tp2": tp2, "tp3": tp3, "be": be, "sl": sl}
+
+
+def _calc_honest_deal_move_pct(rec):
+    direction = str(rec.get("direction") or "LONG").upper()
+    entry = float(rec.get("entry") or 0.0)
+    tp1 = float(rec.get("tp1") or 0.0)
+    tp2 = float(rec.get("tp2") or 0.0)
+    tp3 = float(rec.get("tp3") or 0.0)
+    init_sl = float(
+        rec.get("initial_sl") if rec.get("initial_sl") is not None else (rec.get("sl") or 0.0)
+    )
+    reported = set(rec.get("reported") or [])
+    has_tp1 = "tp1" in reported or bool(rec.get("breakeven_active")) or ("be" in reported)
+    has_tp2 = "tp2" in reported
+    has_tp3 = "tp3" in reported
+    has_be = "be" in reported
+    has_sl = "sl" in reported and not has_tp1 and not has_be
+
+    if entry <= 0:
+        return None, "OPEN"
+
+    tp1_pct = abs((tp1 - entry) / entry) * 100.0 if tp1 > 0 else 0.0
+    tp2_pct = abs((tp2 - entry) / entry) * 100.0 if tp2 > 0 else tp1_pct
+    tp3_pct = abs((tp3 - entry) / entry) * 100.0 if tp3 > 0 else tp2_pct
+    sl_pct = -abs((init_sl - entry) / entry) * 100.0 if init_sl > 0 else -1.5
+    be_pct = float(OKX_BE_BUFFER_PCT)
+
+    if has_sl:
+        return sl_pct, "SL"
+
+    if has_tp3 and tp3 > 0:
+        est = (
+            OKX_TP1_CLOSE_RATIO * tp1_pct
+            + OKX_TP2_CLOSE_RATIO * tp2_pct
+            + max(0.0, 1.0 - OKX_TP1_CLOSE_RATIO - OKX_TP2_CLOSE_RATIO) * tp3_pct
+        )
+        return est, "TP3"
+
+    if has_tp2 and tp2 > 0:
+        rem_ratio = max(0.0, 1.0 - OKX_TP1_CLOSE_RATIO - OKX_TP2_CLOSE_RATIO)
+        tail_pct = be_pct if bool(rec.get("closed")) else 0.0
+        est = OKX_TP1_CLOSE_RATIO * tp1_pct + OKX_TP2_CLOSE_RATIO * tp2_pct + rem_ratio * tail_pct
+        return est, "TP2"
+
+    if has_be:
+        rem_ratio = max(0.0, 1.0 - OKX_TP1_CLOSE_RATIO)
+        est = OKX_TP1_CLOSE_RATIO * tp1_pct + rem_ratio * be_pct
+        return est, "BE"
+
+    if has_tp1 and tp1 > 0:
+        est = OKX_TP1_CLOSE_RATIO * tp1_pct
+        stage = "TP1" if bool(rec.get("closed")) else "TP1+"
+        return est, stage
+
+    return None, "OPEN"
+
+
+def collect_24h_honest_deal_summary(signals_state, scanned_cache=None, tickers=None):
+    pub_24h_recs, ev_24h_recs = _collect_window_signal_records(signals_state, window_hours=24)
+    stats_24h = collect_published_signal_stats(signals_state, window_hours=24)
+
+    total = stats_24h["total"]
+    tp1_cnt = stats_24h["tp1"]
+    tp2_cnt = stats_24h["tp2"]
+    tp3_cnt = stats_24h["tp3"]
+    be_cnt = stats_24h["be"]
+    sl_cnt = stats_24h["sl"]
+    open_cnt = sum(1 for r in pub_24h_recs if not bool(r.get("closed")))
+
     net_pct_sum = 0.0
     best_move_txt = None
     best_move_val = None
@@ -3056,85 +3225,18 @@ def collect_24h_honest_deal_summary(signals_state, scanned_cache=None, tickers=N
     btc_chg = float(((tickers or {}).get("BTC/USDT:USDT") or {}).get("percentage") or 0.0)
     eth_chg = float(((tickers or {}).get("ETH/USDT:USDT") or {}).get("percentage") or 0.0)
 
-    recent_recs = []
-    for rec in (signals_state or {}).values():
-        if not isinstance(rec, dict) or not rec.get("message_id"):
-            continue
+    # Combine 24h published signals and 24h closed/updated setups without duplicating
+    combined_for_moves = {}
+    for rec in pub_24h_recs + ev_24h_recs:
+        uid = f"{rec.get('symbol')}:{rec.get('direction')}:{rec.get('message_id')}"
+        if uid not in combined_for_moves:
+            combined_for_moves[uid] = rec
+
+    for rec in combined_for_moves.values():
         sym_full = str(rec.get("symbol") or "").upper()
-        if not is_valid_crypto_perp(sym_full, require_major=False):
-            continue
-
-        raw_pub = rec.get("published_at")
-        raw_candle = rec.get("candle_ts")
-        if raw_pub is not None and float(raw_pub) > 0:
-            pub_ts = float(raw_pub)
-        elif raw_candle is not None and float(raw_candle) > 0:
-            pub_ts = float(raw_candle) / 1000.0
-        else:
-            continue
-
-        if pub_ts < cutoff_ts or pub_ts > now_ts + 3600:
-            continue
-
-        recent_recs.append((pub_ts, rec))
-
-    recent_recs.sort(key=lambda x: x[0], reverse=True)
-
-    for _, rec in recent_recs:
-        sym_full = str(rec.get("symbol") or "").upper()
-        total += 1
         direction = str(rec.get("direction") or "LONG").upper()
-        entry = float(rec.get("entry") or 0.0)
-        tp1 = float(rec.get("tp1") or 0.0)
-        tp2 = float(rec.get("tp2") or 0.0)
-        tp3 = float(rec.get("tp3") or 0.0)
-        init_sl = float(
-            rec.get("initial_sl") if rec.get("initial_sl") is not None else (rec.get("sl") or 0.0)
-        )
-        reported = set(rec.get("reported") or [])
         clean_sym = sym_full.split("/")[0]
-
-        has_tp1 = "tp1" in reported or bool(rec.get("breakeven_active"))
-        has_tp2 = "tp2" in reported
-        has_tp3 = "tp3" in reported
-        has_be = "be" in reported
-        has_sl = "sl" in reported and not has_tp1 and not has_be
-
-        if has_tp1:
-            tp1_cnt += 1
-        if has_tp2:
-            tp2_cnt += 1
-        if has_tp3:
-            tp3_cnt += 1
-        if has_be:
-            be_cnt += 1
-
-        deal_est_pct = None
-        stage_label = "OPEN"
-        if has_sl:
-            sl_cnt += 1
-            stage_label = "SL"
-            if entry > 0 and init_sl > 0:
-                deal_est_pct = -abs((init_sl - entry) / entry) * 100.0
-            else:
-                deal_est_pct = -1.5
-        elif has_tp3 and entry > 0 and tp3 > 0:
-            stage_label = "TP3"
-            deal_est_pct = abs((tp3 - entry) / entry) * 100.0
-        elif has_tp2 and entry > 0 and tp2 > 0:
-            stage_label = "TP2"
-            deal_est_pct = abs((tp2 - entry) / entry) * 100.0
-        elif has_be and entry > 0:
-            stage_label = "BE"
-            deal_est_pct = float(OKX_BE_BUFFER_PCT)
-        elif has_tp1 and entry > 0 and tp1 > 0:
-            stage_label = "TP1"
-            deal_est_pct = abs((tp1 - entry) / entry) * 100.0
-            if not rec.get("closed"):
-                open_cnt += 1
-        else:
-            if not rec.get("closed"):
-                open_cnt += 1
+        deal_est_pct, stage_label = _calc_honest_deal_move_pct(rec)
 
         if deal_est_pct is not None:
             net_pct_sum += deal_est_pct
@@ -3154,8 +3256,10 @@ def collect_24h_honest_deal_summary(signals_state, scanned_cache=None, tickers=N
     top_deals = deal_entries[:3]
     if top_deals and top_deals[0].get("rec"):
         featured_rec = top_deals[0]["rec"]
-    elif recent_recs:
-        featured_rec = recent_recs[0][1]
+    elif pub_24h_recs:
+        featured_rec = pub_24h_recs[0]
+    elif ev_24h_recs:
+        featured_rec = ev_24h_recs[0]
 
     closed_deals = max(0, total - open_cnt)
     sl_rate_all_pct = (sl_cnt / total * 100.0) if total > 0 else 0.0
@@ -3224,42 +3328,69 @@ def generate_daily_deals_recap_reel(summary):
     max_vol_str = str(summary.get("max_vol_str") or "x2.0+")
     top_deals = summary.get("top_deals") or []
     chart_path = summary.get("chart_path")
-    chart_label = summary.get("chart_label") or "ГРАФИК"
+    chart_label = summary.get("chart_label") or "BTC"
 
     is_positive_day = net_sum >= 0.0
-    tg_handle = clean_url(TG_CHANNEL_URL) or "Telegram-канал"
+    tg_handle = clean_url(TG_CHANNEL_URL) or "https://t.me/CryptoSignalRadar2026"
     tg_short = tg_handle.replace("https://", "").replace("http://", "")
 
-    deal_bullets = [
-        f"${d['sym']} {d['dir']}: {d['pct']:+.2f}% ({d['stage']})"
-        for d in top_deals[:3]
-    ]
-    if not deal_bullets:
+    has_any_signals = total > 0 or bool(top_deals) or (tp1 + tp2 + tp3 + be + sl) > 0
+
+    if top_deals:
+        deal_bullets = [
+            f"${d['sym']} {d['dir']}: {d['pct']:+.2f}% ({d['stage']})"
+            for d in top_deals[:3]
+        ]
+    elif total > 0:
+        deal_bullets = [
+            f"Новых сигналов за 24ч: {total}",
+            f"В работе сейчас: {open_cnt}",
+            "Следим за подходом к целям и стопам",
+        ]
+    else:
         deal_bullets = [
             "Ждём чистый импульс и всплеск объёма",
-            "Без входов в слабый боковик",
-            "Все живые сетапы — в Telegram",
+            "В слабый боковик бот не заходит",
+            "Все живые сетапы выходят в Telegram",
         ]
 
-    best_spoken = ", ".join(
-        f"{d['sym']} {d['dir']} {d['pct']:+.1f} процента, цель {d['stage']}"
-        for d in top_deals[:2]
-    ) if top_deals else "крупных отработавших сделок за сутки не было"
-
     vo_1 = (
-        f"Вечерний свод по рынку и объёмам за сутки. Биткоин изменился на {btc_chg:+.1f} процента, "
-        f"эфир — на {eth_chg:+.1f} процента, а максимальный всплеск объёмов фиксировали по {max_vol_str}. "
-        f"Алгоритм отбирает только импульсные движения с подтверждением объёма."
+        f"Как прошёл день на крипторынке. Биткоин за сутки {btc_chg:+.1f}%, "
+        f"эфир — {eth_chg:+.1f}%. По объёмам сильнее всего выстрелил {max_vol_str}."
     )
-    vo_2 = (
-        f"Смотрим на лучшие отработавшие сделки по нашим биржевым входам: {best_spoken}. "
-        f"На графике {chart_label} видны уровни входа, цели и защитный стоп без скрытых правок."
-    )
-    vo_3 = (
-        f"Честный итог за 24 часа: всего {total} сигналов, в работе {open_cnt}, "
-        f"тейки TP1, TP2 и TP3 — {tp1}, {tp2} и {tp3}, безубытков {be}, стопов {sl} ({sl_rate_all:.0f} процентов). "
-        f"Сигналы и обновления по целям в реальном времени выходят в Telegram-канале — ссылка в описании."
-    )
+
+    if top_deals:
+        best_spoken = ", ".join(
+            f"{d['sym']} {d['dir']} {d['pct']:+.1f}%, {d['stage']}"
+            for d in top_deals[:2]
+        )
+        vo_2 = (
+            f"По сделкам лучше всего отработали: {best_spoken}. "
+            f"На графике {chart_label} отмечены вход, цели и защитный стоп."
+        )
+    elif total > 0:
+        vo_2 = (
+            f"За сутки бот дал {total} сигнал, сейчас в работе {open_cnt}. "
+            f"На графике {chart_label} видно, как цена отрабатывает рабочие уровни."
+        )
+    else:
+        vo_2 = (
+            f"Сегодня рынок шёл вязко, поэтому бот не лез в лишние сделки и бережно фильтровал шум. "
+            f"На графике {chart_label} — текущая картина по импульсу и объёмам."
+        )
+
+    if has_any_signals:
+        vo_3 = (
+            f"Итог за сутки: сигналов {total}, в работе {open_cnt}. "
+            f"Целей достигли: первой {tp1}, второй {tp2}, третьей {tp3}. "
+            f"Безубытков {be}, стопов {sl} — это {sl_rate_all:.0f}% от всех сигналов. "
+            f"Все сигналы и апдейты — в Telegram, ссылка в описании."
+        )
+    else:
+        vo_3 = (
+            f"Итог за сутки честный: новых сигналов ноль, стопов ноль. "
+            f"Как только появится нормальный импульс с объёмом и трендом, сигнал сразу выйдет в Telegram — заглядывайте."
+        )
 
     slides = [
         {
@@ -3281,9 +3412,9 @@ def generate_daily_deals_recap_reel(summary):
             "is_bull": (btc_chg + eth_chg) >= 0,
         },
         {
-            "kicker": f"ЛУЧШИЕ СДЕЛКИ БОТА • {chart_label}",
+            "kicker": f"РАЗБОР СДЕЛОК И ГРАФИК • {chart_label}",
             "big_stat": f"{net_sum:+.1f}%",
-            "headline": "Отработка реальных входов по целям",
+            "headline": "Отработка входов по целям" if has_any_signals else "Оценка рынка без лишних входов",
             "metrics": [
                 ("TP1 / TP2", f"{tp1} / {tp2}", "#10E08C"),
                 ("TP3 / BE", f"{tp3} / {be}", "#38BDF8"),
@@ -3297,7 +3428,7 @@ def generate_daily_deals_recap_reel(summary):
         {
             "kicker": "ИТОГ ЗА 24Ч И LIVE-СИГНАЛЫ",
             "big_stat": f"SL {sl_rate_all:.0f}%",
-            "headline": f"Сделок: {total} • Стопов: {sl} • BE: {be}",
+            "headline": f"Сигналов: {total} • Стопов: {sl} • BE: {be}",
             "metrics": [
                 ("СИГНАЛОВ", str(total), "#38BDF8"),
                 ("BE / SL", f"{be} / {sl}", "#FACC15"),
@@ -3316,8 +3447,9 @@ def generate_daily_deals_recap_reel(summary):
     ]
 
     top_tags = " ".join(f"${d['sym']}" for d in top_deals[:3])
+    tags_part = f" ({top_tags} BTC ETH)" if top_tags else " (BTC ETH)"
     caption = (
-        f"Рынок и сделки за 24ч ({top_tags} BTC ETH): {net_sum:+.1f}%, TP1:{tp1} TP2:{tp2} TP3:{tp3}, BE:{be}, SL:{sl}. "
+        f"Рынок и сделки за 24ч{tags_part}: {net_sum:+.1f}%, TP1:{tp1} TP2:{tp2} TP3:{tp3}, BE:{be}, SL:{sl}. "
         f"Live в ТГ: {tg_short} #крипта #трейдинг"
     )
     video_path = "tiktok_reel.mp4"
@@ -3462,15 +3594,15 @@ def maybe_generate_tiktok_reels(
         return 0
 
     try:
-        with open(TT_DAILY_RECAP_STATE_FILE, "w", encoding="utf-8") as f:
-            f.write(today_str)
-    except Exception:
-        pass
-
-    try:
         if summary is None:
             summary = collect_24h_honest_deal_summary(signals_state or {}, scanned_cache=scanned_cache, tickers=tickers)
         ok = generate_daily_deals_recap_reel(summary)
+        if ok:
+            try:
+                with open(TT_DAILY_RECAP_STATE_FILE, "w", encoding="utf-8") as f:
+                    f.write(today_str)
+            except Exception:
+                pass
         _finalize_schedule_task(task_key, now_ts, ok=ok)
         return 1 if ok else 0
     except Exception as e:
@@ -3506,13 +3638,8 @@ def find_prior_signals_for_symbol(
         if direction and str(rec.get("direction") or "").upper() != str(direction).upper():
             continue
         if max_age_sec > 0:
-            raw_pub = rec.get("published_at")
-            raw_candle = rec.get("candle_ts")
-            if raw_pub is not None and float(raw_pub) > 0:
-                rec_ts = float(raw_pub)
-            elif raw_candle is not None and float(raw_candle) > 0:
-                rec_ts = float(raw_candle) / 1000.0
-            else:
+            rec_ts = _extract_record_published_ts(rec)
+            if rec_ts <= 0:
                 continue
             if (now_ts - rec_ts) > max_age_sec:
                 continue
@@ -4114,73 +4241,6 @@ def send_quiet_educational_card(tickers):
 # ПУНКТ 1: СТАТИСТИКА В ДАЙДЖЕСТАХ (СИГНАЛЫ + СОБЫТИЯ ЗА ОКНО, БЕЗ ДУБЛЕЙ)
 # =====================================================================
 
-def _extract_record_event_ts(rec):
-    last_ev = rec.get("last_event") if isinstance(rec.get("last_event"), dict) else {}
-    for cand in (last_ev.get("ts"), rec.get("closed_at")):
-        if cand is not None and float(cand) > 0:
-            return float(cand)
-    return 0.0
-
-
-def collect_published_signal_stats(signals_state, window_hours=None):
-    now_ts = datetime.now(timezone.utc).timestamp()
-    cutoff_ts = (now_ts - float(window_hours) * 3600.0) if window_hours else None
-    total = tp1 = tp2 = tp3 = be = sl = 0
-    seen_keys = set()
-
-    for key, rec in (signals_state or {}).items():
-        if not isinstance(rec, dict) or not rec.get("message_id"):
-            continue
-        sym = str(rec.get("symbol") or "").upper()
-        if not is_valid_crypto_perp(sym, require_major=False):
-            continue
-
-        raw_pub = rec.get("published_at")
-        raw_candle = rec.get("candle_ts")
-        if raw_pub is not None and float(raw_pub) > 0:
-            pub_ts = float(raw_pub)
-        elif raw_candle is not None and float(raw_candle) > 0:
-            pub_ts = float(raw_candle) / 1000.0
-        else:
-            pub_ts = 0.0
-
-        ev_ts = _extract_record_event_ts(rec)
-        in_window = True
-        if cutoff_ts is not None:
-            pub_in = (pub_ts > 0) and (cutoff_ts <= pub_ts <= now_ts + 3600)
-            ev_in = (ev_ts > 0) and (cutoff_ts <= ev_ts <= now_ts + 3600)
-            in_window = pub_in or ev_in
-
-        if not in_window:
-            continue
-
-        dedup_id = f"{sym}:{str(rec.get('direction') or '').upper()}:{int(rec.get('message_id'))}"
-        if dedup_id in seen_keys:
-            continue
-        seen_keys.add(dedup_id)
-
-        total += 1
-        reported = set(rec.get("reported") or [])
-        has_tp1 = ("tp1" in reported) or bool(rec.get("breakeven_active")) or ("be" in reported)
-        has_tp2 = "tp2" in reported
-        has_tp3 = "tp3" in reported
-        has_be = "be" in reported
-        has_sl = ("sl" in reported) and (not has_tp1) and (not has_be)
-
-        if has_tp1:
-            tp1 += 1
-        if has_tp2:
-            tp2 += 1
-        if has_tp3:
-            tp3 += 1
-        if has_be:
-            be += 1
-        if has_sl:
-            sl += 1
-
-    return {"total": total, "tp1": tp1, "tp2": tp2, "tp3": tp3, "be": be, "sl": sl}
-
-
 def format_tp_line(label, hits, total):
     if total <= 0:
         return f"• <b>{label}:</b> 0.0% (0/0)"
@@ -4188,21 +4248,33 @@ def format_tp_line(label, hits, total):
 
 
 def _should_skip_duplicate_digest(slot_key, now_ts):
+    day_prefix = slot_key.split("-")[0] if "-" in slot_key else ""
+    slot_kind = slot_key.split("-")[-1] if "-" in slot_key else ""
+
     if os.path.exists(DIGEST_STATE_FILE):
         try:
             with open(DIGEST_STATE_FILE, encoding="utf-8") as f:
-                if f.read().strip() == slot_key:
-                    return True
+                last_marker = f.read().strip()
+            if last_marker == slot_key:
+                return True
+            if day_prefix and slot_kind in ("evening", "weekly") and last_marker.startswith(f"{day_prefix}-") and last_marker.endswith(("-evening", "-weekly")):
+                return True
         except Exception:
             pass
+
     history = load_json_state(DIGEST_HISTORY_FILE, {})
-    prev = history.get(slot_key)
-    if isinstance(prev, dict) and prev.get("sent"):
-        ts_prev = float(prev.get("ts") or now_ts)
-        if (now_ts - ts_prev) < 20 * 3600:
-            return True
-    if isinstance(prev, (int, float)) and (now_ts - float(prev)) < 20 * 3600:
-        return True
+    for hist_key, prev in history.items():
+        if hist_key == slot_key or (
+            day_prefix and slot_kind in ("evening", "weekly")
+            and str(hist_key).startswith(f"{day_prefix}-")
+            and str(hist_key).endswith(("-evening", "-weekly"))
+        ):
+            if isinstance(prev, dict) and prev.get("sent"):
+                ts_prev = float(prev.get("ts") or now_ts)
+                if (now_ts - ts_prev) < 22 * 3600:
+                    return True
+            if isinstance(prev, (int, float)) and (now_ts - float(prev)) < 22 * 3600:
+                return True
     return False
 
 
@@ -4247,7 +4319,6 @@ def send_scheduled_digests(tickers, symbols, signals_state=None, slot_type=None,
 
     if not _claim_schedule_task(task_key, now_ts, meta={"slot_type": slot_type}):
         return False, False
-    _mark_digest_sent(legacy_slot_key, now_ts)
 
     btc = (tickers or {}).get("BTC/USDT:USDT", {})
     eth = (tickers or {}).get("ETH/USDT:USDT", {})
@@ -4276,8 +4347,9 @@ def send_scheduled_digests(tickers, symbols, signals_state=None, slot_type=None,
     s_30d = collect_published_signal_stats(state_ref, window_hours=24 * 30)
     print(f"Digest signal stats ({slot_id}): 24h={s_24h}, 7d={s_7d}, 30d={s_30d}")
 
+    slot_clock_utc = now_utc.strftime("%Y-%m-%d %H:%M UTC")
     if is_weekly:
-        header = "🗓️ <b>WEEKLY SUMMARY (UTC)</b>"
+        header = f"🗓️ <b>WEEKLY SUMMARY ({slot_clock_utc})</b>"
         tp_stats_txt = (
             f"📊 <b>Published Signals Stats ({TIMEFRAME}, {s_7d['total']} sig / 7d):</b>\n"
             f"• <b>TP1 / TP2 / TP3:</b> {s_7d['tp1']} / {s_7d['tp2']} / {s_7d['tp3']}\n"
@@ -4285,7 +4357,8 @@ def send_scheduled_digests(tickers, symbols, signals_state=None, slot_type=None,
             f"<i>30d ({s_30d['total']} sig): TP1 {s_30d['tp1']} | TP2 {s_30d['tp2']} | TP3 {s_30d['tp3']} | BE {s_30d['be']} | SL {s_30d['sl']}</i>"
         )
     else:
-        header = "🌆 <b>MARKET WRAP (UTC)</b>" if is_evening else "☀️ <b>MARKET BRIEF (UTC)</b>"
+        base_title = "MARKET WRAP" if is_evening else "MARKET BRIEF"
+        header = f"{'🌆' if is_evening else '☀️'} <b>{base_title} ({slot_clock_utc})</b>"
         tp_stats_txt = (
             f"🎯 <b>Published Signals (24h, {s_24h['total']} sig):</b>\n"
             f"{format_tp_line('TP1 Hit', s_24h['tp1'], s_24h['total'])}\n"
@@ -4308,8 +4381,10 @@ def send_scheduled_digests(tickers, symbols, signals_state=None, slot_type=None,
 
     r = post_channel_message(text)
     print(f"Digest status ({header}): {r.status_code} {r.text if not r.ok else 'OK'}")
-    _finalize_schedule_task(task_key, now_ts, ok=r.ok)
-    return r.ok, False
+    if r.ok:
+        _mark_digest_sent(legacy_slot_key, now_ts)
+    _finalize_schedule_task(task_key, now_ts, ok=bool(r.ok))
+    return bool(r.ok), False
 
 
 def run_scheduled_slot_tasks(tickers, symbols, signals_state, scanned_cache=None, candidate_signals=None):
@@ -4610,320 +4685,289 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state, current_price=None,
                     propagate_event_for_pair(signals_state, symbol, direction, tag, now_ts, close_siblings=(lvl_num >= 3), sent_events=sent_events)
                     save_json_state(SIGNALS_STATE_FILE, signals_state)
                     print(f"TP{lvl_num} report sent: {symbol} (signal msg_id={reply_msg_id})")
-                    if lvl_num >= 2:
-                        profit_pct = ((target_px - entry) / entry) * 100 if is_long else ((entry - target_px) / entry) * 100
-                        x_wins.append({
-                            "symbol": symbol, "df": df, "direction": direction,
-                            "entry": entry, "tp1": tp1, "tp2": tp2, "tp3": tp3, "sl": signals_state[sig_key]["sl"],
-                            "initial_sl": signals_state[sig_key].get("initial_sl", initial_sl),
-                            "breakeven_active": bool(signals_state[sig_key].get("breakeven_active", False)),
-                            "tp_num": lvl_num, "target_price": target_px, "profit_pct": profit_pct,
-                            "vol_ratio": float(sig_rec.get("vol_ratio") or 1.0),
-                            "rsi": float(sig_rec.get("rsi") or 50.0),
-                            "adx": sig_rec.get("adx", pd.NA),
-                        })
+
+                    profit_pct = ((target_px - entry) / entry) * 100 if is_long else ((entry - target_px) / entry) * 100
+                    x_wins.append({
+                        "symbol": symbol, "df": df, "direction": direction,
+                        "entry": entry, "tp1": tp1, "tp2": tp2, "tp3": tp3, "sl": signals_state[sig_key]["sl"],
+                        "initial_sl": signals_state[sig_key].get("initial_sl", initial_sl),
+                        "breakeven_active": bool(signals_state[sig_key].get("breakeven_active", lvl_num >= 1)),
+                        "tp_num": lvl_num, "target_price": target_px, "profit_pct": profit_pct,
+                        "vol_ratio": float(sig_rec.get("vol_ratio") or 1.0),
+                        "rsi": float(sig_rec.get("rsi") or 50.0),
+                        "adx": sig_rec.get("adx", pd.NA),
+                    })
+                break
 
     return reports_sent
 
 
-def run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols):
-    print("=== MANUAL RUN DIAGNOSTICS ===")
-    try:
-        me_resp = http_request_with_retry("GET", f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getMe", timeout=15)
-        me_data = me_resp.json()
-        if me_resp.ok and me_data.get("ok"):
-            print(f"[OK] Telegram Bot API ready (@{me_data['result'].get('username', 'unknown')})")
-        else:
-            print(f"[FAIL] Telegram getMe error: {me_resp.status_code} {me_resp.text}")
-    except Exception as e:
-        print(f"[FAIL] Telegram API error: {e}")
+def analyze_symbol(
+    symbol,
+    binance_coins,
+    bybit_coins,
+    mexc_coins,
+    x_wins,
+    signals_state,
+    radar_hits,
+    watch_hits=None,
+    htf_cache=None,
+    drop_stats=None,
+    current_price=None,
+    sent_events=None,
+):
+    if not is_valid_crypto_perp(symbol, require_major=False):
+        return None, None
 
-    try:
-        chat_resp = http_request_with_retry(
-            "POST",
-            f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getChat",
-            json={"chat_id": CHANNEL_ID},
-            timeout=15,
-        )
-        chat_data = chat_resp.json()
-        if chat_resp.ok and chat_data.get("ok"):
-            print(f"[OK] Channel access verified ({chat_data['result'].get('title') or CHANNEL_ID})")
-        else:
-            print(f"[FAIL] Channel access error ({CHANNEL_ID}): {chat_resp.status_code} {chat_resp.text}")
-    except Exception as e:
-        print(f"[FAIL] CHANNEL_ID check error: {e}")
+    ohlcv = exchange.fetch_ohlcv(symbol, timeframe=TIMEFRAME, limit=120)
+    if len(ohlcv) < 25:
+        if drop_stats is not None:
+            drop_stats["short_df"] = drop_stats.get("short_df", 0) + 1
+        return None, None
 
-    if ENABLE_OKX_AUTO_TRADE and trading_exchange is not None:
-        try:
-            free_usdt, total_usdt = _get_free_and_total_usdt_balance(trading_exchange)
-            pos_info = _inspect_live_swap_positions(trading_exchange)
-            allowed, guard_reason, risk_mult = update_and_check_daily_risk_guard(total_usdt)
-            sample_sz = compute_dynamic_sizing(
-                total_usdt, 100.0, 98.5, used_margin_usd=pos_info["used_margin_usd"], risk_mult=risk_mult
-            )
-            print(
-                f"[OK] OKX live trading ready (free={free_usdt:.2f} USDT, total={total_usdt:.2f} USDT, "
-                f"pos={pos_info['count']}/{OKX_MAX_OPEN_POSITIONS}, "
-                f"used_margin=${pos_info['used_margin_usd']:.2f}/{total_usdt * OKX_MAX_TOTAL_MARGIN_RATIO:.2f}, "
-                f"next_margin=${sample_sz['margin_usd']:.2f} x{sample_sz['leverage']}, "
-                f"max_risk=${sample_sz['max_risk_usd']:.2f}, guard={guard_reason})"
-            )
-        except Exception as e:
-            print(f"[WARN] OKX trading balance check failed: {e}")
-    else:
-        print("[INFO] OKX live auto-trade is disabled.")
+    df = enrich_indicators(pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"]))
+    reports_sent = check_past_signals_tp(df, symbol, x_wins, signals_state, current_price=current_price, sent_events=sent_events)
+    if reports_sent > 0:
+        time.sleep(1.0)
 
-    print(
-        f"[OK] Market scan ready: {len(tickers)} tickers, {len(symbols)} liquid pairs (>={MIN_24H_VOLUME/1e6:.0f}M USDT), "
-        f"Binance={len(binance_coins)}, Bybit={len(bybit_coins)}, MEXC={len(mexc_coins)}"
+    last_closed = df.iloc[-2]
+    vol_ma = last_closed["vol_ma20"]
+    vol_ratio = (float(last_closed["volume"]) / float(vol_ma)) if (pd.notna(vol_ma) and float(vol_ma) > 0) else 0.0
+    chg_15m = ((float(last_closed["close"]) - float(last_closed["open"])) / float(last_closed["open"]) * 100.0) if float(last_closed["open"]) > 0 else 0.0
+    clean_sym = symbol.split("/")[0].upper()
+
+    if vol_ratio >= RADAR_SPIKE_MULT:
+        radar_hits.append({"sym": clean_sym, "vol_ratio": vol_ratio, "chg_15m": chg_15m})
+
+    if ENABLE_SCENARIO_B_WATCH and watch_hits is not None:
+        chg_24h_val = 0.0
+        if len(df) >= LOOKBACK_24H_BARS + 2:
+            c_now = float(df.iloc[-2]["close"])
+            c_24h = float(df.iloc[-(LOOKBACK_24H_BARS + 2)]["close"])
+            if c_24h > 0:
+                chg_24h_val = ((c_now - c_24h) / c_24h) * 100.0
+        adx_num = float(last_closed["adx"]) if pd.notna(last_closed.get("adx")) else 0.0
+        if abs(chg_24h_val) >= WATCHLIST_24H_MIN_MOVE_PCT or (vol_ratio >= WATCHLIST_EARLY_VOL_MULT and adx_num >= WATCHLIST_EARLY_ADX):
+            watch_hits.append({"sym": clean_sym, "chg_24h": chg_24h_val, "vol_ratio": vol_ratio})
+
+    scan_item = {"symbol": symbol, "df": df, "vol_ratio": vol_ratio, "chg_15m": chg_15m}
+    direction = evaluate_row_filters(last_closed, drop_stats=drop_stats)
+    if not direction:
+        return None, scan_item
+
+    htf_dir, htf_text = get_htf_trend_state(symbol, cache=htf_cache)
+    if REQUIRE_HTF_TREND and htf_dir != direction:
+        if drop_stats is not None:
+            drop_stats["htf_mismatch"] = drop_stats.get("htf_mismatch", 0) + 1
+        return None, scan_item
+
+    entry = float(last_closed["close"])
+    atr = float(last_closed["atr"])
+    sl, tp1, tp2, tp3 = calc_levels(entry, atr, direction)
+    if not has_valid_tp1_distance(entry, tp1):
+        if drop_stats is not None:
+            drop_stats["small_tp1"] = drop_stats.get("small_tp1", 0) + 1
+        return None, scan_item
+
+    rr1 = calc_rr(entry, sl, tp1)
+    rr2 = calc_rr(entry, sl, tp2)
+    if rr1 < float(MIN_NET_RR_TP1) or rr2 < float(MIN_NET_RR_TP2):
+        if drop_stats is not None:
+            drop_stats["low_rr"] = drop_stats.get("low_rr", 0) + 1
+        return None, scan_item
+
+    candle_ts = int(last_closed["timestamp"])
+    sig_key = f"{symbol}:{direction}:{candle_ts}"
+    if sig_key in signals_state:
+        if drop_stats is not None:
+            drop_stats["dup_candle"] = drop_stats.get("dup_candle", 0) + 1
+        return None, scan_item
+
+    cand = {
+        "sig_key": sig_key,
+        "symbol": symbol,
+        "df": df,
+        "direction": direction,
+        "entry": entry,
+        "tp1": tp1,
+        "tp2": tp2,
+        "tp3": tp3,
+        "sl": sl,
+        "vol_ratio": vol_ratio,
+        "rsi": float(last_closed["rsi"]),
+        "adx": last_closed.get("adx", pd.NA),
+        "htf_text": htf_text,
+        "candle_ts": candle_ts,
+        "score": calc_signal_quality_score({
+            "vol_ratio": vol_ratio,
+            "adx": last_closed.get("adx", pd.NA),
+            "rsi": float(last_closed["rsi"]),
+            "entry": entry,
+            "tp1": tp1,
+        }),
+    }
+    return cand, scan_item
+
+
+def publish_selected_signal(
+    cand,
+    binance_coins,
+    bybit_coins,
+    mexc_coins,
+    signals_state,
+    markets=None,
+    okx_coins=None,
+    rotation_idx=0,
+    live_open_symbols=None,
+    sent_events=None,
+):
+    symbol = cand["symbol"]
+    if not is_valid_crypto_perp(symbol, (markets or {}).get(symbol), require_major=False):
+        return False
+
+    if has_active_position_for_symbol(
+        signals_state, symbol, live_open_symbols=live_open_symbols, sent_events=sent_events
+    ):
+        print(f"Skipping {symbol}: active/cooldown position or recent terminal event exists.")
+        return False
+
+    sig_key = cand["sig_key"]
+    direction = cand["direction"]
+    entry = cand["entry"]
+    sl = cand["sl"]
+    tp1 = cand["tp1"]
+    tp2 = cand["tp2"]
+    tp3 = cand["tp3"]
+    prior_signals = find_prior_signals_for_symbol(
+        signals_state, symbol, exclude_key=sig_key, direction=direction
     )
-    print(f"[INFO] X auto-post: {ENABLE_X_AUTO_POST} | TikTok reels: {ENABLE_TIKTOK_REELS} (evening draft -> {TIKTOK_DRAFT_CHAT_ID or 'not set'})")
-    print("=== END DIAGNOSTICS ===")
+
+    generate_chart(cand["df"], symbol, entry, tp1, tp2, tp3, sl, filename="chart.png")
+    okx_trade_meta = execute_okx_entry_for_signal(cand, markets=markets, signals_state=signals_state)
+
+    try:
+        msg_id = send_telegram_signal(
+            symbol, direction, entry, tp1, tp2, tp3, sl,
+            cand["vol_ratio"], cand["rsi"], cand["adx"], cand["htf_text"],
+            binance_coins, bybit_coins, mexc_coins,
+            okx_coins=okx_coins, rotation_idx=rotation_idx,
+            prior_signals=prior_signals, exec_meta=okx_trade_meta,
+        )
+    finally:
+        if os.path.exists("chart.png"):
+            try:
+                os.remove("chart.png")
+            except Exception:
+                pass
+
+    if msg_id is None:
+        return False
+
+    now_ts = datetime.now(timezone.utc).timestamp()
+    signals_state[sig_key] = normalize_signal_record(
+        {
+            "symbol": symbol,
+            "direction": direction,
+            "candle_ts": cand["candle_ts"],
+            "published_at": now_ts,
+            "entry": entry,
+            "initial_sl": sl,
+            "sl": sl,
+            "breakeven_active": False,
+            "tp1": tp1,
+            "tp2": tp2,
+            "tp3": tp3,
+            "vol_ratio": cand["vol_ratio"],
+            "rsi": cand["rsi"],
+            "adx": float(cand["adx"]) if pd.notna(cand.get("adx")) else None,
+            "score": cand["score"],
+            "message_id": int(msg_id),
+            "reported": [],
+            "closed": False,
+            "okx_trade": okx_trade_meta,
+        },
+        now_ts=now_ts,
+    )
+    save_json_state(SIGNALS_STATE_FILE, signals_state)
+    print(f"Published top signal {sig_key} (msg_id={msg_id}, score={cand['score']:.2f}).")
+    return True
 
 
 def main():
-    if not TELEGRAM_TOKEN or not CHANNEL_ID:
-        print("Error: TELEGRAM_TOKEN or CHANNEL_ID is missing.")
-        return
-
-    is_manual_run = (os.environ.get("GITHUB_EVENT_NAME") or "").lower() == "workflow_dispatch"
     now_utc = datetime.now(timezone.utc)
     now_ts = now_utc.timestamp()
-    slot_type, active_slot_id = get_active_schedule_slot(now_utc)
+    slot_type, slot_id = get_active_schedule_slot(now_utc)
+    print(f"Run started at UTC {now_utc.strftime('%Y-%m-%d %H:%M:%S')} (slot={slot_id or 'regular'})")
 
     signals_state = load_json_state(SIGNALS_STATE_FILE, {})
     sent_events = _prune_sent_events(load_json_state(SENT_EVENTS_STATE_FILE, {}), now_ts)
-    if sanitize_loaded_signals_state(signals_state, now_ts, sent_events=sent_events):
+    state_changed = sanitize_loaded_signals_state(signals_state, now_ts, sent_events=sent_events)
+    if sync_live_okx_positions_with_state(signals_state, sent_events=sent_events):
+        state_changed = True
+    if state_changed:
         save_json_state(SIGNALS_STATE_FILE, signals_state)
         save_json_state(SENT_EVENTS_STATE_FILE, sent_events)
 
-    if sync_live_okx_positions_with_state(signals_state, sent_events=sent_events):
-        save_json_state(SIGNALS_STATE_FILE, signals_state)
-
+    markets = {}
+    tickers = {}
     try:
         markets = exchange.load_markets()
         tickers = exchange.fetch_tickers()
     except Exception as e:
-        print(f"Exchange fetch error: {e}")
-        return
+        print(f"OKX load_markets/fetch_tickers error: {e}")
 
-    okx_coins = {
-        s.split("/")[0].upper()
-        for s, m in (markets or {}).items()
-        if is_valid_crypto_perp(s, m, require_major=False)
-    }
+    symbols = get_top_symbols(tickers, markets=markets)
+    print(f"Scanning {len(symbols)} liquid USDT perpetual pairs...")
 
     binance_coins = get_binance_coins()
     bybit_coins = get_bybit_coins(binance_coins)
     mexc_coins = get_mexc_coins()
-    symbols = get_top_symbols(tickers, markets=markets)
-
-    if is_manual_run:
-        run_health_check(tickers, binance_coins, bybit_coins, mexc_coins, symbols)
-
-    # Check daily risk guard early for informational logging
-    guard_allowed = True
-    guard_reason = "no_okx_tx"
-    guard_risk_mult = 1.0
-    if ENABLE_OKX_AUTO_TRADE and trading_exchange is not None:
-        try:
-            _, total_eq_now = _get_free_and_total_usdt_balance(trading_exchange)
-            guard_allowed, guard_reason, guard_risk_mult = update_and_check_daily_risk_guard(
-                total_eq_now, signals_state=signals_state, now_ts=now_ts
-            )
-            print(f"Risk guard status: allowed={guard_allowed} ({guard_reason})")
-        except Exception as e:
-            print(f"Risk guard pre-check warning: {e}")
+    okx_coins = {
+        str(s).split("/")[0].upper()
+        for s in symbols
+        if is_valid_crypto_perp(s, markets.get(s), require_major=False)
+    }
 
     x_wins = []
-    candidate_signals = []
-    scanned_cache = []
     radar_hits = []
     watch_hits = []
-    reports_sent = 0
     htf_cache = {}
     drop_stats = {}
-
+    candidate_signals = []
+    scanned_cache = []
     live_open_symbols = _get_live_open_symbols(trading_exchange) if trading_exchange is not None else set()
 
-    for s in symbols:
+    for sym in symbols:
         try:
-            ohlcv = exchange.fetch_ohlcv(s, timeframe=TIMEFRAME, limit=120)
-            if len(ohlcv) < 35:
-                drop_stats["short_df"] = drop_stats.get("short_df", 0) + 1
-                continue
-
-            df = enrich_indicators(pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"]))
-            last_closed = df.iloc[-2]
-            prev_closed = df.iloc[-3]
-
-            vol_ma = last_closed["vol_ma20"]
-            vol_ratio = (float(last_closed["volume"]) / float(vol_ma)) if (pd.notna(vol_ma) and float(vol_ma) > 0) else 0.0
-            chg_15m = (
-                ((float(last_closed["close"]) - float(prev_closed["close"])) / float(prev_closed["close"])) * 100
-                if float(prev_closed["close"]) > 0 else 0.0
+            cur_px = float((tickers.get(sym) or {}).get("last") or 0.0) or None
+            cand, scan_item = analyze_symbol(
+                sym, binance_coins, bybit_coins, mexc_coins, x_wins,
+                signals_state, radar_hits, watch_hits=watch_hits,
+                htf_cache=htf_cache, drop_stats=drop_stats, current_price=cur_px,
+                sent_events=sent_events,
             )
-            chg_24h = (tickers.get(s) or {}).get("percentage")
-            if chg_24h is None and len(df) >= 98:
-                base_24h = float(df.iloc[-98]["close"])
-                if base_24h > 0:
-                    chg_24h = ((float(last_closed["close"]) - base_24h) / base_24h) * 100.0
-            chg_24h_f = float(chg_24h) if chg_24h is not None else 0.0
-
-            scanned_cache.append({
-                "symbol": s,
-                "df": df,
-                "vol_ratio": vol_ratio,
-                "chg_15m": chg_15m,
-                "chg_24h": chg_24h_f,
-            })
-
-            cur_px = (tickers.get(s) or {}).get("last")
-            reports_sent += check_past_signals_tp(
-                df, s, x_wins, signals_state, current_price=cur_px, sent_events=sent_events
-            )
-
-            if vol_ratio >= RADAR_SPIKE_MULT:
-                radar_hits.append({"sym": s.split("/")[0].upper(), "vol_ratio": vol_ratio, "chg_15m": chg_15m})
-
-            if ENABLE_SCENARIO_B_WATCH and (abs(chg_24h_f) >= WATCHLIST_24H_MIN_MOVE_PCT or vol_ratio >= WATCHLIST_EARLY_VOL_MULT):
-                watch_hits.append({
-                    "sym": s.split("/")[0].upper(),
-                    "vol_ratio": vol_ratio,
-                    "chg_24h": chg_24h_f,
-                })
-
-            if not guard_allowed:
-                drop_stats["daily_guard_block"] = drop_stats.get("daily_guard_block", 0) + 1
-                continue
-
-            direction = evaluate_row_filters(last_closed, drop_stats=drop_stats)
-            if not direction:
-                continue
-
-            htf_dir, htf_text = get_htf_trend_state(s, cache=htf_cache)
-            if REQUIRE_HTF_TREND and htf_dir != direction:
-                drop_stats["htf_mismatch"] = drop_stats.get("htf_mismatch", 0) + 1
-                continue
-
-            entry = float(last_closed["close"])
-            atr = float(last_closed["atr"])
-            sl, tp1, tp2, tp3 = calc_levels(entry, atr, direction)
-
-            if not has_valid_tp1_distance(entry, tp1):
-                drop_stats["short_tp1"] = drop_stats.get("short_tp1", 0) + 1
-                continue
-
-            rr1_net = calc_rr(entry, sl, tp1)
-            rr2_net = calc_rr(entry, sl, tp2)
-            if rr1_net < MIN_NET_RR_TP1 or rr2_net < MIN_NET_RR_TP2:
-                drop_stats["low_rr"] = drop_stats.get("low_rr", 0) + 1
-                continue
-
-            candle_ts = int(last_closed["timestamp"])
-            sig_key = f"{s}:{direction}:{candle_ts}"
-            if sig_key in signals_state:
-                drop_stats["dup_candle"] = drop_stats.get("dup_candle", 0) + 1
-                continue
-
-            if has_active_position_for_symbol(signals_state, s, live_open_symbols=live_open_symbols, sent_events=sent_events):
-                drop_stats["active_or_cooldown"] = drop_stats.get("active_or_cooldown", 0) + 1
-                continue
-
-            candidate_signals.append({
-                "sig_key": sig_key,
-                "symbol": s,
-                "df": df,
-                "direction": direction,
-                "candle_ts": candle_ts,
-                "entry": entry,
-                "sl": sl,
-                "tp1": tp1,
-                "tp2": tp2,
-                "tp3": tp3,
-                "vol_ratio": vol_ratio,
-                "rsi": float(last_closed["rsi"]),
-                "adx": last_closed.get("adx", pd.NA),
-                "htf_text": htf_text,
-                "score": calc_signal_quality_score({
-                    "vol_ratio": vol_ratio,
-                    "adx": last_closed.get("adx", pd.NA),
-                    "rsi": float(last_closed["rsi"]),
-                    "entry": entry,
-                    "tp1": tp1,
-                }),
-            })
+            if scan_item is not None:
+                scanned_cache.append(scan_item)
+            if cand is not None:
+                candidate_signals.append(cand)
         except Exception as e:
-            print(f"Scan error on {s}: {e}")
-            continue
+            print(f"Error analyzing {sym}: {e}")
 
-    candidate_signals.sort(key=lambda x: x["score"], reverse=True)
     signals_sent = 0
-    for idx, cand in enumerate(candidate_signals[:MAX_SIGNALS_PER_RUN]):
-        s = cand["symbol"]
-        if has_active_position_for_symbol(signals_state, s, live_open_symbols=live_open_symbols, sent_events=sent_events):
-            continue
+    if candidate_signals:
+        candidate_signals.sort(key=lambda c: c["score"], reverse=True)
+        for cand in candidate_signals[:MAX_SIGNALS_PER_RUN]:
+            if publish_selected_signal(
+                cand, binance_coins, bybit_coins, mexc_coins,
+                signals_state, markets=markets, okx_coins=okx_coins,
+                rotation_idx=signals_sent, live_open_symbols=live_open_symbols,
+                sent_events=sent_events,
+            ):
+                signals_sent += 1
+                time.sleep(1.5)
 
-        prior_sigs = find_prior_signals_for_symbol(
-            signals_state, s, exclude_key=cand["sig_key"], direction=cand["direction"]
-        )
-        okx_trade_rec = execute_okx_entry_for_signal(cand, markets=markets, signals_state=signals_state)
-        if ENABLE_OKX_AUTO_TRADE and trading_exchange is not None and not okx_trade_rec:
-            print(f"Skipping Telegram signal for {s} {cand['direction']}: OKX execution did not open a position.")
-            continue
-
-        actual_entry = float((okx_trade_rec or {}).get("entry_price") or cand["entry"])
-        actual_sl = float((okx_trade_rec or {}).get("sl_price") or cand["sl"])
-        generate_chart(cand["df"], s, actual_entry, cand["tp1"], cand["tp2"], cand["tp3"], actual_sl, filename="chart.png")
-
-        msg_id = send_telegram_signal(
-            s, cand["direction"], actual_entry, cand["tp1"], cand["tp2"], cand["tp3"], actual_sl,
-            cand["vol_ratio"], cand["rsi"], cand["adx"], cand["htf_text"],
-            binance_coins, bybit_coins, mexc_coins,
-            okx_coins=okx_coins, rotation_idx=idx, prior_signals=prior_sigs, exec_meta=okx_trade_rec,
-        )
-        if msg_id is not None:
-            signals_sent += 1
-            live_open_symbols.add(s)
-            adx_raw = cand["adx"]
-            signals_state[cand["sig_key"]] = normalize_signal_record(
-                {
-                    "symbol": s,
-                    "direction": cand["direction"],
-                    "candle_ts": cand["candle_ts"],
-                    "published_at": now_ts,
-                    "entry": actual_entry,
-                    "tp1": cand["tp1"],
-                    "tp2": cand["tp2"],
-                    "tp3": cand["tp3"],
-                    "sl": actual_sl,
-                    "initial_sl": actual_sl,
-                    "breakeven_active": False,
-                    "closed": False,
-                    "vol_ratio": round(float(cand["vol_ratio"]), 2),
-                    "rsi": round(float(cand["rsi"]), 1),
-                    "adx": round(float(adx_raw), 1) if pd.notna(adx_raw) else None,
-                    "message_id": msg_id,
-                    "reported": [],
-                    "okx_trade": okx_trade_rec,
-                },
-                now_ts=now_ts,
-            )
-            save_json_state(SIGNALS_STATE_FILE, signals_state)
-
-    if os.path.exists("chart.png"):
-        try:
-            os.remove("chart.png")
-        except Exception:
-            pass
-
-    for win in x_wins:
-        publish_tp_win_to_x(win)
-
-    has_any_activity = (signals_sent + reports_sent) > 0
-    send_market_radar(radar_hits, has_activity=has_any_activity)
-    send_24h_watchlist_radar(watch_hits)
-    maybe_run_24h_reverse_backtest(symbols)
+    for win_info in x_wins:
+        publish_tp_win_to_x(win_info)
 
     digest_sent, x_posts_sent, tt_reels_sent = run_scheduled_slot_tasks(
         tickers,
@@ -4933,16 +4977,19 @@ def main():
         candidate_signals=candidate_signals,
     )
 
-    if not has_any_activity and not digest_sent and x_posts_sent == 0 and tt_reels_sent == 0:
-        send_quiet_educational_card(tickers)
+    has_activity = (signals_sent > 0) or (len(x_wins) > 0) or bool(digest_sent)
+    radar_sent = send_market_radar(radar_hits, has_activity=has_activity)
+    watch_sent = send_24h_watchlist_radar(watch_hits) if (signals_sent == 0 and not radar_sent) else False
+    edu_sent = send_quiet_educational_card(tickers) if (signals_sent == 0 and not radar_sent and not watch_sent) else False
+    maybe_run_24h_reverse_backtest(symbols)
 
-    if is_manual_run or signals_sent > 0 or reports_sent > 0:
-        print(
-            f"Run summary: scanned={len(scanned_cache)}/{len(symbols)} | "
-            f"candidates={len(candidate_signals)} | signals_sent={signals_sent} | "
-            f"reports_sent={reports_sent} | x_posts={x_posts_sent} | tt_reels={tt_reels_sent} | "
-            f"drops={drop_stats}"
-        )
+    save_json_state(SIGNALS_STATE_FILE, signals_state)
+    print(
+        f"Done. Signals={signals_sent}, TP/BE/SL updates={len(x_wins)}, "
+        f"Digest={digest_sent}, X posts={x_posts_sent}, TikTok reels={tt_reels_sent}, "
+        f"Radar={radar_sent}, Watch24h={watch_sent}, Edu={edu_sent}, "
+        f"Drops={drop_stats}"
+    )
 
 
 if __name__ == "__main__":
