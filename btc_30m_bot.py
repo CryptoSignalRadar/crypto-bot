@@ -19,6 +19,7 @@ MIN_VOL_RATIO = float(os.environ.get("MIN_VOL_RATIO") or "1.10")
 MAX_VOL_RATIO = float(os.environ.get("MAX_VOL_RATIO") or "2.15")
 MIN_MOM_15M_PCT = float(os.environ.get("MIN_MOM_15M_PCT") or "0.15")
 MAX_MOM_15M_PCT = float(os.environ.get("MAX_MOM_15M_PCT") or "0.45")
+MAX_BODY_ATR = float(os.environ.get("MAX_BODY_ATR") or "1.65")
 COOLDOWN_SEC = int(float(os.environ.get("BTC_30M_COOLDOWN_MIN") or "25") * 60)
 STATE_FILE = ".btc_30m_state.json"
 
@@ -95,9 +96,9 @@ def compute_30m_bias_and_confidence(df_5m, df_15m):
     d15["ema9"] = d15["close"].ewm(span=9, adjust=False).mean()
     d15["ema21"] = d15["close"].ewm(span=21, adjust=False).mean()
 
-    r5 = d5.iloc[-2]       # последняя закрытая 5m свеча
+    r5 = d5.iloc[-2]
     r5_prev = d5.iloc[-3]
-    r15 = d15.iloc[-2]     # последняя закрытая 15m свеча
+    r15 = d15.iloc[-2]
 
     close_5m = float(r5["close"])
     open_5m = float(r5["open"])
@@ -110,19 +111,14 @@ def compute_30m_bias_and_confidence(df_5m, df_15m):
     rsi14 = float(r5["rsi14"]) if pd.notna(r5["rsi14"]) else 50.0
     atr14 = float(r5["atr14"]) if pd.notna(r5["atr14"]) else 0.0
     atr_pct = (atr14 / close_5m * 100.0) if atr14 > 0 and close_5m > 0 else 0.0
+    body_atr_ratio = (abs(close_5m - open_5m) / atr14) if atr14 > 0 else 0.0
 
-    # Отношение тела последней 5m свечи к ATR (защита от кульминационной «палки»)
-    body_5m = abs(close_5m - open_5m)
-    body_atr_ratio = (body_5m / atr14) if atr14 > 0 else 0.0
-
-    # Импульс за последние 3 закрытые 5m свечи (= 15 минут)
     c_15m_ago = float(d5.iloc[-4]["close"])
     mom_15m_pct = ((close_5m - c_15m_ago) / c_15m_ago * 100.0) if c_15m_ago > 0 else 0.0
 
     bull_5m = close_5m > open_5m and close_5m > float(r5_prev["close"])
     bear_5m = close_5m < open_5m and close_5m < float(r5_prev["close"])
 
-    # Позиция внутри диапазона последних 6 закрытых 5m свечей (30 минут)
     recent_30m = d5.iloc[-7:-1]
     hi_30m = float(recent_30m["high"].max())
     lo_30m = float(recent_30m["low"].min())
@@ -149,7 +145,7 @@ def compute_30m_bias_and_confidence(df_5m, df_15m):
     ema21_15m = float(r15["ema21"])
     if close_15m > ema9_15m and ema9_15m >= ema21_15m:
         up_score += 25.0
-    elif close_15m > ema21_15m:
+    elif close_15m > ema21_5m:
         up_score += 13.0
 
     if close_15m < ema9_15m and ema9_15m <= ema21_15m:
@@ -157,12 +153,12 @@ def compute_30m_bias_and_confidence(df_5m, df_15m):
     elif close_15m < ema21_15m:
         down_score += 13.0
 
-    # 3. Умеренный импульс за 15 минут: пик баллов около 0.25-0.35%, выше 0.45% — перегрев (до 20 баллов)
+    # 3. Умеренный импульс за 15 минут: пик около 0.25-0.35%, выше 0.45% — перегрев (до 20 баллов)
     abs_mom = abs(mom_15m_pct)
-    if abs_mom <= 0.45:
+    if abs_mom <= MAX_MOM_15M_PCT:
         mom_pts = min(20.0, (abs_mom / 0.35) * 20.0)
     else:
-        mom_pts = max(0.0, 20.0 - ((abs_mom - 0.45) / 0.20) * 20.0)
+        mom_pts = max(0.0, 20.0 - ((abs_mom - MAX_MOM_15M_PCT) / 0.20) * 20.0)
 
     if mom_15m_pct > 0:
         up_score += mom_pts
@@ -170,7 +166,7 @@ def compute_30m_bias_and_confidence(df_5m, df_15m):
         down_score += mom_pts
 
     # 4. Здоровый объём на 5m без кульминационного выброса (до 20 баллов)
-    if 1.0 <= vol_ratio <= 2.15:
+    if 1.0 <= vol_ratio <= MAX_VOL_RATIO:
         vol_pts = min(20.0, ((vol_ratio - 1.0) / 0.9) * 20.0)
     else:
         vol_pts = 0.0
@@ -186,7 +182,6 @@ def compute_30m_bias_and_confidence(df_5m, df_15m):
     if 34.0 <= rsi14 <= 48.0:
         down_score += 10.0
 
-    # Штраф, если входим в край 30-минутного диапазона
     if pos_in_30m > 0.88:
         up_score *= 0.80
     if pos_in_30m < 0.12:
@@ -263,8 +258,8 @@ def main():
         print(f"[30m] Overextended 15m move ({metrics['mom_15m_pct']:+.2f}% > {MAX_MOM_15M_PCT:.2f}%), no DM sent.")
         return
 
-    if metrics["body_atr_ratio"] > 1.65:
-        print(f"[30m] Exhaustion candle (body/ATR={metrics['body_atr_ratio']:.2f} > 1.65), no DM sent.")
+    if metrics["body_atr_ratio"] > MAX_BODY_ATR:
+        print(f"[30m] Exhaustion candle (body/ATR={metrics['body_atr_ratio']:.2f} > {MAX_BODY_ATR:.2f}), no DM sent.")
         return
 
     if conf_pct < MIN_CONFIDENCE_PCT:
