@@ -16,7 +16,10 @@ DM_CHAT_ID = (
 
 MIN_CONFIDENCE_PCT = float(os.environ.get("MIN_CONFIDENCE_PCT") or "72.0")
 MIN_VOL_RATIO = float(os.environ.get("MIN_VOL_RATIO") or "1.15")
+MAX_VOL_RATIO = float(os.environ.get("MAX_VOL_RATIO") or "2.15")
 MIN_MOM_3M_PCT = float(os.environ.get("MIN_MOM_3M_PCT") or "0.08")
+MAX_MOM_3M_PCT = float(os.environ.get("MAX_MOM_3M_PCT") or "0.28")
+MAX_BODY_ATR = float(os.environ.get("MAX_BODY_ATR") or "1.65")
 COOLDOWN_SEC = int(float(os.environ.get("BTC_10M_COOLDOWN_MIN") or "10") * 60)
 STATE_FILE = ".btc_10m_state.json"
 
@@ -92,9 +95,9 @@ def compute_10m_bias_and_confidence(df_1m, df_5m):
     d5["ema9"] = d5["close"].ewm(span=9, adjust=False).mean()
     d5["ema21"] = d5["close"].ewm(span=21, adjust=False).mean()
 
-    r1 = d1.iloc[-2]   # последняя закрытая 1m свеча
+    r1 = d1.iloc[-2]
     r1_prev = d1.iloc[-3]
-    r5 = d5.iloc[-2]   # последняя закрытая 5m свеча
+    r5 = d5.iloc[-2]
 
     close_1m = float(r1["close"])
     open_1m = float(r1["open"])
@@ -103,22 +106,21 @@ def compute_10m_bias_and_confidence(df_1m, df_5m):
     vol_ma = float(r1["vol_ma20"]) if pd.notna(r1["vol_ma20"]) and float(r1["vol_ma20"]) > 0 else 1.0
     vol_ratio = float(r1["volume"]) / vol_ma
     rsi7 = float(r1["rsi7"]) if pd.notna(r1["rsi7"]) else 50.0
-    atr_pct = (float(r1["atr14"]) / close_1m * 100.0) if pd.notna(r1["atr14"]) and close_1m > 0 else 0.0
+    atr14 = float(r1["atr14"]) if pd.notna(r1["atr14"]) else 0.0
+    atr_pct = (atr14 / close_1m * 100.0) if atr14 > 0 and close_1m > 0 else 0.0
+    body_atr_ratio = (abs(close_1m - open_1m) / atr14) if atr14 > 0 else 0.0
 
-    # Импульс за последние 3 закрытые 1m свечи
     c_prev3 = float(d1.iloc[-4]["close"])
     mom_3m_pct = ((close_1m - c_prev3) / c_prev3 * 100.0) if c_prev3 > 0 else 0.0
 
-    # Проверка, что последняя свеча не разворотная против сигнала
     last_candle_bull = close_1m > open_1m and close_1m > float(r1_prev["close"])
     last_candle_bear = close_1m < open_1m and close_1m < float(r1_prev["close"])
 
-    # Проверка на истощение движения за 12 минут (чтобы не входить в самый хай/лой перед откатом)
     recent_12 = d1.iloc[-13:-1]
     hi_12 = float(recent_12["high"].max())
     lo_12 = float(recent_12["low"].min())
     range_12 = max(1e-9, hi_12 - lo_12)
-    pos_in_range = (close_1m - lo_12) / range_12  # 1.0 = самый хай, 0.0 = самый лой
+    pos_in_range = (close_1m - lo_12) / range_12
 
     up_score = 0.0
     down_score = 0.0
@@ -148,29 +150,38 @@ def compute_10m_bias_and_confidence(df_1m, df_5m):
     elif close_5m < ema21_5m:
         down_score += 12.0
 
-    # 3. Короткий импульс 3m (до 20 баллов)
-    if mom_3m_pct > 0:
-        up_score += min(20.0, (mom_3m_pct / 0.30) * 20.0)
-    elif mom_3m_pct < 0:
-        down_score += min(20.0, (abs(mom_3m_pct) / 0.30) * 20.0)
+    # 3. Умеренный импульс 3m: пик около 0.18-0.22%, выше 0.28% — перегрев (до 20 баллов)
+    abs_mom = abs(mom_3m_pct)
+    if abs_mom <= MAX_MOM_3M_PCT:
+        mom_pts = min(20.0, (abs_mom / 0.20) * 20.0)
+    else:
+        mom_pts = max(0.0, 20.0 - ((abs_mom - MAX_MOM_3M_PCT) / 0.15) * 20.0)
 
-    # 4. Всплеск объёма на 1m (до 20 баллов)
-    vol_pts = min(20.0, max(0.0, ((vol_ratio - 1.0) / 1.5) * 20.0))
+    if mom_3m_pct > 0:
+        up_score += mom_pts
+    elif mom_3m_pct < 0:
+        down_score += mom_pts
+
+    # 4. Здоровый объём на 1m без кульминационного всплеска (до 20 баллов)
+    if 1.0 <= vol_ratio <= MAX_VOL_RATIO:
+        vol_pts = min(20.0, ((vol_ratio - 1.0) / 0.9) * 20.0)
+    else:
+        vol_pts = 0.0
+
     if mom_3m_pct > 0:
         up_score += vol_pts
     elif mom_3m_pct < 0:
         down_score += vol_pts
 
-    # 5. RSI(7) в рабочей зоне импульса (до 10 баллов)
-    if 54.0 <= rsi7 <= 72.0:
+    # 5. RSI(7) в рабочей зоне импульса без перегрева (до 10 баллов)
+    if 54.0 <= rsi7 <= 68.0:
         up_score += 10.0
-    if 28.0 <= rsi7 <= 46.0:
+    if 32.0 <= rsi7 <= 46.0:
         down_score += 10.0
 
-    # Штраф, если входим в уже выдохшийся хай/лой (>92% или <8% 12-мин диапазона) без мощного объёма
-    if pos_in_range > 0.92 and vol_ratio < 1.8:
+    if pos_in_range > 0.90:
         up_score *= 0.80
-    if pos_in_range < 0.08 and vol_ratio < 1.8:
+    if pos_in_range < 0.10:
         down_score *= 0.80
 
     if atr_pct < 0.04:
@@ -185,6 +196,7 @@ def compute_10m_bias_and_confidence(df_1m, df_5m):
         "rsi7": rsi7,
         "atr_pct": atr_pct,
         "pos_in_range": pos_in_range,
+        "body_atr_ratio": body_atr_ratio,
     }
 
 
@@ -223,15 +235,28 @@ def main():
     print(
         f"[{now_utc}] [10m] src=({src_1m}/{src_5m}) bias={direction} conf={conf_pct}% "
         f"mom3m={metrics['mom_3m_pct']:+.2f}% vol={metrics['vol_ratio']:.2f}x "
-        f"rsi7={metrics['rsi7']:.1f} rng={metrics['pos_in_range']:.2f}"
+        f"rsi7={metrics['rsi7']:.1f} rng={metrics['pos_in_range']:.2f} "
+        f"body_atr={metrics['body_atr_ratio']:.2f}"
     )
 
     if metrics["vol_ratio"] < MIN_VOL_RATIO:
         print(f"[10m] Low volume ({metrics['vol_ratio']:.2f}x < {MIN_VOL_RATIO:.2f}x), no DM sent.")
         return
 
+    if metrics["vol_ratio"] > MAX_VOL_RATIO:
+        print(f"[10m] Climax volume spike ({metrics['vol_ratio']:.2f}x > {MAX_VOL_RATIO:.2f}x), no DM sent.")
+        return
+
     if abs(metrics["mom_3m_pct"]) < MIN_MOM_3M_PCT:
         print(f"[10m] Weak 3m momentum ({metrics['mom_3m_pct']:+.2f}% < {MIN_MOM_3M_PCT:.2f}%), no DM sent.")
+        return
+
+    if abs(metrics["mom_3m_pct"]) > MAX_MOM_3M_PCT:
+        print(f"[10m] Overextended 3m move ({metrics['mom_3m_pct']:+.2f}% > {MAX_MOM_3M_PCT:.2f}%), no DM sent.")
+        return
+
+    if metrics["body_atr_ratio"] > MAX_BODY_ATR:
+        print(f"[10m] Exhaustion candle (body/ATR={metrics['body_atr_ratio']:.2f} > {MAX_BODY_ATR:.2f}), no DM sent.")
         return
 
     if conf_pct < MIN_CONFIDENCE_PCT:
