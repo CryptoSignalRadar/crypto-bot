@@ -5,7 +5,6 @@ from datetime import datetime, timezone
 
 import ccxt
 import pandas as pd
-import pandas_ta as ta
 import requests
 
 TELEGRAM_TOKEN = (os.environ.get("TELEGRAM_TOKEN") or "").strip()
@@ -38,6 +37,28 @@ def save_state(state):
     os.replace(tmp, STATE_FILE)
 
 
+def calc_rsi(series, length=7):
+    delta = series.diff()
+    gain = delta.clip(lower=0.0).ewm(alpha=1.0 / length, adjust=False).mean()
+    loss = (-delta.clip(upper=0.0)).ewm(alpha=1.0 / length, adjust=False).mean()
+    rs = gain / loss.replace(0.0, float("nan"))
+    rsi = 100.0 - (100.0 / (1.0 + rs))
+    return rsi.fillna(50.0)
+
+
+def calc_atr(df, length=14):
+    prev_close = df["close"].shift(1)
+    tr = pd.concat(
+        [
+            (df["high"] - df["low"]).abs(),
+            (df["high"] - prev_close).abs(),
+            (df["low"] - prev_close).abs(),
+        ],
+        axis=1,
+    ).max(axis=1)
+    return tr.ewm(alpha=1.0 / length, adjust=False).mean()
+
+
 def fetch_btc_ohlcv(timeframe, limit=80):
     clients = [
         ("mexc", ccxt.mexc({"options": {"defaultType": "swap"}, "enableRateLimit": True})),
@@ -62,13 +83,13 @@ def compute_10m_bias_and_confidence(df_1m, df_5m):
     d1["ema7"] = d1["close"].ewm(span=7, adjust=False).mean()
     d1["ema21"] = d1["close"].ewm(span=21, adjust=False).mean()
     d1["vol_ma20"] = d1["volume"].rolling(20).mean()
-    d1["rsi7"] = ta.rsi(d1["close"], length=7)
-    d1["atr14"] = ta.atr(d1["high"], d1["low"], d1["close"], length=14)
+    d1["rsi7"] = calc_rsi(d1["close"], length=7)
+    d1["atr14"] = calc_atr(d1, length=14)
 
     d5 = df_5m.copy()
     d5["ema9"] = d5["close"].ewm(span=9, adjust=False).mean()
     d5["ema21"] = d5["close"].ewm(span=21, adjust=False).mean()
-    d5["rsi14"] = ta.rsi(d5["close"], length=14)
+    d5["rsi14"] = calc_rsi(d5["close"], length=14)
 
     r1 = d1.iloc[-2]  # последняя закрытая 1m свеча
     r5 = d5.iloc[-2]  # последняя закрытая 5m свеча
@@ -85,7 +106,6 @@ def compute_10m_bias_and_confidence(df_1m, df_5m):
     c_prev3 = float(d1.iloc[-4]["close"])
     mom_3m_pct = ((close_1m - c_prev3) / c_prev3 * 100.0) if c_prev3 > 0 else 0.0
 
-    # Скор вверх (0..100) и вниз (0..100)
     up_score = 0.0
     down_score = 0.0
 
