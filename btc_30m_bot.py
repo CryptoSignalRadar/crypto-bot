@@ -16,7 +16,9 @@ DM_CHAT_ID = (
 
 MIN_CONFIDENCE_PCT = float(os.environ.get("MIN_CONFIDENCE_PCT") or "74.0")
 MIN_VOL_RATIO = float(os.environ.get("MIN_VOL_RATIO") or "1.10")
-MIN_MOM_15M_PCT = float(os.environ.get("MIN_MOM_15M_PCT") or "0.18")
+MAX_VOL_RATIO = float(os.environ.get("MAX_VOL_RATIO") or "2.15")
+MIN_MOM_15M_PCT = float(os.environ.get("MIN_MOM_15M_PCT") or "0.15")
+MAX_MOM_15M_PCT = float(os.environ.get("MAX_MOM_15M_PCT") or "0.45")
 COOLDOWN_SEC = int(float(os.environ.get("BTC_30M_COOLDOWN_MIN") or "25") * 60)
 STATE_FILE = ".btc_30m_state.json"
 
@@ -106,7 +108,12 @@ def compute_30m_bias_and_confidence(df_5m, df_15m):
     vol_ma = float(r5["vol_ma20"]) if pd.notna(r5["vol_ma20"]) and float(r5["vol_ma20"]) > 0 else 1.0
     vol_ratio = float(r5["volume"]) / vol_ma
     rsi14 = float(r5["rsi14"]) if pd.notna(r5["rsi14"]) else 50.0
-    atr_pct = (float(r5["atr14"]) / close_5m * 100.0) if pd.notna(r5["atr14"]) and close_5m > 0 else 0.0
+    atr14 = float(r5["atr14"]) if pd.notna(r5["atr14"]) else 0.0
+    atr_pct = (atr14 / close_5m * 100.0) if atr14 > 0 and close_5m > 0 else 0.0
+
+    # Отношение тела последней 5m свечи к ATR (защита от кульминационной «палки»)
+    body_5m = abs(close_5m - open_5m)
+    body_atr_ratio = (body_5m / atr14) if atr14 > 0 else 0.0
 
     # Импульс за последние 3 закрытые 5m свечи (= 15 минут)
     c_15m_ago = float(d5.iloc[-4]["close"])
@@ -150,30 +157,40 @@ def compute_30m_bias_and_confidence(df_5m, df_15m):
     elif close_15m < ema21_15m:
         down_score += 13.0
 
-    # 3. Импульс за 15 минут (до 20 баллов)
-    if mom_15m_pct > 0:
-        up_score += min(20.0, (mom_15m_pct / 0.60) * 20.0)
-    elif mom_15m_pct < 0:
-        down_score += min(20.0, (abs(mom_15m_pct) / 0.60) * 20.0)
+    # 3. Умеренный импульс за 15 минут: пик баллов около 0.25-0.35%, выше 0.45% — перегрев (до 20 баллов)
+    abs_mom = abs(mom_15m_pct)
+    if abs_mom <= 0.45:
+        mom_pts = min(20.0, (abs_mom / 0.35) * 20.0)
+    else:
+        mom_pts = max(0.0, 20.0 - ((abs_mom - 0.45) / 0.20) * 20.0)
 
-    # 4. Подтверждение объёмом на 5m (до 20 баллов)
-    vol_pts = min(20.0, max(0.0, ((vol_ratio - 1.0) / 1.4) * 20.0))
+    if mom_15m_pct > 0:
+        up_score += mom_pts
+    elif mom_15m_pct < 0:
+        down_score += mom_pts
+
+    # 4. Здоровый объём на 5m без кульминационного выброса (до 20 баллов)
+    if 1.0 <= vol_ratio <= 2.15:
+        vol_pts = min(20.0, ((vol_ratio - 1.0) / 0.9) * 20.0)
+    else:
+        vol_pts = 0.0
+
     if mom_15m_pct > 0:
         up_score += vol_pts
     elif mom_15m_pct < 0:
         down_score += vol_pts
 
-    # 5. RSI(14) в рабочей зоне (до 10 баллов)
-    if 53.0 <= rsi14 <= 70.0:
+    # 5. RSI(14) в рабочей зоне без перекупленности/перепроданности (до 10 баллов)
+    if 52.0 <= rsi14 <= 66.0:
         up_score += 10.0
-    if 30.0 <= rsi14 <= 47.0:
+    if 34.0 <= rsi14 <= 48.0:
         down_score += 10.0
 
-    # Штраф, если входим в самый верх/низ 30-минутного диапазона без сильного объёма
-    if pos_in_30m > 0.93 and vol_ratio < 1.7:
-        up_score *= 0.82
-    if pos_in_30m < 0.07 and vol_ratio < 1.7:
-        down_score *= 0.82
+    # Штраф, если входим в край 30-минутного диапазона
+    if pos_in_30m > 0.88:
+        up_score *= 0.80
+    if pos_in_30m < 0.12:
+        down_score *= 0.80
 
     if atr_pct < 0.08:
         up_score *= 0.82
@@ -187,6 +204,7 @@ def compute_30m_bias_and_confidence(df_5m, df_15m):
         "rsi14": rsi14,
         "atr_pct": atr_pct,
         "pos_in_30m": pos_in_30m,
+        "body_atr_ratio": body_atr_ratio,
     }
 
 
@@ -225,15 +243,28 @@ def main():
     print(
         f"[{now_utc}] [30m] src=({src_5m}/{src_15m}) bias={direction} conf={conf_pct}% "
         f"mom15m={metrics['mom_15m_pct']:+.2f}% vol={metrics['vol_ratio']:.2f}x "
-        f"rsi14={metrics['rsi14']:.1f} rng30={metrics['pos_in_30m']:.2f}"
+        f"rsi14={metrics['rsi14']:.1f} rng30={metrics['pos_in_30m']:.2f} "
+        f"body_atr={metrics['body_atr_ratio']:.2f}"
     )
 
     if metrics["vol_ratio"] < MIN_VOL_RATIO:
         print(f"[30m] Low volume ({metrics['vol_ratio']:.2f}x < {MIN_VOL_RATIO:.2f}x), no DM sent.")
         return
 
+    if metrics["vol_ratio"] > MAX_VOL_RATIO:
+        print(f"[30m] Climax volume spike ({metrics['vol_ratio']:.2f}x > {MAX_VOL_RATIO:.2f}x), no DM sent.")
+        return
+
     if abs(metrics["mom_15m_pct"]) < MIN_MOM_15M_PCT:
         print(f"[30m] Weak 15m momentum ({metrics['mom_15m_pct']:+.2f}% < {MIN_MOM_15M_PCT:.2f}%), no DM sent.")
+        return
+
+    if abs(metrics["mom_15m_pct"]) > MAX_MOM_15M_PCT:
+        print(f"[30m] Overextended 15m move ({metrics['mom_15m_pct']:+.2f}% > {MAX_MOM_15M_PCT:.2f}%), no DM sent.")
+        return
+
+    if metrics["body_atr_ratio"] > 1.65:
+        print(f"[30m] Exhaustion candle (body/ATR={metrics['body_atr_ratio']:.2f} > 1.65), no DM sent.")
         return
 
     if conf_pct < MIN_CONFIDENCE_PCT:
