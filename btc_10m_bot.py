@@ -193,7 +193,7 @@ def send_short_dm(direction, conf_pct):
         print("Missing TELEGRAM_TOKEN or DM_CHAT_ID.")
         return False
     arrow = "↗" if direction == "UP" else "↘"
-    text = f"{arrow} {conf_pct}%"
+    text = f"10м {arrow} {conf_pct}%"
     resp = requests.post(
         f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage",
         json={
@@ -221,21 +221,21 @@ def main():
 
     direction, conf_pct, metrics = compute_10m_bias_and_confidence(df_1m, df_5m)
     print(
-        f"[{now_utc}] src=({src_1m}/{src_5m}) bias={direction} conf={conf_pct}% "
+        f"[{now_utc}] [10m] src=({src_1m}/{src_5m}) bias={direction} conf={conf_pct}% "
         f"mom3m={metrics['mom_3m_pct']:+.2f}% vol={metrics['vol_ratio']:.2f}x "
         f"rsi7={metrics['rsi7']:.1f} rng={metrics['pos_in_range']:.2f}"
     )
 
     if metrics["vol_ratio"] < MIN_VOL_RATIO:
-        print(f"Low volume ({metrics['vol_ratio']:.2f}x < {MIN_VOL_RATIO:.2f}x), no DM sent.")
+        print(f"[10m] Low volume ({metrics['vol_ratio']:.2f}x < {MIN_VOL_RATIO:.2f}x), no DM sent.")
         return
 
     if abs(metrics["mom_3m_pct"]) < MIN_MOM_3M_PCT:
-        print(f"Weak 3m momentum ({metrics['mom_3m_pct']:+.2f}% < {MIN_MOM_3M_PCT:.2f}%), no DM sent.")
+        print(f"[10m] Weak 3m momentum ({metrics['mom_3m_pct']:+.2f}% < {MIN_MOM_3M_PCT:.2f}%), no DM sent.")
         return
 
     if conf_pct < MIN_CONFIDENCE_PCT:
-        print(f"Below threshold ({conf_pct}% < {MIN_CONFIDENCE_PCT:.0f}%), no DM sent.")
+        print(f"[10m] Below threshold ({conf_pct}% < {MIN_CONFIDENCE_PCT:.0f}%), no DM sent.")
         return
 
     state = load_state()
@@ -244,7 +244,7 @@ def main():
 
     if direction == last_dir and (now_ts - last_ts) < COOLDOWN_SEC:
         rem = COOLDOWN_SEC - (now_ts - last_ts)
-        print(f"Cooldown active for {direction} ({rem}s left), skipping duplicate.")
+        print(f"[10m] Cooldown active for {direction} ({rem}s left), skipping duplicate.")
         return
 
     if send_short_dm(direction, conf_pct):
@@ -252,7 +252,7 @@ def main():
         state["last_sent_ts"] = now_ts
         state["last_conf_pct"] = conf_pct
         save_state(state)
-        print(f"Sent DM signal: {'↗' if direction == 'UP' else '↘'} {conf_pct}%")
+        print(f"[10m] Sent DM signal: 10м {'↗' if direction == 'UP' else '↘'} {conf_pct}%")
 
 
 if __name__ == "__main__":
