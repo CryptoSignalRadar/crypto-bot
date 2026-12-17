@@ -32,19 +32,24 @@ jobs:
           DM_CHAT_ID: ${{ secrets.DM_CHAT_ID }}
           MIN_CONFIDENCE_PCT: "72"
           MIN_VOL_RATIO: "1.15"
+          MAX_VOL_RATIO: "2.15"
           MIN_MOM_3M_PCT: "0.08"
+          MAX_MOM_3M_PCT: "0.28"
+          MAX_BODY_ATR: "1.65"
           BTC_10M_COOLDOWN_MIN: "10"
         run: python btc_10m_bot.py
 
-      - name: Save cooldown state
+      - name: Save cooldown and signals log
         run: |
-          if [ -f .btc_10m_state.json ]; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add .btc_10m_state.json
-            if ! git diff --cached --quiet; then
-              git commit -m "chore: update btc 10m signal state"
-              git pull --rebase --autostash origin main
-              git push origin HEAD:main
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for f in .btc_10m_state.json .signals_log.json; do
+            if [ -f "$f" ]; then
+              git add "$f"
             fi
+          done
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: update btc 10m signal state and log"
+            git pull --rebase --autostash origin main
+            git push origin HEAD:main
           fi
