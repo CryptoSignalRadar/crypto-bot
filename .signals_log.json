@@ -1,0 +1,19 @@
+[
+  {
+    "ts": 1797502848,
+    "day_utc": "2026-12-17",
+    "hour_utc": 10,
+    "src": "mexc/mexc",
+    "bot": "30m",
+    "horizon_min": 30,
+    "direction": "UP",
+    "conf": 83,
+    "mom_pct": 0.2598,
+    "vol_ratio": 1.3768,
+    "rsi": 61.94,
+    "rng": 0.8691,
+    "body_atr": 0.7424,
+    "atr_pct": 0.2517,
+    "outcome": null
+  }
+]
