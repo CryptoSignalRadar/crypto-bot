@@ -1,0 +1,201 @@
+import json
+import os
+import time
+from datetime import datetime, timezone
+
+import ccxt
+import pandas as pd
+import requests
+
+TELEGRAM_TOKEN = (os.environ.get("TELEGRAM_TOKEN") or "").strip()
+DM_CHAT_ID = (
+    os.environ.get("DM_CHAT_ID")
+    or os.environ.get("TIKTOK_DRAFT_CHAT_ID")
+    or ""
+).strip()
+
+SIGNALS_LOG_FILE = ".signals_log.json"
+AUDIT_STATE_FILE = ".daily_audit_state.json"
+
+
+def load_json_list(path):
+    if not os.path.exists(path):
+        return []
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def save_json(path, payload):
+    tmp = f"{path}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
+def load_state():
+    if not os.path.exists(AUDIT_STATE_FILE):
+        return {"last_report_day": ""}
+    try:
+        with open(AUDIT_STATE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            return data if isinstance(data, dict) else {"last_report_day": ""}
+    except Exception:
+        return {"last_report_day": ""}
+
+
+def fetch_1m_candles(limit=1500):
+    clients = [
+        ("mexc", ccxt.mexc({"options": {"defaultType": "swap"}, "enableRateLimit": True})),
+        ("okx", ccxt.okx({"options": {"defaultType": "swap"}, "enableRateLimit": True})),
+        ("binance", ccxt.binance({"options": {"defaultType": "future"}, "enableRateLimit": True})),
+    ]
+    for name, ex in clients:
+        try:
+            ohlcv = ex.fetch_ohlcv("BTC/USDT:USDT", timeframe="1m", limit=limit)
+            if ohlcv and len(ohlcv) >= 60:
+                df = pd.DataFrame(
+                    ohlcv, columns=["timestamp_ms", "open", "high", "low", "close", "volume"]
+                )
+                df["ts"] = (df["timestamp_ms"] // 1000).astype(int)
+                return df, name
+        except Exception as e:
+            print(f"[{name}] fetch 1m error: {e}")
+    return None, None
+
+
+def price_at_or_after(df, target_ts):
+    sub = df[df["ts"] >= target_ts]
+    if sub.empty:
+        return None
+    row = sub.iloc[0]
+    return float(row["close"])
+
+
+def evaluate_signals(signals, df_1m):
+    updated = False
+    for item in signals:
+        if item.get("outcome") in ("WIN", "LOSS"):
+            continue
+        sig_ts = int(item.get("ts") or 0)
+        horizon_min = int(item.get("horizon_min") or (30 if item.get("bot") == "30m" else 10))
+        direction = item.get("direction")
+        if sig_ts <= 0 or direction not in ("UP", "DOWN"):
+            continue
+
+        entry_price = item.get("entry_price")
+        if entry_price is None:
+            entry_price = price_at_or_after(df_1m, sig_ts)
+            if entry_price is not None:
+                item["entry_price"] = entry_price
+                updated = True
+
+        exit_ts = sig_ts + horizon_min * 60
+        now_ts = int(time.time())
+        if now_ts < exit_ts:
+            continue
+
+        exit_price = price_at_or_after(df_1m, exit_ts)
+        if entry_price is None or exit_price is None:
+            continue
+
+        if direction == "UP":
+            win = exit_price > entry_price
+        else:
+            win = exit_price < entry_price
+
+        item["exit_price"] = exit_price
+        item["outcome"] = "WIN" if win else "LOSS"
+        updated = True
+
+    return signals, updated
+
+
+def format_group_stats(rows, label):
+    if not rows:
+        return f"• {label}: сигналов не было"
+    wins = sum(1 for r in rows if r.get("outcome") == "WIN")
+    losses = sum(1 for r in rows if r.get("outcome") == "LOSS")
+    pending = len(rows) - wins - losses
+    closed = wins + losses
+    wr = f"{(wins / closed * 100):.0f}%" if closed > 0 else "—"
+
+    win_confs = [r.get("conf") for r in rows if r.get("outcome") == "WIN" and isinstance(r.get("conf"), (int, float))]
+    loss_confs = [r.get("conf") for r in rows if r.get("outcome") == "LOSS" and isinstance(r.get("conf"), (int, float))]
+    avg_w = f"{sum(win_confs)/len(win_confs):.0f}%" if win_confs else "—"
+    avg_l = f"{sum(loss_confs)/len(loss_confs):.0f}%" if loss_confs else "—"
+
+    extra = f", в ожидании: {pending}" if pending > 0 else ""
+    return f"• {label}: {wins}W / {losses}L (WR {wr}{extra}) | ср. conf: W {avg_w} / L {avg_l}"
+
+
+def build_daily_report(signals, day_str):
+    day_rows = [r for r in signals if r.get("day_utc") == day_str]
+    r10 = [r for r in day_rows if r.get("bot") == "10m"]
+    r30 = [r for r in day_rows if r.get("bot") == "30m"]
+
+    total_w = sum(1 for r in day_rows if r.get("outcome") == "WIN")
+    total_l = sum(1 for r in day_rows if r.get("outcome") == "LOSS")
+    total_closed = total_w + total_l
+    total_wr = f"{(total_w / total_closed * 100):.0f}%" if total_closed > 0 else "—"
+
+    lines = [
+        f"📊 Итог за день ({day_str} UTC)",
+        f"Всего сигналов: {len(day_rows)} | Закрыто: {total_w}W / {total_l}L (WR {total_wr})",
+        format_group_stats(r10, "10м"),
+        format_group_stats(r30, "30м"),
+    ]
+    return "\n".join(lines)
+
+
+def send_dm(text):
+    if not TELEGRAM_TOKEN or not DM_CHAT_ID:
+        print("Missing TELEGRAM_TOKEN or DM_CHAT_ID.")
+        return False
+    resp = requests.post(
+        f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage",
+        json={
+            "chat_id": DM_CHAT_ID,
+            "text": text,
+            "disable_web_page_preview": True,
+        },
+        timeout=15,
+    )
+    if not resp.ok:
+        print(f"Telegram sendMessage failed: {resp.status_code} {resp.text}")
+        return False
+    return True
+
+
+def main():
+    now_dt = datetime.now(timezone.utc)
+    day_str = now_dt.strftime("%Y-%m-%d")
+
+    signals = load_json_list(SIGNALS_LOG_FILE)
+    df_1m, src = fetch_1m_candles(limit=1500)
+    if df_1m is None:
+        print("Failed to load 1m candles for audit.")
+        return
+
+    signals, updated = evaluate_signals(signals, df_1m)
+    if updated:
+        save_json(SIGNALS_LOG_FILE, signals)
+        print(f"Updated {SIGNALS_LOG_FILE} using {src} 1m candles.")
+
+    state = load_state()
+    force_send = (os.environ.get("FORCE_SEND_REPORT") or "").strip().lower() in ("1", "true", "yes")
+    if state.get("last_report_day") != day_str or force_send:
+        report_text = build_daily_report(signals, day_str)
+        if send_dm(report_text):
+            state["last_report_day"] = day_str
+            save_json(AUDIT_STATE_FILE, state)
+            print("Sent daily audit report to DM.")
+    else:
+        print(f"Daily report for {day_str} already sent.")
+
+
+if __name__ == "__main__":
+    main()
