@@ -213,6 +213,43 @@ trading_exchange = _build_trading_exchange()
 
 
 # =====================================================================
+# АТОМАРНАЯ ЗАПИСЬ ТЕКСТОВЫХ И JSON ФАЙЛОВ СОСТОЯНИЯ
+# =====================================================================
+
+def _write_text_atomic(path, content, encoding="utf-8"):
+    target = os.path.abspath(str(path))
+    parent_dir = os.path.dirname(target) or "."
+    os.makedirs(parent_dir, exist_ok=True)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding=encoding,
+            dir=parent_dir,
+            prefix=f".{os.path.basename(target)}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp_file:
+            tmp_path = tmp_file.name
+            tmp_file.write(content)
+            tmp_file.flush()
+            os.fsync(tmp_file.fileno())
+        os.replace(tmp_path, target)
+    except Exception:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+        raise
+
+
+def _write_json_atomic(path, payload):
+    serialized = json.dumps(payload, ensure_ascii=False, indent=2)
+    _write_text_atomic(path, serialized, encoding="utf-8")
+
+
+# =====================================================================
 # КОРОТКИЙ СИГНАЛ В ЛИЧНЫЕ СООБЩЕНИЯ (СТРЕЛКА + % СОВОКУПНОСТИ АНАЛИЗА)
 # =====================================================================
 
@@ -307,15 +344,6 @@ def get_active_schedule_slot(now_utc=None):
             return "weekly", f"{date_str}:weekly"
         return "evening", f"{date_str}:evening"
     return None, None
-
-
-def _write_json_atomic(path, payload):
-    tmp_path = f"{path}.tmp"
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False, indent=2)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp_path, path)
 
 
 def _is_schedule_task_claimed(task_key, now_ts):
@@ -1714,8 +1742,11 @@ def load_json_state(path, default):
         return default
     try:
         with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-            return data if isinstance(data, type(default)) else default
+            raw = f.read()
+        if not raw or not raw.strip():
+            return default
+        data = json.loads(raw)
+        return data if isinstance(data, type(default)) else default
     except Exception as e:
         print(f"Failed to load state {path}: {e}")
         return default
@@ -2760,9 +2791,8 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4", char
 
         if has_any_audio and len(audio_files) == 3:
             concat_txt = os.path.join(tmp_dir, "audio_list.txt")
-            with open(concat_txt, "w", encoding="utf-8") as f_list:
-                for af in audio_files:
-                    f_list.write(f"file '{af}'\n")
+            concat_content = "".join(f"file '{af}'\n" for af in audio_files)
+            _write_text_atomic(concat_txt, concat_content, encoding="utf-8")
 
             merged_audio = os.path.join(tmp_dir, "merged.mp3")
             a_res = subprocess.run(
@@ -3219,8 +3249,7 @@ def generate_daily_deals_recap_reel(summary):
     try:
         if not render_tiktok_video_isolated(slides, video_path=video_path, chart_path=chart_path):
             return False
-        with open(caption_path, "w", encoding="utf-8") as f:
-            f.write(caption[:150])
+        _write_text_atomic(caption_path, caption[:150], encoding="utf-8")
         if not publish_to_tiktok(video_path, caption_path):
             return dispatch_tiktok_draft(video_path, caption_path)
         return True
@@ -3772,8 +3801,7 @@ def send_market_radar(radar_hits, has_activity=False):
         _finalize_schedule_task(task_key, now_ts, ok=False)
         return False
     try:
-        with open(RADAR_STATE_FILE, "w", encoding="utf-8") as f:
-            f.write(str(now_ts))
+        _write_text_atomic(RADAR_STATE_FILE, str(now_ts), encoding="utf-8")
     except Exception:
         pass
     _finalize_schedule_task(task_key, now_ts, ok=True)
@@ -3806,8 +3834,7 @@ def send_24h_watchlist_radar(watch_hits):
     if not r.ok:
         return False
     try:
-        with open(WATCHLIST_STATE_FILE, "w", encoding="utf-8") as f:
-            f.write(str(now_ts))
+        _write_text_atomic(WATCHLIST_STATE_FILE, str(now_ts), encoding="utf-8")
     except Exception:
         pass
     return True
