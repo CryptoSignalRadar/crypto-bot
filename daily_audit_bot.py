@@ -75,7 +75,7 @@ def price_at_or_after(df, target_ts):
     return float(row["close"])
 
 
-def evaluate_signals(signals, df_1m):
+def evaluate_signals(signals, df_1m, src_name):
     updated = False
     for item in signals:
         if item.get("outcome") in ("WIN", "LOSS"):
@@ -99,15 +99,19 @@ def evaluate_signals(signals, df_1m):
             continue
 
         exit_price = price_at_or_after(df_1m, exit_ts)
-        if entry_price is None or exit_price is None:
+        if entry_price is None or exit_price is None or entry_price <= 0:
             continue
 
         if direction == "UP":
             win = exit_price > entry_price
+            move_pct = (exit_price - entry_price) / entry_price * 100.0
         else:
             win = exit_price < entry_price
+            move_pct = (entry_price - exit_price) / entry_price * 100.0
 
         item["exit_price"] = exit_price
+        item["audit_src"] = src_name
+        item["move_pct"] = round(float(move_pct), 4)
         item["outcome"] = "WIN" if win else "LOSS"
         updated = True
 
@@ -149,7 +153,9 @@ def format_group_stats(rows, label):
         l_vol = avg_metric(loss_rows, "vol_ratio", "{:.2f}x")
         l_rsi = avg_metric(loss_rows, "rsi", "{:.1f}")
         l_rng = avg_metric(loss_rows, "rng", "{:.2f}")
-        line2 = f"  └ ср. у LOSS: mom {l_mom}, vol {l_vol}, rsi {l_rsi}, rng {l_rng}"
+        l_body = avg_metric(loss_rows, "body_atr", "{:.2f}")
+        l_move = avg_metric(loss_rows, "move_pct", "{:+.2f}%")
+        line2 = f"  └ LOSS ср.: mom {l_mom}, vol {l_vol}, rsi {l_rsi}, rng {l_rng}, body {l_body}, ход {l_move}"
         return f"{line1}\n{line2}"
 
     return line1
@@ -165,12 +171,22 @@ def build_daily_report(signals, day_str):
     total_closed = total_w + total_l
     total_wr = f"{(total_w / total_closed * 100):.0f}%" if total_closed > 0 else "—"
 
+    all_closed = [r for r in signals if r.get("outcome") in ("WIN", "LOSS")]
+    all_w = sum(1 for r in all_closed if r.get("outcome") == "WIN")
+    all_l = len(all_closed) - all_w
+    all_wr = f"{(all_w / len(all_closed) * 100):.0f}%" if all_closed else "—"
+
     lines = [
         f"📊 Итог за день ({day_str} UTC)",
-        f"Всего сигналов: {len(day_rows)} | Закрыто: {total_w}W / {total_l}L (WR {total_wr})",
+        f"День: {len(day_rows)} сигн. | Закрыто: {total_w}W / {total_l}L (WR {total_wr})",
         format_group_stats(r10, "10м"),
         format_group_stats(r30, "30м"),
+        f"Всего закрыто в базе: {len(all_closed)} ({all_w}W / {all_l}L, WR {all_wr})",
     ]
+
+    if len(all_closed) > 0 and len(all_closed) % 10 == 0:
+        lines.append(f"🎯 Рубеж {len(all_closed)} закрытых сделок — пора сверить метрики и собрать черновик правок.")
+
     return "\n".join(lines)
 
 
@@ -203,7 +219,7 @@ def main():
         print("Failed to load 1m candles for audit.")
         return
 
-    signals, updated = evaluate_signals(signals, df_1m)
+    signals, updated = evaluate_signals(signals, df_1m, src)
     if updated:
         save_json(SIGNALS_LOG_FILE, signals)
         print(f"Updated {SIGNALS_LOG_FILE} using {src} 1m candles.")
