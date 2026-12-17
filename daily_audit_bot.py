@@ -114,6 +114,13 @@ def evaluate_signals(signals, df_1m):
     return signals, updated
 
 
+def avg_metric(rows, key, fmt="{:.2f}"):
+    vals = [float(r[key]) for r in rows if isinstance(r.get(key), (int, float))]
+    if not vals:
+        return "—"
+    return fmt.format(sum(vals) / len(vals))
+
+
 def format_group_stats(rows, label):
     if not rows:
         return f"• {label}: сигналов не было"
@@ -123,13 +130,29 @@ def format_group_stats(rows, label):
     closed = wins + losses
     wr = f"{(wins / closed * 100):.0f}%" if closed > 0 else "—"
 
-    win_confs = [r.get("conf") for r in rows if r.get("outcome") == "WIN" and isinstance(r.get("conf"), (int, float))]
-    loss_confs = [r.get("conf") for r in rows if r.get("outcome") == "LOSS" and isinstance(r.get("conf"), (int, float))]
-    avg_w = f"{sum(win_confs)/len(win_confs):.0f}%" if win_confs else "—"
-    avg_l = f"{sum(loss_confs)/len(loss_confs):.0f}%" if loss_confs else "—"
+    win_rows = [r for r in rows if r.get("outcome") == "WIN"]
+    loss_rows = [r for r in rows if r.get("outcome") == "LOSS"]
+
+    avg_w = avg_metric(win_rows, "conf", "{:.0f}%")
+    avg_l = avg_metric(loss_rows, "conf", "{:.0f}%")
+
+    up_w = sum(1 for r in win_rows if r.get("direction") == "UP")
+    up_l = sum(1 for r in loss_rows if r.get("direction") == "UP")
+    dn_w = sum(1 for r in win_rows if r.get("direction") == "DOWN")
+    dn_l = sum(1 for r in loss_rows if r.get("direction") == "DOWN")
 
     extra = f", в ожидании: {pending}" if pending > 0 else ""
-    return f"• {label}: {wins}W / {losses}L (WR {wr}{extra}) | ср. conf: W {avg_w} / L {avg_l}"
+    line1 = f"• {label}: {wins}W / {losses}L (WR {wr}{extra}) | conf: W {avg_w} / L {avg_l} | ↗ {up_w}W/{up_l}L, ↘ {dn_w}W/{dn_l}L"
+
+    if loss_rows:
+        l_mom = avg_metric(loss_rows, "mom_pct", "{:+.2f}%")
+        l_vol = avg_metric(loss_rows, "vol_ratio", "{:.2f}x")
+        l_rsi = avg_metric(loss_rows, "rsi", "{:.1f}")
+        l_rng = avg_metric(loss_rows, "rng", "{:.2f}")
+        line2 = f"  └ ср. у LOSS: mom {l_mom}, vol {l_vol}, rsi {l_rsi}, rng {l_rng}"
+        return f"{line1}\n{line2}"
+
+    return line1
 
 
 def build_daily_report(signals, day_str):
