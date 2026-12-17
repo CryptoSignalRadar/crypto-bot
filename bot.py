@@ -54,38 +54,32 @@ X_API_SECRET = (os.environ.get("X_API_SECRET") or "").strip()
 X_ACCESS_TOKEN = (os.environ.get("X_ACCESS_TOKEN") or "").strip()
 X_ACCESS_TOKEN_SECRET = (os.environ.get("X_ACCESS_TOKEN_SECRET") or "").strip()
 ENABLE_X_AUTO_POST = False
-X_VIDEO_MIN_PROFIT_PCT = 3.5
 
-# Strict scheduled UTC slots (single source of truth for Morning & Evening runs)
+# Строгая привязка утреннего и вечернего прогонов к часам и минутам UTC
 MORNING_SLOT_HOUR_UTC = int(os.environ.get("MORNING_SLOT_HOUR_UTC") or "8")
-MORNING_SLOT_MAX_MINUTE_UTC = int(os.environ.get("MORNING_SLOT_MAX_MINUTE_UTC") or "29")
+MORNING_SLOT_MAX_MINUTE_UTC = int(os.environ.get("MORNING_SLOT_MAX_MINUTE_UTC") or "25")
 EVENING_SLOT_HOUR_UTC = int(os.environ.get("EVENING_SLOT_HOUR_UTC") or "19")
-EVENING_SLOT_MAX_MINUTE_UTC = int(os.environ.get("EVENING_SLOT_MAX_MINUTE_UTC") or "29")
+EVENING_SLOT_MAX_MINUTE_UTC = int(os.environ.get("EVENING_SLOT_MAX_MINUTE_UTC") or "25")
 
-# Legacy aliases kept for compatibility
-SOCIAL_DAILY_WINDOW_START_UTC = EVENING_SLOT_HOUR_UTC
-SOCIAL_DAILY_WINDOW_END_UTC = EVENING_SLOT_HOUR_UTC
-X_DAILY_POST_STATE_FILE = ".last_x_daily_post_date.txt"
-
-# Unified idempotent slot registry (commit this file in GitHub Actions workflow alongside .active_signals.json)
+# Файлы состояния
 SCHEDULE_SLOTS_STATE_FILE = ".schedule_slots_state.json"
 DAILY_RISK_STATE_FILE = ".daily_risk_state.json"
+SIGNALS_STATE_FILE = ".active_signals.json"
+SENT_EVENTS_STATE_FILE = ".sent_report_events.json"
 
-# Capital growth target & risk guardrails
-TARGET_EQUITY_USD = float(os.environ.get("TARGET_EQUITY_USD") or "150000.0")
+# Цели и защитные лимиты риска
 OKX_MAX_DAILY_LOSS_PCT = float(os.environ.get("OKX_MAX_DAILY_LOSS_PCT") or "3.5")
 OKX_MAX_CONSECUTIVE_SL = int(float(os.environ.get("OKX_MAX_CONSECUTIVE_SL") or "2"))
-MAX_ATR_PCT = float(os.environ.get("MAX_ATR_PCT") or "2.6")
-MIN_NET_RR_TP1 = float(os.environ.get("MIN_NET_RR_TP1") or "1.25")
-MIN_NET_RR_TP2 = float(os.environ.get("MIN_NET_RR_TP2") or "2.2")
+MAX_ATR_PCT = float(os.environ.get("MAX_ATR_PCT") or "2.8")
+MIN_NET_RR_TP1 = float(os.environ.get("MIN_NET_RR_TP1") or "1.15")
+MIN_NET_RR_TP2 = float(os.environ.get("MIN_NET_RR_TP2") or "1.85")
 
-# OKX live execution settings — conservative capital-growth & anti-liquidation guardrails
+# OKX live execution settings
 OKX_API_KEY = (os.environ.get("OKX_API_KEY") or "").strip()
 OKX_SECRET_KEY = (os.environ.get("OKX_SECRET_KEY") or "").strip()
 OKX_PASSPHRASE = (os.environ.get("OKX_PASSPHRASE") or "").strip()
-OKX_AUTO_TRADE_DEFAULT = True
 ENABLE_OKX_AUTO_TRADE = (
-    (os.environ.get("ENABLE_AUTO_TRADE") or ("true" if OKX_AUTO_TRADE_DEFAULT else "false"))
+    (os.environ.get("ENABLE_AUTO_TRADE") or "true")
     .strip()
     .lower()
     in ("1", "true", "yes", "on")
@@ -114,7 +108,6 @@ OKX_FALLBACK_SL_BUFFER_PCT = float(os.environ.get("OKX_FALLBACK_SL_BUFFER_PCT") 
 OKX_PLACE_EXCHANGE_TP_ORDERS = True
 PREVENT_REENTRY_WHILE_OPEN = True
 REENTRY_COOLDOWN_HOURS = 12.0
-REENTRY_LOOKBACK_HOURS = float(os.environ.get("REENTRY_LOOKBACK_HOURS") or "24.0")
 UPDATE_DEDUP_COOLDOWN_HOURS = 24.0
 
 # Voiceover settings
@@ -126,49 +119,35 @@ TIKTOK_TTS_RATE = (os.environ.get("TIKTOK_TTS_RATE") or "-2%").strip()
 
 TIMEFRAME = "15m"
 HTF_TIMEFRAME = "1h"
-MIN_24H_VOLUME = 15_000_000
-MIN_TP1_PCT = 0.75
+MIN_24H_VOLUME = 12_000_000
+MIN_TP1_PCT = 0.65
 FEE_BUFFER_PCT = 0.12
 SLIPPAGE_BUFFER_PCT = 0.08
 
-VOLUME_SPIKE_MULT = 1.95
-MIN_BODY_RATIO = 0.45
-MAX_RSI_LONG = 63.0
-MIN_RSI_SHORT = 37.0
+# Параметры отбора кандидатов (сбалансированы против пережима в спокойном рынке)
+VOLUME_SPIKE_MULT = 1.65
+MIN_BODY_RATIO = 0.40
+MAX_RSI_LONG = 68.0
+MIN_RSI_SHORT = 32.0
 REQUIRE_HTF_TREND = True
 REQUIRE_ADX_FILTER = True
-MIN_ADX = 23.0
+MIN_ADX = 19.0
 MAX_SIGNALS_PER_RUN = 1
 
 ENABLE_SCENARIO_B_WATCH = False
 WATCHLIST_24H_MIN_MOVE_PCT = 6.0
 WATCHLIST_EARLY_VOL_MULT = 1.8
-WATCHLIST_EARLY_ADX = 18.0
 WATCHLIST_COOLDOWN_HOURS = 8
 WATCHLIST_MIN_COINS = 4
 WATCHLIST_STATE_FILE = ".last_24h_watch_ts.txt"
 
-ENABLE_24H_BACKTEST_LOG = False
-BACKTEST_24H_STATE_FILE = ".last_24h_backtest_date.txt"
-
-RADAR_SPIKE_MULT = 2.6
-RADAR_MIN_COINS = 8
-RADAR_COOLDOWN_HOURS = 6
+RADAR_SPIKE_MULT = 2.4
+RADAR_MIN_COINS = 6
 RADAR_MIN_GAP_HOURS = 6.0
 RADAR_STATE_FILE = ".last_radar_ts.txt"
-RADAR_SLOT_STATE_FILE = ".last_radar_slot.txt"
-
-LOOKBACK_24H_BARS = 96
-LOOKBACK_7D_BARS = 672
-LOOKBACK_30D_BARS = 2880
 
 ENABLE_QUIET_CONTENT = False
 QUIET_CARD_INTERVAL_HOURS = 4
-
-DIGEST_STATE_FILE = ".last_digest_slot.txt"
-DIGEST_HISTORY_FILE = ".digest_history.json"
-SIGNALS_STATE_FILE = ".active_signals.json"
-SENT_EVENTS_STATE_FILE = ".sent_report_events.json"
 
 STRICT_CRYPTO_WHITELIST = False
 
@@ -199,12 +178,8 @@ EXCLUDED_BASES = {
 
 NON_CRYPTO_PREFIXES = ("XAU", "XAG", "XPT", "XPD", "WTI", "BRENT", "NATGAS")
 
-# TikTok reels settings — bound strictly to Evening slot
 ENABLE_TIKTOK_REELS = True
 ENABLE_TIKTOK_AUTO_POST = True
-TIKTOK_DAILY_RECAP_START_HOUR_UTC = EVENING_SLOT_HOUR_UTC
-TIKTOK_DAILY_RECAP_END_HOUR_UTC = EVENING_SLOT_HOUR_UTC
-TT_DAILY_RECAP_STATE_FILE = ".last_tt_daily_recap_date.txt"
 
 EDUCATIONAL_CARDS = [
     (
@@ -242,9 +217,6 @@ trading_exchange = _build_trading_exchange()
 # =====================================================================
 
 def calc_confluence_pct(cand_or_sig, htf_dir=None):
-    """
-    Считает процент совокупности рыночных факторов (0..100%) для короткого сигнала.
-    """
     direction = str((cand_or_sig or {}).get("direction") or "LONG").upper()
     vol_ratio = max(0.0, float((cand_or_sig or {}).get("vol_ratio") or 1.0))
     adx_raw = (cand_or_sig or {}).get("adx")
@@ -254,15 +226,12 @@ def calc_confluence_pct(cand_or_sig, htf_dir=None):
     tp1 = float((cand_or_sig or {}).get("tp1") or entry)
     sl = float((cand_or_sig or {}).get("sl") or entry)
 
-    # 1. Объём (до 30%)
     vol_norm = min(1.0, max(0.0, (vol_ratio - 1.0) / 3.0))
     vol_pts = vol_norm * 30.0
 
-    # 2. Сила тренда ADX (до 25%)
     adx_norm = min(1.0, max(0.0, (adx_val - 15.0) / 35.0))
     adx_pts = adx_norm * 25.0
 
-    # 3. Совпадение со старшим ТФ (до 20%)
     htf_text = str((cand_or_sig or {}).get("htf_text") or "").upper()
     htf_aligned = (
         (htf_dir and str(htf_dir).upper() == direction)
@@ -271,20 +240,17 @@ def calc_confluence_pct(cand_or_sig, htf_dir=None):
     )
     htf_pts = 20.0 if htf_aligned else 8.0
 
-    # 4. Импульс RSI без перегрева (до 15%)
     if direction == "LONG":
         rsi_pts = 15.0 if 50.0 <= rsi_val <= MAX_RSI_LONG else (9.0 if 45.0 <= rsi_val < 50.0 else 4.0)
     else:
         rsi_pts = 15.0 if MIN_RSI_SHORT <= rsi_val <= 50.0 else (9.0 if 50.0 < rsi_val <= 55.0 else 4.0)
 
-    # 5. Качество R:R до TP1 (до 10%)
     risk = abs(entry - sl)
     reward = abs(tp1 - entry)
     rr1 = (reward / risk) if risk > 0 else 1.0
     rr_pts = min(10.0, max(0.0, (rr1 / max(float(MIN_NET_RR_TP1), 0.1)) * 7.5))
 
-    pct = int(round(max(1, min(99, vol_pts + adx_pts + htf_pts + rsi_pts + rr_pts))))
-    return pct
+    return int(round(max(1, min(99, vol_pts + adx_pts + htf_pts + rsi_pts + rr_pts))))
 
 
 def format_short_dm_signal(direction, confluence_pct):
@@ -323,10 +289,15 @@ def send_private_signal_dm(direction, confluence_pct, chat_id=None):
 
 
 # =====================================================================
-# SINGLE SLOT ORCHESTRATOR & IDEMPOTENT CLAIM GUARD (ANTI-DUPLICATE)
+# СТРОГАЯ ПРИВЯЗКА К СЛОТАМ РАСПИСАНИЯ И ЗАЩИТА ОТ ДУБЛЕЙ
 # =====================================================================
 
 def get_active_schedule_slot(now_utc=None):
+    """
+    Возвращает назначенный слот ТОЛЬКО в пределах жестко заданного окна запуска:
+    - утренний прогон: MORNING_SLOT_HOUR_UTC : 00..MORNING_SLOT_MAX_MINUTE_UTC
+    - вечерний прогон (или weekly по воскресеньям): EVENING_SLOT_HOUR_UTC : 00..EVENING_SLOT_MAX_MINUTE_UTC
+    """
     dt = now_utc or datetime.now(timezone.utc)
     date_str = dt.strftime("%Y-%m-%d")
     if dt.hour == MORNING_SLOT_HOUR_UTC and 0 <= dt.minute <= MORNING_SLOT_MAX_MINUTE_UTC:
@@ -347,35 +318,15 @@ def _write_json_atomic(path, payload):
     os.replace(tmp_path, path)
 
 
-def _related_task_keys(task_key):
-    keys = [task_key]
-    parts = str(task_key or "").split(":")
-    if len(parts) >= 3:
-        day_str, slot_name, suffix = parts[0], parts[1], ":".join(parts[2:])
-        if slot_name in ("evening", "weekly"):
-            keys.append(f"{day_str}:evening:{suffix}")
-            keys.append(f"{day_str}:weekly:{suffix}")
-    return list(dict.fromkeys(keys))
-
-
-def _is_schedule_task_claimed(task_key, now_ts, legacy_check_fn=None):
-    if legacy_check_fn is not None:
-        try:
-            if legacy_check_fn():
-                return True
-        except Exception:
-            pass
+def _is_schedule_task_claimed(task_key, now_ts):
     slots = load_json_state(SCHEDULE_SLOTS_STATE_FILE, {})
-    for candidate_key in _related_task_keys(task_key):
-        entry = slots.get(candidate_key)
-        if isinstance(entry, dict):
-            ts_val = float(entry.get("ts") or 0.0)
-            status = str(entry.get("status") or "").lower()
-            if status == "sent" and (ts_val <= 0 or (now_ts - ts_val) < 22 * 3600):
-                return True
-            if status == "claimed" and ts_val > 0 and (now_ts - ts_val) < 900:
-                return True
-        elif isinstance(entry, (int, float)) and (now_ts - float(entry)) < 22 * 3600:
+    entry = slots.get(task_key)
+    if isinstance(entry, dict):
+        ts_val = float(entry.get("ts") or 0.0)
+        status = str(entry.get("status") or "").lower()
+        if status == "sent" and (ts_val <= 0 or (now_ts - ts_val) < 22 * 3600):
+            return True
+        if status == "claimed" and ts_val > 0 and (now_ts - ts_val) < 900:
             return True
     return False
 
@@ -393,8 +344,7 @@ def _claim_schedule_task(task_key, now_ts, meta=None):
     cutoff = now_ts - (45 * 86400)
     pruned = {
         k: v for k, v in slots.items()
-        if (isinstance(v, dict) and float(v.get("ts") or now_ts) >= cutoff)
-        or (isinstance(v, (int, float)) and float(v) >= cutoff)
+        if isinstance(v, dict) and float(v.get("ts") or now_ts) >= cutoff
     }
     try:
         _write_json_atomic(SCHEDULE_SLOTS_STATE_FILE, pruned)
@@ -406,19 +356,18 @@ def _claim_schedule_task(task_key, now_ts, meta=None):
 def _finalize_schedule_task(task_key, now_ts, ok=True):
     slots = load_json_state(SCHEDULE_SLOTS_STATE_FILE, {})
     if ok:
-        for candidate_key in _related_task_keys(task_key):
-            cur = slots.get(candidate_key)
-            if isinstance(cur, dict):
-                cur["status"] = "sent"
-                cur["finished_ts"] = float(now_ts)
-                slots[candidate_key] = cur
-            else:
-                slots[candidate_key] = {
-                    "status": "sent",
-                    "ts": float(now_ts),
-                    "finished_ts": float(now_ts),
-                    "run_id": os.environ.get("GITHUB_RUN_ID") or "local",
-                }
+        cur = slots.get(task_key)
+        if isinstance(cur, dict):
+            cur["status"] = "sent"
+            cur["finished_ts"] = float(now_ts)
+            slots[task_key] = cur
+        else:
+            slots[task_key] = {
+                "status": "sent",
+                "ts": float(now_ts),
+                "finished_ts": float(now_ts),
+                "run_id": os.environ.get("GITHUB_RUN_ID") or "local",
+            }
     else:
         slots.pop(task_key, None)
     try:
@@ -498,7 +447,6 @@ def update_and_check_daily_risk_guard(equity_usd, signals_state=None, now_ts=Non
             "start_equity": eq,
             "peak_equity": eq,
             "consecutive_sl": 0,
-            "last_seen_sl_ts": 0.0,
         }
     else:
         day_rec["peak_equity"] = max(float(day_rec.get("peak_equity") or eq), eq)
@@ -700,8 +648,6 @@ def _purge_okx_algos_for_symbol(tx, symbol, cancel_sl=True, cancel_tp=True, keep
                     cancelled += 1
                 except Exception:
                     pass
-    if cancelled > 0:
-        print(f"OKX purged {cancelled} stale/duplicate algo order(s) for {symbol} (sl={cancel_sl}, tp={cancel_tp}).")
     return cancelled
 
 
@@ -878,7 +824,7 @@ def calc_signal_quality_score(sig):
     vol_score = min(vol_ratio, 6.0) * 1.45
     adx_score = min(max(adx_val, 0.0), 60.0) * 0.10
     tp1_score = min(tp1_pct, 4.0) * 0.70
-    rsi_penalty = max(0.0, abs(rsi_val - 55.0) - 8.0) * 0.08
+    rsi_penalty = max(0.0, abs(rsi_val - 55.0) - 10.0) * 0.08
     return vol_score + adx_score + tp1_score - rsi_penalty
 
 
@@ -1003,11 +949,10 @@ def _place_stop_loss_order(tx, symbol, direction, amount, stop_price, is_breakev
     try:
         order_id = _send_sl_order_attempt(tx, symbol, direction, effective_amt, safe_stop)
         if order_id:
-            print(f"OKX SL placed for {symbol} @ {fmt_price(safe_stop)} (qty={effective_amt}, cur={cur_px}, sl_id={order_id})")
+            print(f"OKX SL placed for {symbol} @ {fmt_price(safe_stop)} (qty={effective_amt}, sl_id={order_id})")
         return order_id
     except Exception as e:
-        err_str = str(e)
-        print(f"OKX SL order error for {symbol} @ {fmt_price(safe_stop)} (cur={cur_px}): {err_str}")
+        print(f"OKX SL order error for {symbol} @ {fmt_price(safe_stop)}: {e}")
         retry_px = _sanitize_stop_price_for_market(
             tx,
             symbol,
@@ -1146,7 +1091,6 @@ def ensure_missing_okx_stop_loss(sig_rec):
     direction = sig_rec["direction"]
     has_live, live_qty = _fetch_live_position_contracts(tx, symbol, direction=direction)
     if live_qty >= 0 and not has_live:
-        print(f"OKX no open position for {symbol} {direction}; marking trade closed.")
         return _mark_trade_closed_if_flat(tx, dict(trade_rec), symbol)
 
     effective_rem = live_qty if live_qty > 0 else rem
@@ -1184,21 +1128,13 @@ def ensure_missing_okx_stop_loss(sig_rec):
         if not tx.markets:
             tx.load_markets()
         sl_id = _place_stop_loss_order(
-            tx,
-            symbol,
-            direction,
-            effective_rem,
-            target_sl,
-            is_breakeven=be_active,
-            ref_price=entry_use,
+            tx, symbol, direction, effective_rem, target_sl, is_breakeven=be_active, ref_price=entry_use
         )
         if sl_id:
             updated["sl_order_id"] = sl_id
             if be_active:
                 updated["be_stop_price"] = target_sl
-            print(f"OKX single SL reconciled for {symbol}: qty={effective_rem}, sl_id={sl_id}")
         else:
-            print(f"OKX could not restore SL for {symbol}; closing unprotected position.")
             _cancel_tp_orders_for_trade(tx, updated, symbol)
             if _emergency_close_unprotected_position(tx, symbol, direction, effective_rem):
                 updated["remaining_contracts"] = 0.0
@@ -1212,7 +1148,7 @@ def sanitize_loaded_signals_state(signals_state, now_ts, sent_events=None):
     if not isinstance(signals_state, dict):
         return False
     changed = False
-    max_open_age_sec = max(float(REENTRY_LOOKBACK_HOURS), 24.0) * 3600.0
+    max_open_age_sec = 48.0 * 3600.0
     for k, rec in list(signals_state.items()):
         if not isinstance(rec, dict):
             continue
@@ -1385,7 +1321,6 @@ def sync_live_okx_positions_with_state(signals_state, sent_events=None):
                 updated_rec["sl"] = float(tr.get("be_stop_price") or be_buf_px)
             signals_state[k] = updated_rec
             changed = True
-            print(f"OKX position synced to state: {symbol} {dir_use} qty={contracts} be={be_needed} (key={k})")
 
     for k, rec in list(signals_state.items()):
         if not isinstance(rec, dict) or rec.get("closed"):
@@ -1434,7 +1369,6 @@ def sync_live_okx_positions_with_state(signals_state, sent_events=None):
                 now_ts=now_ts,
             )
             changed = True
-            print(f"OKX flat position reconciled as closed in state: {sym} {dir_rec} (be={was_in_be}, key={k})")
 
     return changed
 
@@ -1476,10 +1410,7 @@ def execute_okx_entry_for_signal(sig, markets=None, signals_state=None):
 
         same_dir_cnt = pos_info["long_count"] if direction == "LONG" else pos_info["short_count"]
         if same_dir_cnt >= int(OKX_MAX_SAME_DIR_POSITIONS):
-            print(
-                f"OKX directional cap reached ({direction}: {same_dir_cnt}/{OKX_MAX_SAME_DIR_POSITIONS}); "
-                f"skipping {symbol}."
-            )
+            print(f"OKX directional cap reached ({direction}: {same_dir_cnt}/{OKX_MAX_SAME_DIR_POSITIONS}); skipping {symbol}.")
             return None
 
         sizing = compute_dynamic_sizing(
@@ -1492,18 +1423,11 @@ def execute_okx_entry_for_signal(sig, markets=None, signals_state=None):
         margin_usd = float(sizing["margin_usd"])
         leverage = int(sizing["leverage"])
         if margin_usd <= 0 or sizing["notional_usd"] <= 0:
-            print(
-                f"OKX margin/risk budget exhausted for {symbol} "
-                f"(equity=${total_usdt:.2f}, used_margin=${pos_info['used_margin_usd']:.2f}, max_risk=${sizing['max_risk_usd']:.2f}); skipping."
-            )
             return None
 
         required_usdt = margin_usd * max(1.0, float(OKX_MIN_MARGIN_BUFFER_MULT))
         if free_usdt < required_usdt:
-            print(
-                f"OKX insufficient free USDT ({free_usdt:.2f} < {required_usdt:.2f}, "
-                f"margin=${margin_usd:.2f} x{OKX_MIN_MARGIN_BUFFER_MULT:.2f}); skipping {symbol}."
-            )
+            print(f"OKX insufficient free USDT ({free_usdt:.2f} < {required_usdt:.2f}); skipping {symbol}.")
             return None
 
         _ensure_margin_and_leverage(tx, symbol, leverage=leverage, margin_mode=OKX_MARGIN_MODE)
@@ -1512,30 +1436,20 @@ def execute_okx_entry_for_signal(sig, markets=None, signals_state=None):
         raw_contracts = float(sizing["notional_usd"]) / max(float(entry) * contract_size, 1e-12)
         min_amt = float(((market.get("limits") or {}).get("amount") or {}).get("min") or 0.0)
         if min_amt > 0 and raw_contracts < min_amt:
-            print(f"OKX calculated contract size below min ({raw_contracts:.4f} < {min_amt}) for {symbol}; skipping.")
             return None
         contracts = float(tx.amount_to_precision(symbol, raw_contracts))
         if contracts <= 0:
-            print(f"OKX precision-rounded contract size is 0 for {symbol}; skipping.")
             return None
 
         min_cost = float(((market.get("limits") or {}).get("cost") or {}).get("min") or 0.0)
         actual_notional = contracts * float(entry) * contract_size
         if min_cost > 0 and actual_notional < min_cost:
-            print(f"OKX notional below exchange min cost (${actual_notional:.2f} < ${min_cost:.2f}) for {symbol}; skipping.")
             return None
 
         _purge_okx_algos_for_symbol(tx, symbol, cancel_sl=True, cancel_tp=True)
 
         side = "buy" if direction == "LONG" else "sell"
-        order = tx.create_order(
-            symbol,
-            "market",
-            side,
-            contracts,
-            None,
-            {"tdMode": OKX_MARGIN_MODE},
-        )
+        order = tx.create_order(symbol, "market", side, contracts, None, {"tdMode": OKX_MARGIN_MODE})
         order_id = (order or {}).get("id")
         avg_px = float((order or {}).get("average") or (order or {}).get("price") or entry)
         filled_amt = float((order or {}).get("filled") or contracts)
@@ -1552,11 +1466,6 @@ def execute_okx_entry_for_signal(sig, markets=None, signals_state=None):
 
         tp_orders = _place_initial_tp_orders_for_trade(tx, symbol, direction, filled_amt, tp1, tp2, tp3)
 
-        print(
-            f"OKX LIVE ENTRY: {symbol} {direction} | equity=${total_usdt:.2f} margin=${margin_usd:.2f} x{leverage} "
-            f"(risk_cap=${sizing['max_risk_usd']:.2f}, sl_cost_est={sizing['sl_dist_pct']:.2f}%, free_usdt=${free_usdt:.2f}) "
-            f"| qty={filled_amt} @ ~{fmt_price(avg_px)} | sl={fmt_price(safe_entry_sl)} | order_id={order_id} | sl_id={sl_order_id}"
-        )
         return {
             "enabled": True,
             "symbol": symbol,
@@ -1585,7 +1494,6 @@ def execute_okx_entry_for_signal(sig, markets=None, signals_state=None):
 def _close_partial_on_okx(tx, symbol, direction, ratio, trade_rec):
     has_live, live_qty = _fetch_live_position_contracts(tx, symbol, direction=direction)
     if live_qty >= 0 and not has_live:
-        print(f"OKX no open position for {symbol} {direction} to reduce/close; skipping order.")
         return 0.0
 
     state_rem = float(trade_rec.get("remaining_contracts") or 0.0)
@@ -1595,8 +1503,7 @@ def _close_partial_on_okx(tx, symbol, direction, ratio, trade_rec):
         return 0.0
 
     raw_qty = rem * float(ratio)
-    amt_str = tx.amount_to_precision(symbol, raw_qty)
-    qty = float(amt_str)
+    qty = float(tx.amount_to_precision(symbol, raw_qty))
     if qty <= 0 or qty > rem:
         qty = float(tx.amount_to_precision(symbol, rem))
     if qty <= 0:
@@ -1629,7 +1536,6 @@ def sync_okx_trade_on_tp1(sig_rec, entry_price):
 
         has_live, live_qty = _fetch_live_position_contracts(tx, symbol, direction=direction)
         if live_qty >= 0 and not has_live:
-            print(f"OKX position already closed for {symbol} {direction} on TP1 sync.")
             return _mark_trade_closed_if_flat(tx, updated_trade, symbol)
         if live_qty > 0:
             updated_trade["remaining_contracts"] = live_qty
@@ -1640,12 +1546,10 @@ def sync_okx_trade_on_tp1(sig_rec, entry_price):
                 updated_trade["tp1_order_id"] = None
             init_sz = float(updated_trade.get("initial_contracts") or live_qty or 0.0)
             if live_qty <= 0 or init_sz <= 0 or live_qty >= init_sz * 0.85:
-                closed_qty = _close_partial_on_okx(tx, symbol, direction, OKX_TP1_CLOSE_RATIO, updated_trade)
+                _close_partial_on_okx(tx, symbol, direction, OKX_TP1_CLOSE_RATIO, updated_trade)
             else:
-                closed_qty = 0.0
                 updated_trade["remaining_contracts"] = live_qty
             updated_trade["tp1_taken"] = True
-            print(f"OKX TP1 partial close: {symbol} qty={closed_qty}, rem={updated_trade.get('remaining_contracts')}")
 
         _, post_qty = _fetch_live_position_contracts(tx, symbol, direction=direction)
         if post_qty > 0:
@@ -1667,15 +1571,6 @@ def sync_okx_trade_on_tp1(sig_rec, entry_price):
             if new_sl_id:
                 updated_trade["sl_order_id"] = new_sl_id
                 updated_trade["be_stop_price"] = be_target_px
-                print(
-                    f"OKX SL moved to fee-protected BE ({fmt_price(be_target_px)}, +{OKX_BE_BUFFER_PCT:.2f}% buf) "
-                    f"for {symbol}, rem={rem}, sl_id={new_sl_id}"
-                )
-            else:
-                print(
-                    f"OKX BE stop placement failed for {symbol} @ {fmt_price(be_target_px)}; "
-                    f"keeping prior sl_id={updated_trade.get('sl_order_id')} active, rem={rem}"
-                )
     except Exception as e:
         print(f"OKX TP1/BE sync error for {symbol}: {e}")
     return updated_trade
@@ -1698,7 +1593,6 @@ def sync_okx_trade_on_tp2_or_tp3(sig_rec, tp_num, tp1_price=None):
 
         has_live, live_qty = _fetch_live_position_contracts(tx, symbol, direction=direction)
         if live_qty >= 0 and not has_live:
-            print(f"OKX position already closed for {symbol} {direction} on TP{tp_num} sync.")
             return _mark_trade_closed_if_flat(tx, updated_trade, symbol)
         if live_qty > 0:
             updated_trade["remaining_contracts"] = live_qty
@@ -1711,12 +1605,10 @@ def sync_okx_trade_on_tp2_or_tp3(sig_rec, tp_num, tp1_price=None):
             base_qty = float(updated_trade.get("initial_contracts") or rem)
             if live_qty <= 0 or base_qty <= 0 or live_qty >= base_qty * 0.50:
                 ratio = min(1.0, (base_qty * OKX_TP2_CLOSE_RATIO) / max(rem, 1e-12)) if rem > 0 else 0.0
-                closed_qty = _close_partial_on_okx(tx, symbol, direction, ratio, updated_trade)
+                _close_partial_on_okx(tx, symbol, direction, ratio, updated_trade)
             else:
-                closed_qty = 0.0
                 updated_trade["remaining_contracts"] = live_qty
             updated_trade["tp2_taken"] = True
-            print(f"OKX TP2 partial close: {symbol} qty={closed_qty}, rem={updated_trade.get('remaining_contracts')}")
 
             _, post_qty2 = _fetch_live_position_contracts(tx, symbol, direction=direction)
             if post_qty2 > 0:
@@ -1738,17 +1630,12 @@ def sync_okx_trade_on_tp2_or_tp3(sig_rec, tp_num, tp1_price=None):
                 if new_sl_id:
                     updated_trade["sl_order_id"] = new_sl_id
                     updated_trade["be_stop_price"] = trail_px
-                    print(
-                        f"OKX SL trailed to TP1 lock ({fmt_price(trail_px)}) "
-                        f"for {symbol}, rem={rem_after}, sl_id={new_sl_id}"
-                    )
         elif tp_num >= 3:
             _cancel_tp_orders_for_trade(tx, updated_trade, symbol)
             _purge_okx_algos_for_symbol(tx, symbol, cancel_sl=True, cancel_tp=True)
-            closed_qty = _close_partial_on_okx(tx, symbol, direction, 1.0, updated_trade)
+            _close_partial_on_okx(tx, symbol, direction, 1.0, updated_trade)
             updated_trade["remaining_contracts"] = 0.0
             updated_trade["closed_on_okx"] = True
-            print(f"OKX TP3 full close: {symbol} qty={closed_qty}")
     except Exception as e:
         print(f"OKX TP{tp_num} sync error for {symbol}: {e}")
     return updated_trade
@@ -1801,7 +1688,6 @@ def http_request_with_retry(
             if resp.status_code == 429 or resp.status_code >= 500:
                 if attempt < max_attempts:
                     sleep_s = base_delay * (2 ** (attempt - 1))
-                    print(f"HTTP {resp.status_code} on {url}, retry {attempt}/{max_attempts - 1} in {sleep_s:.1f}s")
                     time.sleep(sleep_s)
                     continue
             return resp
@@ -1809,7 +1695,6 @@ def http_request_with_retry(
             last_exc = exc
             if attempt < max_attempts:
                 sleep_s = base_delay * (2 ** (attempt - 1))
-                print(f"Network error on {url} ({exc}), retry {attempt}/{max_attempts - 1} in {sleep_s:.1f}s")
                 time.sleep(sleep_s)
                 continue
             raise
@@ -1840,10 +1725,10 @@ def save_json_state(path, data):
     try:
         if path == SIGNALS_STATE_FILE and isinstance(data, dict):
             now_ts = datetime.now(timezone.utc).timestamp()
-            normalized = {}
-            for k, v in data.items():
-                normalized[k] = normalize_signal_record(v, now_ts=now_ts) if isinstance(v, dict) else v
-            data = normalized
+            data = {
+                k: (normalize_signal_record(v, now_ts=now_ts) if isinstance(v, dict) else v)
+                for k, v in data.items()
+            }
         _write_json_atomic(path, data)
     except Exception as e:
         print(f"Failed to save state {path}: {e}")
@@ -2002,14 +1887,14 @@ def evaluate_row_filters(
 
     rsi_f = float(rsi_val)
     if row["close"] > row["open"]:
-        if 48.0 < rsi_f < MAX_RSI_LONG:
+        if 45.0 < rsi_f < MAX_RSI_LONG:
             return "LONG"
         if drop_stats is not None:
             drop_stats["rsi_range"] = drop_stats.get("rsi_range", 0) + 1
         return None
 
     if row["close"] < row["open"]:
-        if MIN_RSI_SHORT < rsi_f < 52.0:
+        if MIN_RSI_SHORT < rsi_f < 55.0:
             return "SHORT"
         if drop_stats is not None:
             drop_stats["rsi_range"] = drop_stats.get("rsi_range", 0) + 1
@@ -2032,9 +1917,9 @@ def get_htf_trend_state(symbol, cache=None):
             ema20 = df_1h["close"].ewm(span=20, adjust=False).mean().iloc[-2]
             ema50 = df_1h["close"].ewm(span=50, adjust=False).mean().iloc[-2]
 
-            if ema20 > ema50 * 1.0015:
+            if ema20 > ema50 * 1.001:
                 res = ("LONG", "1H Trend: Bullish (LONG)")
-            elif ema20 < ema50 * 0.9985:
+            elif ema20 < ema50 * 0.999:
                 res = ("SHORT", "1H Trend: Bearish (SHORT)")
             else:
                 res = ("FLAT", "1H Trend: Range / Chop")
@@ -2176,7 +2061,7 @@ def get_top_symbols(tickers, markets=None):
 
 
 # =====================================================================
-# ПУНКТ 3: ПОДПИСИ НА ГРАФИКАХ (РАЗНЕСЕНИЕ И ОФОРМЛЕНИЕ МЕТОК)
+# ГРАФИКИ И ОФОРМЛЕНИЕ МЕТОК
 # =====================================================================
 
 def _spread_y_labels(ax, labels_spec):
@@ -2416,7 +2301,7 @@ def _run_gtts_fallback(text, audio_path, lang="ru"):
         return False
 
 
-def _create_fallback_audio(audio_path, duration_sec=4.2):
+def _create_fallback_audio(audio_path):
     if gTTS is not None:
         try:
             if os.path.exists(audio_path):
@@ -2466,8 +2351,6 @@ def generate_voiceover_audio(narration_text, audio_path="voiceover.mp3", voice=N
             for attempt in range(2):
                 try:
                     if _run_tts_attempt(spoken_text, audio_path, v_name, r_try):
-                        if v_name != primary_voice:
-                            print(f"TTS succeeded via fallback voice: {v_name}")
                         return True
                 except Exception as e:
                     last_err = e
@@ -2475,65 +2358,14 @@ def generate_voiceover_audio(narration_text, audio_path="voiceover.mp3", voice=N
 
     fallback_lang = "ru" if primary_voice.startswith("ru-RU") else "en"
     if _run_gtts_fallback(spoken_text, audio_path, lang=fallback_lang):
-        print(f"TTS succeeded via gTTS ({fallback_lang}) fallback.")
         return True
 
-    print(f"TTS voiceover fallback (silent/no-audio): {last_err}")
+    print(f"TTS voiceover fallback: {last_err}")
     return False
 
 
-def render_animated_slides_to_mp4(s1, s2, s3, video_path, narration_text=None, tts_voice=None, tts_rate=None):
-    s1.save("reel_slide1.png")
-    s2.save("reel_slide2.png")
-    s3.save("reel_slide3.png")
-
-    audio_path = "reel_voice.mp3"
-    has_voice = bool(narration_text) and generate_voiceover_audio(
-        narration_text, audio_path, voice=tts_voice, rate=tts_rate
-    )
-
-    filter_complex = (
-        "[0:v]scale=2160:3840,"
-        "zoompan=z='min(zoom+0.0005,1.05)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=102:s=1080x1920:fps=30,"
-        "setsar=1[v0];"
-        "[1:v]scale=2160:3840,"
-        "zoompan=z='min(zoom+0.0003,1.055)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=192:s=1080x1920:fps=30,"
-        "setsar=1[v1];"
-        "[2:v]scale=2160:3840,"
-        "zoompan=z='min(zoom+0.0005,1.05)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=90:s=1080x1920:fps=30,"
-        "setsar=1[v2];"
-        "[v0][v1]xfade=transition=fade:duration=0.35:offset=3.0[v01];"
-        "[v01][v2]xfade=transition=fade:duration=0.35:offset=9.0,format=yuv420p[v]"
-    )
-
-    base_inputs = ["-i", "reel_slide1.png", "-i", "reel_slide2.png", "-i", "reel_slide3.png"]
-    if has_voice:
-        cmd = [
-            "ffmpeg", "-y", *base_inputs, "-i", audio_path,
-            "-filter_complex", filter_complex,
-            "-map", "[v]", "-map", "3:a?",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "128k", "-t", "12.0", video_path,
-        ]
-    else:
-        cmd = [
-            "ffmpeg", "-y", *base_inputs,
-            "-filter_complex", filter_complex,
-            "-map", "[v]",
-            "-an",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
-            "-t", "12.0", video_path,
-        ]
-
-    res = subprocess.run(cmd, capture_output=True, text=True)
-    if res.returncode != 0:
-        print(f"ffmpeg video build error: {res.stderr[-500:]}")
-        return False
-    return os.path.exists(video_path) and os.path.getsize(video_path) > 0
-
-
 # =====================================================================
-# ПУНКТ 4: ЧЕРНОВИКИ ДЛЯ X И TIKTOK (ШТАТНЫЙ ВЕЧЕРНИЙ СЛОТ БЕЗ ДУБЛЕЙ)
+# ЧЕРНОВИКИ ДЛЯ X И TIKTOK (ШТАТНЫЙ ВЕЧЕРНИЙ СЛОТ БЕЗ ДУБЛЕЙ)
 # =====================================================================
 
 def _format_x_error(exc):
@@ -2599,24 +2431,6 @@ def dispatch_x_draft_to_telegram(tweet_text, context_label="DAILY 24H RECAP"):
     except Exception as e:
         print(f"X draft send exception: {e}")
         return False
-
-
-def _has_sent_x_daily_post_today(today_str):
-    if not os.path.exists(X_DAILY_POST_STATE_FILE):
-        return False
-    try:
-        with open(X_DAILY_POST_STATE_FILE, encoding="utf-8") as f:
-            return f.read().strip() == today_str
-    except Exception:
-        return False
-
-
-def _mark_x_daily_post_sent(today_str):
-    try:
-        with open(X_DAILY_POST_STATE_FILE, "w", encoding="utf-8") as f:
-            f.write(today_str)
-    except Exception as e:
-        print(f"Failed to save X daily post state: {e}")
 
 
 def _has_meaningful_x_recap_reason(summary, scanned_cache=None):
@@ -2694,7 +2508,7 @@ def maybe_publish_daily_x_recap(tickers, signals_state, scanned_cache=None, slot
 
     today_str = now_utc.strftime("%Y-%m-%d")
     task_key = f"{slot_id}:x_recap"
-    if _is_schedule_task_claimed(task_key, now_ts, legacy_check_fn=lambda: _has_sent_x_daily_post_today(today_str)):
+    if _is_schedule_task_claimed(task_key, now_ts):
         print(f"X daily recap already claimed/sent for {task_key}; skipping.")
         return False
 
@@ -2709,8 +2523,6 @@ def maybe_publish_daily_x_recap(tickers, signals_state, scanned_cache=None, slot
 
     tweet_text = build_x_daily_recap_tweet(tickers, signals_state, scanned_cache=scanned_cache, summary=summary)
     sent_ok = dispatch_x_draft_to_telegram(tweet_text, context_label="DAILY 24H RECAP")
-    if sent_ok:
-        _mark_x_daily_post_sent(today_str)
 
     if not ENABLE_X_AUTO_POST:
         _finalize_schedule_task(task_key, now_ts, ok=sent_ok)
@@ -2728,7 +2540,6 @@ def maybe_publish_daily_x_recap(tickers, signals_state, scanned_cache=None, slot
         resp = client.create_tweet(text=tweet_text)
         tweet_id = (resp.data or {}).get("id")
         print(f"Posted daily 24h recap to X (tweet_id={tweet_id}).")
-        _mark_x_daily_post_sent(today_str)
         _finalize_schedule_task(task_key, now_ts, ok=True)
         return True
     except Exception as e:
@@ -2737,132 +2548,8 @@ def maybe_publish_daily_x_recap(tickers, signals_state, scanned_cache=None, slot
         return sent_ok
 
 
-def generate_x_deal_video(deal_info, video_path="x_deal_reel.mp4"):
-    clean_symbol = deal_info["symbol"].split("/")[0]
-    direction = deal_info["direction"]
-    entry = deal_info["entry"]
-    tp1 = deal_info["tp1"]
-    tp2 = deal_info["tp2"]
-    tp3 = deal_info["tp3"]
-    sl = deal_info["sl"]
-    be_active = bool(deal_info.get("breakeven_active", False))
-    init_sl = deal_info.get("initial_sl")
-    tp_num = deal_info["tp_num"]
-    profit_pct = deal_info["profit_pct"]
-    vol_ratio = deal_info["vol_ratio"]
-    rsi_val = deal_info["rsi"]
-    adx_val = deal_info["adx"]
-    target_price = deal_info["target_price"]
-    rr_val = calc_rr(entry, init_sl if init_sl is not None else sl, target_price)
-
-    generate_chart(
-        deal_info["df"],
-        deal_info["symbol"],
-        entry,
-        tp1,
-        tp2,
-        tp3,
-        sl,
-        filename="x_reel_chart.png",
-        breakeven_active=be_active,
-        initial_sl=init_sl,
-    )
-
-    W, H = 1080, 1920
-    bg_color = (12, 16, 26)
-    card_color = (22, 29, 44)
-    badge_bg = (18, 48, 42) if direction == "LONG" else (54, 24, 34)
-    accent = (0, 224, 132) if direction == "LONG" else (255, 84, 108)
-    border_soft = (46, 58, 84)
-    text_main = (245, 247, 252)
-    text_muted = (165, 176, 198)
-
-    f_tag = load_font(28, bold=True)
-    f_huge = load_font(70, bold=True)
-    f_title = load_font(37, bold=True)
-    f_h2 = load_font(35, bold=True)
-    f_body = load_font(30, bold=False)
-    f_body_b = load_font(32, bold=True)
-    f_small = load_font(25, bold=False)
-
-    s1 = Image.new("RGB", (W, H), bg_color)
-    d1 = ImageDraw.Draw(s1)
-    draw_progress_bar(d1, W, 0, 3, accent)
-    d1.rounded_rectangle([60, 170, W - 60, H - 210], radius=40, fill=card_color, outline=border_soft, width=2)
-    d1.rounded_rectangle([110, 230, 560, 292], radius=16, fill=badge_bg)
-    d1.text((132, 245), f"SETUP RECAP • {TIMEFRAME}", fill=accent, font=f_tag)
-    d1.text((110, 325), f"${clean_symbol} ({direction})", fill=text_main, font=f_huge)
-    d1.rounded_rectangle([110, 430, 560, 535], radius=24, fill=badge_bg, outline=accent, width=2)
-    d1.text((135, 445), f"+{profit_pct:.2f}%", fill=accent, font=f_huge)
-    d1.text((110, 575), f"Target TP{tp_num} Hit (R:R 1:{rr_val:.1f})", fill=text_main, font=f_title)
-    d1.text(
-        (110, 690),
-        "Key technical factors:\n• High-volume impulse confirmation\n• 1H trend & ADX alignment\n• Pre-planned ATR targets & stop",
-        fill=text_muted, font=f_body, spacing=20,
-    )
-    d1.text((110, H - 295), "Not financial advice • Market analytics", fill=text_muted, font=f_small)
-
-    s2 = Image.new("RGB", (W, H), bg_color)
-    d2 = ImageDraw.Draw(s2)
-    draw_progress_bar(d2, W, 1, 3, accent)
-    d2.text((60, 100), f"${clean_symbol} {direction} CHART EXECUTION", fill=text_main, font=f_h2)
-    chart_img = Image.open("x_reel_chart.png").convert("RGB")
-    chart_w = W - 120
-    chart_h = int(chart_img.height * (chart_w / chart_img.width))
-    chart_y = 170
-    chart_img = chart_img.resize((chart_w, chart_h))
-    d2.rounded_rectangle([54, chart_y - 6, W - 54, chart_y + chart_h + 6], radius=22, outline=border_soft, width=2)
-    s2.paste(chart_img, (60, chart_y))
-
-    box_y = chart_y + chart_h + 28
-    d2.rounded_rectangle([60, box_y, W - 60, H - 140], radius=32, fill=card_color, outline=border_soft, width=2)
-    adx_str = f"{float(adx_val):.1f}" if pd.notna(adx_val) else "n/a"
-    sl_line = f"• Stop Loss (BE): {fmt_price(entry)}" if be_active else f"• Stop Loss (SL): {fmt_price(sl)}"
-    d2.text((95, box_y + 32), "Confirmed levels & metrics:", fill=accent, font=f_body_b)
-    d2.text(
-        (95, box_y + 92),
-        f"• Volume spike: x{vol_ratio:.1f} vs MA20\n"
-        f"• RSI (14): {rsi_val:.1f} | ADX (14): {adx_str}\n"
-        f"• Entry: {fmt_price(entry)}\n"
-        f"• Target TP{tp_num}: {fmt_price(target_price)} (+{profit_pct:.2f}%)\n"
-        f"{sl_line}",
-        fill=text_main, font=f_body, spacing=16,
-    )
-
-    s3 = Image.new("RGB", (W, H), bg_color)
-    d3 = ImageDraw.Draw(s3)
-    draw_progress_bar(d3, W, 2, 3, accent)
-    d3.rounded_rectangle([60, 210, W - 60, H - 230], radius=40, fill=card_color, outline=border_soft, width=2)
-    d3.rounded_rectangle([110, 270, 565, 330], radius=16, fill=badge_bg)
-    d3.text((132, 284), "RISK PROTOCOL", fill=accent, font=f_tag)
-    d3.text((110, 365), "Consistent execution\nover hype", fill=text_main, font=f_title, spacing=14)
-    d3.text(
-        (110, 520),
-        f"1. Lock partial profit at TP1\n2. Move SL to breakeven (+{OKX_BE_BUFFER_PCT:.2f}% buf)\n3. Trail stop after TP2\n4. Risk max {OKX_MAX_RISK_PER_TRADE_PCT:.1f}% per position",
-        fill=text_main, font=f_body, spacing=22,
-    )
-    d3.text((110, H - 345), "Full real-time logs in Telegram.\nNot financial or investment advice.", fill=text_muted, font=f_small, spacing=10)
-
-    dir_word = "long" if direction == "LONG" else "short"
-    narration = (
-        f"{clean_symbol} {dir_word} setup recap on the 15-minute chart. "
-        f"Triggered on a {vol_ratio:.1f}x volume spike aligned with higher-timeframe momentum, "
-        f"reaching take profit {tp_num} for a {profit_pct:.1f} percent unleveraged move. "
-        f"Always manage risk with a hard stop loss. Not financial advice."
-    )
-    return render_animated_slides_to_mp4(s1, s2, s3, video_path, narration_text=narration, tts_voice=TTS_VOICE, tts_rate=TTS_RATE)
-
-
-def publish_tp_win_to_x(win_info):
-    return False
-
-
-def publish_digest_to_x(digest_html_text):
-    return False
-
-
 # =====================================================================
-# TIKTOK EVENING DAILY DEAL & MARKET RECAP REEL (CHARTS + DYNAMICS)
+# TIKTOK EVENING DAILY DEAL & MARKET RECAP REEL
 # =====================================================================
 
 def sanitize_canvas_text(raw_text):
@@ -3054,7 +2741,7 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4", char
             else:
                 seg_dur = 11.0
                 fb_mp3 = os.path.join(tmp_dir, f"fb_{idx + 1}.mp3")
-                if _create_fallback_audio(fb_mp3, duration_sec=seg_dur):
+                if _create_fallback_audio(fb_mp3):
                     audio_files.append(fb_mp3)
                 else:
                     has_any_audio = False
@@ -3062,7 +2749,6 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4", char
             seg_chart = chart_img if spec.get("show_chart") else None
             seg_mp4 = os.path.join(tmp_dir, f"vid_{idx + 1}.mp4")
             if not render_recap_segment(spec, idx, seg_dur, fps, seg_mp4, tmp_dir, chart_img=seg_chart):
-                print(f"TikTok recap slide {idx + 1} error")
                 return False
             video_segs.append(seg_mp4)
             durations.append(seg_dur)
@@ -3120,7 +2806,6 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4", char
             print(f"TikTok ffmpeg error: {v_res.stderr[-500:]}")
             return False
 
-        print(f"TikTok evening deal & market recap rendered ({total_dur}s).")
         return os.path.exists(video_path) and os.path.getsize(video_path) > 0
     finally:
         if chart_img is not None:
@@ -3572,7 +3257,6 @@ def publish_to_tiktok(video_path="tiktok_reel.mp4", caption_path="tiktok_caption
         upload_url = init_data.get("data", {}).get("upload_url")
         publish_id = init_data.get("data", {}).get("publish_id")
         if not upload_url:
-            print(f"TikTok missing upload_url: {init_data}")
             return False
         with open(video_path, "rb") as f_vid:
             vid_bytes = f_vid.read()
@@ -3595,7 +3279,6 @@ def publish_to_tiktok(video_path="tiktok_reel.mp4", caption_path="tiktok_caption
 
 def dispatch_tiktok_draft(video_path="tiktok_reel.mp4", caption_path="tiktok_caption.txt"):
     if not TIKTOK_DRAFT_CHAT_ID:
-        print("TIKTOK_DRAFT_CHAT_ID not set — saved locally to tiktok_reel.mp4.")
         return True
     with open(caption_path, "r", encoding="utf-8") as f_cap:
         tt_caption = f_cap.read()
@@ -3615,7 +3298,6 @@ def dispatch_tiktok_draft(video_path="tiktok_reel.mp4", caption_path="tiktok_cap
         if not r.ok:
             print(f"TikTok draft send error: {r.status_code} {r.text}")
             return False
-        print("TikTok draft dispatched.")
         return True
     except Exception as e:
         print(f"TikTok draft send exception: {e}")
@@ -3625,7 +3307,7 @@ def dispatch_tiktok_draft(video_path="tiktok_reel.mp4", caption_path="tiktok_cap
 def _cleanup_tiktok_artifacts(video_path="tiktok_reel.mp4", caption_path="tiktok_caption.txt", extra_chart_path=None):
     for p in (
         video_path, caption_path, extra_chart_path,
-        "tt_recap_chart.png", "reel_slide1.png", "reel_slide2.png", "reel_slide3.png", "reel_voice.mp3",
+        "tt_recap_chart.png", "reel_voice.mp3",
     ):
         if p and os.path.exists(p):
             try:
@@ -3657,13 +3339,7 @@ def maybe_generate_tiktok_reels(
     today_str = now_utc.strftime("%Y-%m-%d")
     task_key = f"{slot_id}:tiktok_recap"
 
-    def _legacy_tt_done():
-        return (
-            os.path.exists(TT_DAILY_RECAP_STATE_FILE)
-            and open(TT_DAILY_RECAP_STATE_FILE, encoding="utf-8").read().strip() == today_str
-        )
-
-    if _is_schedule_task_claimed(task_key, now_ts, legacy_check_fn=_legacy_tt_done):
+    if _is_schedule_task_claimed(task_key, now_ts):
         print(f"TikTok evening recap already claimed/sent for {task_key}; skipping.")
         return 0
 
@@ -3674,12 +3350,6 @@ def maybe_generate_tiktok_reels(
         if summary is None:
             summary = collect_24h_honest_deal_summary(signals_state or {}, scanned_cache=scanned_cache, tickers=tickers)
         ok = generate_daily_deals_recap_reel(summary)
-        if ok:
-            try:
-                with open(TT_DAILY_RECAP_STATE_FILE, "w", encoding="utf-8") as f:
-                    f.write(today_str)
-            except Exception:
-                pass
         _finalize_schedule_task(task_key, now_ts, ok=ok)
         return 1 if ok else 0
     except Exception as e:
@@ -3692,16 +3362,10 @@ def maybe_generate_tiktok_reels(
 
 
 # =====================================================================
-# TELEGRAM SIGNALS, REPORTS, RADAR, SCENARIO B WATCH & DIGESTS
+# TELEGRAM SIGNALS, REPORTS, RADAR, WATCHLIST & DIGESTS
 # =====================================================================
 
-def find_prior_signals_for_symbol(
-    signals_state,
-    symbol,
-    exclude_key=None,
-    direction=None,
-    max_age_hours=REENTRY_LOOKBACK_HOURS,
-):
+def find_prior_signals_for_symbol(signals_state, symbol, exclude_key=None, direction=None, max_age_hours=24.0):
     now_ts = datetime.now(timezone.utc).timestamp()
     max_age_sec = max(0.0, float(max_age_hours or 0.0)) * 3600.0
     matches = []
@@ -3716,9 +3380,7 @@ def find_prior_signals_for_symbol(
             continue
         if max_age_sec > 0:
             rec_ts = _extract_record_published_ts(rec)
-            if rec_ts <= 0:
-                continue
-            if (now_ts - rec_ts) > max_age_sec:
+            if rec_ts <= 0 or (now_ts - rec_ts) > max_age_sec:
                 continue
         matches.append(rec)
 
@@ -3803,12 +3465,8 @@ def send_telegram_signal(
         if not r.ok:
             print(f"Signal send error {symbol}: {r.status_code} {r.text}")
             return None
-        res_json = r.json()
-        msg_id = (res_json.get("result") or {}).get("message_id")
-        if msg_id is None:
-            print(f"Signal sent for {symbol} but Telegram returned no message_id: {res_json}")
-            return None
-        return int(msg_id)
+        msg_id = ((r.json() or {}).get("result") or {}).get("message_id")
+        return int(msg_id) if msg_id is not None else None
     except Exception as e:
         print(f"Signal send exception {symbol}: {e}")
         return None
@@ -4068,41 +3726,13 @@ def _cooldown_passed(state_file, cooldown_hours, now_ts):
         return True
 
 
-# =====================================================================
-# ПУНКТ 2: РАДАР АКТИВНОСТИ (2 РАЗА В СУТКИ: УТРО И ВЕЧЕР, БЕЗ ДУБЛЕЙ)
-# =====================================================================
-
 def _get_radar_slot_info(now_utc):
-    hour = now_utc.hour
     date_str = now_utc.strftime("%Y-%m-%d")
-    if 7 <= hour <= 8:
-        return f"{date_str}-morning", "MORNING"
-    if 18 <= hour <= 19:
-        return f"{date_str}-evening", "EVENING"
+    if now_utc.hour == MORNING_SLOT_HOUR_UTC and 0 <= now_utc.minute <= MORNING_SLOT_MAX_MINUTE_UTC:
+        return f"{date_str}:morning", "MORNING"
+    if now_utc.hour == EVENING_SLOT_HOUR_UTC and 0 <= now_utc.minute <= EVENING_SLOT_MAX_MINUTE_UTC:
+        return f"{date_str}:evening", "EVENING"
     return None, None
-
-
-def _has_sent_radar_slot(slot_key):
-    if not slot_key or not os.path.exists(RADAR_SLOT_STATE_FILE):
-        return False
-    try:
-        with open(RADAR_SLOT_STATE_FILE, encoding="utf-8") as f:
-            return f.read().strip() == slot_key
-    except Exception:
-        return False
-
-
-def _mark_radar_slot_sent(slot_key, now_ts):
-    try:
-        with open(RADAR_SLOT_STATE_FILE, "w", encoding="utf-8") as f:
-            f.write(slot_key)
-    except Exception as e:
-        print(f"Failed to save radar slot marker: {e}")
-    try:
-        with open(RADAR_STATE_FILE, "w", encoding="utf-8") as f:
-            f.write(str(now_ts))
-    except Exception as e:
-        print(f"Failed to save radar timestamp: {e}")
 
 
 def send_market_radar(radar_hits, has_activity=False):
@@ -4117,11 +3747,12 @@ def send_market_radar(radar_hits, has_activity=False):
     slot_key, slot_label = _get_radar_slot_info(now_utc)
     if not slot_key:
         return False
-    if _is_schedule_task_claimed(f"radar:{slot_key}", now_ts, legacy_check_fn=lambda: _has_sent_radar_slot(slot_key)):
+    task_key = f"{slot_key}:radar"
+    if _is_schedule_task_claimed(task_key, now_ts):
         return False
     if len(crypto_hits) < RADAR_MIN_COINS or not _cooldown_passed(RADAR_STATE_FILE, RADAR_MIN_GAP_HOURS, now_ts):
         return False
-    if not _claim_schedule_task(f"radar:{slot_key}", now_ts):
+    if not _claim_schedule_task(task_key, now_ts):
         return False
 
     crypto_hits.sort(key=lambda x: x["vol_ratio"], reverse=True)
@@ -4138,11 +3769,14 @@ def send_market_radar(radar_hits, has_activity=False):
     r = post_channel_message(text)
     if not r.ok:
         print(f"Radar send error: {r.status_code} {r.text}")
-        _finalize_schedule_task(f"radar:{slot_key}", now_ts, ok=False)
+        _finalize_schedule_task(task_key, now_ts, ok=False)
         return False
-    _mark_radar_slot_sent(slot_key, now_ts)
-    _finalize_schedule_task(f"radar:{slot_key}", now_ts, ok=True)
-    print(f"Market radar ({slot_key}) sent for {len(crypto_hits)} pairs.")
+    try:
+        with open(RADAR_STATE_FILE, "w", encoding="utf-8") as f:
+            f.write(str(now_ts))
+    except Exception:
+        pass
+    _finalize_schedule_task(task_key, now_ts, ok=True)
     return True
 
 
@@ -4170,140 +3804,16 @@ def send_24h_watchlist_radar(watch_hits):
     )
     r = post_channel_message(text)
     if not r.ok:
-        print(f"24h watchlist radar error: {r.status_code} {r.text}")
         return False
     try:
         with open(WATCHLIST_STATE_FILE, "w", encoding="utf-8") as f:
             f.write(str(now_ts))
-    except Exception as e:
-        print(f"Failed to save 24h watchlist timestamp: {e}")
-    print(f"24h watchlist radar sent for {len(crypto_hits)} pairs.")
+    except Exception:
+        pass
     return True
 
 
-def _simulate_outcome_on_bars(future_df, direction, entry, tp1, tp2, tp3, sl):
-    hit_tp1 = hit_tp2 = hit_tp3 = False
-    active_sl = sl
-    for _, bar in future_df.iterrows():
-        hi, lo = float(bar["high"]), float(bar["low"])
-        if direction == "LONG":
-            if lo <= active_sl:
-                return "BE" if hit_tp1 else "SL"
-            if hi >= tp1:
-                hit_tp1 = True
-                active_sl = max(active_sl, calc_fee_protected_be_price(entry, direction, OKX_BE_BUFFER_PCT))
-            if hi >= tp2:
-                hit_tp2 = True
-            if hi >= tp3:
-                hit_tp3 = True
-        else:
-            if hi >= active_sl:
-                return "BE" if hit_tp1 else "SL"
-            if lo <= tp1:
-                hit_tp1 = True
-                active_sl = min(active_sl, calc_fee_protected_be_price(entry, direction, OKX_BE_BUFFER_PCT))
-            if lo <= tp2:
-                hit_tp2 = True
-            if lo <= tp3:
-                hit_tp3 = True
-    return "TP3" if hit_tp3 else ("TP2" if hit_tp2 else ("TP1" if hit_tp1 else "OPEN"))
-
-
-def _fmt_backtest_stats(label, stats):
-    total = stats["total"]
-    if total <= 0:
-        return f"  [{label}] entries=0"
-    closed = total - stats["OPEN"]
-    pct_all = lambda k: (stats[k] / total) * 100.0
-    pct_cl = lambda k: (stats[k] / closed) * 100.0 if closed > 0 else 0.0
-    be_cnt = stats.get("BE", 0)
-    return (
-        f"  [{label}] entries={total} (closed={closed}, open={stats['OPEN']}) | "
-        f"TP1={stats['TP1']} ({pct_all('TP1'):.1f}% all / {pct_cl('TP1'):.1f}% closed) | "
-        f"TP2={stats['TP2']} ({pct_all('TP2'):.1f}% all / {pct_cl('TP2'):.1f}% closed) | "
-        f"TP3={stats['TP3']} ({pct_all('TP3'):.1f}% all / {pct_cl('TP3'):.1f}% closed) | "
-        f"BE={be_cnt} ({pct_all('BE'):.1f}% all / {pct_cl('BE'):.1f}% closed) | "
-        f"SL={stats['SL']} ({pct_all('SL'):.1f}% all / {pct_cl('SL'):.1f}% closed)"
-    )
-
-
-def maybe_run_24h_reverse_backtest(symbols, force=False):
-    if not ENABLE_24H_BACKTEST_LOG:
-        return
-    now_utc = datetime.now(timezone.utc)
-    today_str = now_utc.strftime("%Y-%m-%d")
-    if not force and os.path.exists(BACKTEST_24H_STATE_FILE):
-        try:
-            with open(BACKTEST_24H_STATE_FILE, encoding="utf-8") as f:
-                if f.read().strip() == today_str:
-                    return
-        except Exception:
-            pass
-
-    strict_stats = {"total": 0, "TP1": 0, "TP2": 0, "TP3": 0, "BE": 0, "SL": 0, "OPEN": 0}
-    scen_b_stats = {"total": 0, "TP1": 0, "TP2": 0, "TP3": 0, "BE": 0, "SL": 0, "OPEN": 0}
-    watch_24h_coins = 0
-    window_bars = LOOKBACK_24H_BARS
-    scanned_pairs = 0
-
-    for sym in (symbols or [])[:60]:
-        if not is_valid_crypto_perp(sym, require_major=False):
-            continue
-        try:
-            ohlcv = exchange.fetch_ohlcv(sym, timeframe=TIMEFRAME, limit=220)
-            if not ohlcv or len(ohlcv) < 50:
-                continue
-            df = enrich_indicators(pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"]))
-            closed_df = df.iloc[:-1].reset_index(drop=True)
-            if len(closed_df) < 30:
-                continue
-
-            scanned_pairs += 1
-            start_idx = max(25, len(closed_df) - window_bars)
-            bar_24h_ago = closed_df.iloc[max(0, len(closed_df) - 1 - window_bars)]
-            last_bar = closed_df.iloc[-1]
-            if float(bar_24h_ago["close"]) > 0:
-                if abs((float(last_bar["close"]) - float(bar_24h_ago["close"])) / float(bar_24h_ago["close"])) * 100.0 >= WATCHLIST_24H_MIN_MOVE_PCT:
-                    watch_24h_coins += 1
-
-            for i in range(start_idx, len(closed_df) - 1):
-                row = closed_df.iloc[i]
-                future = closed_df.iloc[i + 1 :]
-                entry = float(row["close"])
-                atr = float(row["atr"]) if pd.notna(row["atr"]) and float(row["atr"]) > 0 else 0.0
-                if entry <= 0 or atr <= 0:
-                    continue
-
-                d_strict = evaluate_row_filters(row, vol_mult=VOLUME_SPIKE_MULT, min_adx=MIN_ADX, require_adx=REQUIRE_ADX_FILTER, min_body=MIN_BODY_RATIO)
-                if d_strict:
-                    sl, tp1, tp2, tp3 = calc_levels(entry, atr, d_strict)
-                    if has_valid_tp1_distance(entry, tp1):
-                        out_s = _simulate_outcome_on_bars(future, d_strict, entry, tp1, tp2, tp3, sl)
-                        strict_stats["total"] += 1
-                        strict_stats[out_s] += 1
-
-                d_b = evaluate_row_filters(row, vol_mult=WATCHLIST_EARLY_VOL_MULT, min_adx=WATCHLIST_EARLY_ADX, require_adx=REQUIRE_ADX_FILTER, min_body=max(0.35, MIN_BODY_RATIO - 0.06))
-                if d_b:
-                    sl_b, tp1_b, tp2_b, tp3_b = calc_levels(entry, atr, d_b)
-                    if has_valid_tp1_distance(entry, tp1_b):
-                        out_b = _simulate_outcome_on_bars(future, d_b, entry, tp1_b, tp2_b, tp3_b, sl_b)
-                        scen_b_stats["total"] += 1
-                        scen_b_stats[out_b] += 1
-        except Exception:
-            continue
-
-    print(f"=== 24H REVERSE BACKTEST ({scanned_pairs} pairs, last {window_bars} 15m bars, 24h movers >={WATCHLIST_24H_MIN_MOVE_PCT:.0f}%: {watch_24h_coins}) ===")
-    print(_fmt_backtest_stats("STRICT MAIN", strict_stats))
-    print(_fmt_backtest_stats("SCENARIO B WATCH", scen_b_stats))
-    print("=== END 24H BACKTEST ===")
-    try:
-        with open(BACKTEST_24H_STATE_FILE, "w", encoding="utf-8") as f:
-            f.write(today_str)
-    except Exception:
-        pass
-
-
-def send_quiet_educational_card(tickers):
+def send_quiet_educational_card():
     if not ENABLE_QUIET_CONTENT or not EDUCATIONAL_CARDS:
         return False
     now_utc = datetime.now(timezone.utc)
@@ -4315,7 +3825,7 @@ def send_quiet_educational_card(tickers):
 
 
 # =====================================================================
-# ПУНКТ 1: СТАТИСТИКА В ДАЙДЖЕСТАХ (СИГНАЛЫ + СОБЫТИЯ ЗА ОКНО, БЕЗ ДУБЛЕЙ)
+# ДАЙДЖЕСТЫ В 3 СТРОКИ СТАТИСТИКИ И ПРИВЯЗКА К НАЗНАЧЕННОМУ ПРОГОНУ
 # =====================================================================
 
 def format_tp_line(label, hits, total):
@@ -4324,56 +3834,20 @@ def format_tp_line(label, hits, total):
     return f"• <b>{label}:</b> {(hits / total) * 100:.1f}% ({hits}/{total})"
 
 
-def _should_skip_duplicate_digest(slot_key, now_ts):
-    day_prefix = slot_key.split("-")[0] if "-" in slot_key else ""
-    slot_kind = slot_key.split("-")[-1] if "-" in slot_key else ""
-
-    if os.path.exists(DIGEST_STATE_FILE):
-        try:
-            with open(DIGEST_STATE_FILE, encoding="utf-8") as f:
-                last_marker = f.read().strip()
-            if last_marker == slot_key:
-                return True
-            if day_prefix and slot_kind in ("evening", "weekly") and last_marker.startswith(f"{day_prefix}-") and last_marker.endswith(("-evening", "-weekly")):
-                return True
-        except Exception:
-            pass
-
-    history = load_json_state(DIGEST_HISTORY_FILE, {})
-    for hist_key, prev in history.items():
-        if hist_key == slot_key or (
-            day_prefix and slot_kind in ("evening", "weekly")
-            and str(hist_key).startswith(f"{day_prefix}-")
-            and str(hist_key).endswith(("-evening", "-weekly"))
-        ):
-            if isinstance(prev, dict) and prev.get("sent"):
-                ts_prev = float(prev.get("ts") or now_ts)
-                if (now_ts - ts_prev) < 22 * 3600:
-                    return True
-            if isinstance(prev, (int, float)) and (now_ts - float(prev)) < 22 * 3600:
-                return True
-    return False
+def _format_three_line_signal_stats(s_7d, s_30d):
+    line_1 = f"BE: {s_7d['be']} • SL: {s_7d['sl']}"
+    line_2 = (
+        f"7d: {s_7d['total']} sig "
+        f"(TP1 {s_7d['tp1']}, TP2 {s_7d['tp2']}, TP3 {s_7d['tp3']}, BE {s_7d['be']}, SL {s_7d['sl']})"
+    )
+    line_3 = (
+        f"30d: {s_30d['total']} sig "
+        f"(TP1 {s_30d['tp1']}, TP2 {s_30d['tp2']}, TP3 {s_30d['tp3']}, BE {s_30d['be']}, SL {s_30d['sl']})"
+    )
+    return f"<i>{line_1}\n{line_2}\n{line_3}</i>"
 
 
-def _mark_digest_sent(slot_key, now_ts):
-    try:
-        with open(DIGEST_STATE_FILE, "w", encoding="utf-8") as f:
-            f.write(slot_key)
-    except Exception as e:
-        print(f"Failed to save digest marker: {e}")
-
-    history = load_json_state(DIGEST_HISTORY_FILE, {})
-    history[slot_key] = {"sent": True, "ts": now_ts}
-    cutoff = now_ts - (45 * 86400)
-    pruned = {
-        k: v for k, v in history.items()
-        if (isinstance(v, dict) and float(v.get("ts") or now_ts) >= cutoff)
-        or (isinstance(v, (int, float)) and float(v) >= cutoff)
-    }
-    save_json_state(DIGEST_HISTORY_FILE, pruned)
-
-
-def send_scheduled_digests(tickers, symbols, signals_state=None, slot_type=None, slot_id=None):
+def send_scheduled_digests(tickers, signals_state=None, slot_type=None, slot_id=None):
     now_utc = datetime.now(timezone.utc)
     now_ts = now_utc.timestamp()
     if slot_type is None or slot_id is None:
@@ -4383,14 +3857,9 @@ def send_scheduled_digests(tickers, symbols, signals_state=None, slot_type=None,
 
     is_weekly = slot_type == "weekly"
     is_evening = slot_type == "evening"
-    legacy_slot_key = slot_id.replace(":", "-")
     task_key = f"{slot_id}:tg_digest"
 
-    if _is_schedule_task_claimed(
-        task_key,
-        now_ts,
-        legacy_check_fn=lambda: _should_skip_duplicate_digest(legacy_slot_key, now_ts),
-    ):
+    if _is_schedule_task_claimed(task_key, now_ts):
         print(f"Digest already claimed/sent for slot {slot_id} (UTC {now_utc.strftime('%H:%M')}).")
         return False, False
 
@@ -4422,7 +3891,6 @@ def send_scheduled_digests(tickers, symbols, signals_state=None, slot_type=None,
     s_24h = collect_published_signal_stats(state_ref, window_hours=24)
     s_7d = collect_published_signal_stats(state_ref, window_hours=24 * 7)
     s_30d = collect_published_signal_stats(state_ref, window_hours=24 * 30)
-    print(f"Digest signal stats ({slot_id}): 24h={s_24h}, 7d={s_7d}, 30d={s_30d}")
 
     slot_clock_utc = now_utc.strftime("%Y-%m-%d %H:%M UTC")
     if is_weekly:
@@ -4430,8 +3898,7 @@ def send_scheduled_digests(tickers, symbols, signals_state=None, slot_type=None,
         tp_stats_txt = (
             f"📊 <b>Published Signals Stats ({TIMEFRAME}, {s_7d['total']} sig / 7d):</b>\n"
             f"• <b>TP1 / TP2 / TP3:</b> {s_7d['tp1']} / {s_7d['tp2']} / {s_7d['tp3']}\n"
-            f"• <b>BE / SL:</b> {s_7d['be']} / {s_7d['sl']}\n"
-            f"<i>30d ({s_30d['total']} sig): TP1 {s_30d['tp1']} | TP2 {s_30d['tp2']} | TP3 {s_30d['tp3']} | BE {s_30d['be']} | SL {s_30d['sl']}</i>"
+            f"{_format_three_line_signal_stats(s_7d, s_30d)}"
         )
     else:
         base_title = "MARKET WRAP" if is_evening else "MARKET BRIEF"
@@ -4441,9 +3908,7 @@ def send_scheduled_digests(tickers, symbols, signals_state=None, slot_type=None,
             f"{format_tp_line('TP1 Hit', s_24h['tp1'], s_24h['total'])}\n"
             f"{format_tp_line('TP2 Hit', s_24h['tp2'], s_24h['total'])}\n"
             f"{format_tp_line('TP3 Hit', s_24h['tp3'], s_24h['total'])}\n"
-            f"<i>BE: {s_24h['be']} • SL: {s_24h['sl']} • "
-            f"7d: {s_7d['total']} sig (TP1 {s_7d['tp1']}, TP2 {s_7d['tp2']}, TP3 {s_7d['tp3']}, BE {s_7d['be']}, SL {s_7d['sl']}) • "
-            f"30d: {s_30d['total']} sig (TP1 {s_30d['tp1']}, TP2 {s_30d['tp2']}, TP3 {s_30d['tp3']}, BE {s_30d['be']}, SL {s_30d['sl']})</i>"
+            f"{_format_three_line_signal_stats(s_7d, s_30d)}"
         )
 
     text = (
@@ -4458,8 +3923,6 @@ def send_scheduled_digests(tickers, symbols, signals_state=None, slot_type=None,
 
     r = post_channel_message(text)
     print(f"Digest status ({header}): {r.status_code} {r.text if not r.ok else 'OK'}")
-    if r.ok:
-        _mark_digest_sent(legacy_slot_key, now_ts)
     _finalize_schedule_task(task_key, now_ts, ok=bool(r.ok))
     return bool(r.ok), False
 
@@ -4472,7 +3935,6 @@ def run_scheduled_slot_tasks(tickers, symbols, signals_state, scanned_cache=None
 
     digest_sent, _ = send_scheduled_digests(
         tickers,
-        symbols,
         signals_state=signals_state,
         slot_type=slot_type,
         slot_id=slot_id,
@@ -4539,7 +4001,7 @@ def _apply_breakeven_on_tp1(sig_rec, entry, sl):
     return updated
 
 
-def check_past_signals_tp(df, symbol, x_wins, signals_state, current_price=None, sent_events=None):
+def check_past_signals_tp(df, symbol, signals_state, current_price=None, sent_events=None):
     if not is_valid_crypto_perp(symbol, require_major=False):
         return 0
 
@@ -4614,32 +4076,9 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state, current_price=None,
         )
 
         if hit_tp3_before and "tp3" not in reported_events:
-            if _is_recent_duplicate_event(signals_state, symbol, direction, "tp3", now_ts, sent_events=sent_events):
-                synced_okx = sync_okx_trade_on_tp2_or_tp3(sig_rec, 3, tp1_price=tp1)
-                signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx}
-                propagate_event_for_pair(signals_state, symbol, direction, "tp3", now_ts, close_siblings=True, sent_events=sent_events)
-                save_json_state(SIGNALS_STATE_FILE, signals_state)
-                continue
-            if send_tp_report(symbol, direction, entry, tp3, 3, reply_msg_id, related_msg_ids=symbol_msg_ids, tp1_price=tp1):
-                reports_sent += 1
-                synced_okx = sync_okx_trade_on_tp2_or_tp3(sig_rec, 3, tp1_price=tp1)
-                signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx}
-                propagate_event_for_pair(signals_state, symbol, direction, "tp3", now_ts, close_siblings=True, sent_events=sent_events)
-                save_json_state(SIGNALS_STATE_FILE, signals_state)
-                profit_pct = ((tp3 - entry) / entry) * 100 if is_long else ((entry - tp3) / entry) * 100
-                x_wins.append({
-                    "symbol": symbol, "df": df, "direction": direction,
-                    "entry": entry, "tp1": tp1, "tp2": tp2, "tp3": tp3, "sl": sig_rec["sl"],
-                    "initial_sl": sig_rec.get("initial_sl", initial_sl),
-                    "breakeven_active": bool(sig_rec.get("breakeven_active", False)),
-                    "tp_num": 3, "target_price": tp3, "profit_pct": profit_pct,
-                    "vol_ratio": float(sig_rec.get("vol_ratio") or 1.0),
-                    "rsi": float(sig_rec.get("rsi") or 50.0),
-                    "adx": sig_rec.get("adx", pd.NA),
-                })
-            continue
-
-        if hit_tp3_before:
+            if not _is_recent_duplicate_event(signals_state, symbol, direction, "tp3", now_ts, sent_events=sent_events):
+                if send_tp_report(symbol, direction, entry, tp3, 3, reply_msg_id, related_msg_ids=symbol_msg_ids, tp1_price=tp1):
+                    reports_sent += 1
             synced_okx = sync_okx_trade_on_tp2_or_tp3(sig_rec, 3, tp1_price=tp1)
             signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx}
             propagate_event_for_pair(signals_state, symbol, direction, "tp3", now_ts, close_siblings=True, sent_events=sent_events)
@@ -4675,32 +4114,22 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state, current_price=None,
         if sl_hit_now:
             if hit_tp1_before:
                 if "be" not in reported_events:
-                    if _is_recent_duplicate_event(signals_state, symbol, direction, "be", now_ts, sent_events=sent_events):
-                        synced_okx = sync_okx_trade_on_exit(sig_rec)
-                        signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx}
-                        propagate_event_for_pair(signals_state, symbol, direction, "be", now_ts, close_siblings=True, sent_events=sent_events)
-                        save_json_state(SIGNALS_STATE_FILE, signals_state)
-                        continue
-                    if send_breakeven_report(symbol, direction, entry, reply_msg_id, related_msg_ids=symbol_msg_ids):
-                        reports_sent += 1
-                        synced_okx = sync_okx_trade_on_exit(sig_rec)
-                        signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx}
-                        propagate_event_for_pair(signals_state, symbol, direction, "be", now_ts, close_siblings=True, sent_events=sent_events)
-                        save_json_state(SIGNALS_STATE_FILE, signals_state)
+                    if not _is_recent_duplicate_event(signals_state, symbol, direction, "be", now_ts, sent_events=sent_events):
+                        if send_breakeven_report(symbol, direction, entry, reply_msg_id, related_msg_ids=symbol_msg_ids):
+                            reports_sent += 1
+                    synced_okx = sync_okx_trade_on_exit(sig_rec)
+                    signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx}
+                    propagate_event_for_pair(signals_state, symbol, direction, "be", now_ts, close_siblings=True, sent_events=sent_events)
+                    save_json_state(SIGNALS_STATE_FILE, signals_state)
             else:
                 if "sl" not in reported_events:
-                    if _is_recent_duplicate_event(signals_state, symbol, direction, "sl", now_ts, sent_events=sent_events):
-                        synced_okx = sync_okx_trade_on_exit(sig_rec)
-                        signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx}
-                        propagate_event_for_pair(signals_state, symbol, direction, "sl", now_ts, close_siblings=True, sent_events=sent_events)
-                        save_json_state(SIGNALS_STATE_FILE, signals_state)
-                        continue
-                    if send_sl_report(symbol, direction, entry, initial_sl, reply_msg_id, related_msg_ids=symbol_msg_ids):
-                        reports_sent += 1
-                        synced_okx = sync_okx_trade_on_exit(sig_rec)
-                        signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx}
-                        propagate_event_for_pair(signals_state, symbol, direction, "sl", now_ts, close_siblings=True, sent_events=sent_events)
-                        save_json_state(SIGNALS_STATE_FILE, signals_state)
+                    if not _is_recent_duplicate_event(signals_state, symbol, direction, "sl", now_ts, sent_events=sent_events):
+                        if send_sl_report(symbol, direction, entry, initial_sl, reply_msg_id, related_msg_ids=symbol_msg_ids):
+                            reports_sent += 1
+                    synced_okx = sync_okx_trade_on_exit(sig_rec)
+                    signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx}
+                    propagate_event_for_pair(signals_state, symbol, direction, "sl", now_ts, close_siblings=True, sent_events=sent_events)
+                    save_json_state(SIGNALS_STATE_FILE, signals_state)
             continue
 
         tp2_hit_now = (float(last_closed["high"]) >= tp2 or (cur_px is not None and cur_px >= tp2)) if is_long else (float(last_closed["low"]) <= tp2 or (cur_px is not None and cur_px <= tp2))
@@ -4708,60 +4137,38 @@ def check_past_signals_tp(df, symbol, x_wins, signals_state, current_price=None,
             if not hit_tp1_before and "tp1" not in reported_events:
                 if send_tp_report(symbol, direction, entry, tp1, 1, reply_msg_id, related_msg_ids=symbol_msg_ids, tp1_price=tp1):
                     reports_sent += 1
-                    sig_rec = _apply_breakeven_on_tp1(sig_rec, entry, initial_sl)
-                    synced_okx = sync_okx_trade_on_tp1(sig_rec, entry)
-                    if isinstance(synced_okx, dict) and synced_okx.get("be_stop_price"):
-                        sig_rec["sl"] = float(synced_okx["be_stop_price"])
-                    signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx}
-                    propagate_event_for_pair(signals_state, symbol, direction, "tp1", now_ts, close_siblings=False, sent_events=sent_events)
-                    reported_events = set(signals_state[sig_key].get("reported", []))
-                    save_json_state(SIGNALS_STATE_FILE, signals_state)
+                sig_rec = _apply_breakeven_on_tp1(sig_rec, entry, initial_sl)
+                synced_okx = sync_okx_trade_on_tp1(sig_rec, entry)
+                if isinstance(synced_okx, dict) and synced_okx.get("be_stop_price"):
+                    sig_rec["sl"] = float(synced_okx["be_stop_price"])
+                signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx}
+                propagate_event_for_pair(signals_state, symbol, direction, "tp1", now_ts, close_siblings=False, sent_events=sent_events)
+                reported_events = set(signals_state[sig_key].get("reported", []))
+                save_json_state(SIGNALS_STATE_FILE, signals_state)
 
             if not _is_recent_duplicate_event(signals_state, symbol, direction, "tp2", now_ts, sent_events=sent_events):
                 if send_tp_report(symbol, direction, entry, tp2, 2, reply_msg_id, related_msg_ids=symbol_msg_ids, tp1_price=tp1):
                     reports_sent += 1
-                    synced_okx = sync_okx_trade_on_tp2_or_tp3(sig_rec, 2, tp1_price=tp1)
-                    if isinstance(synced_okx, dict) and synced_okx.get("be_stop_price"):
-                        sig_rec["sl"] = float(synced_okx["be_stop_price"])
-                    signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx}
-                    propagate_event_for_pair(signals_state, symbol, direction, "tp2", now_ts, close_siblings=False, sent_events=sent_events)
-                    reported_events = set(signals_state[sig_key].get("reported", []))
-                    save_json_state(SIGNALS_STATE_FILE, signals_state)
-                    profit_pct = ((tp2 - entry) / entry) * 100 if is_long else ((entry - tp2) / entry) * 100
-                    x_wins.append({
-                        "symbol": symbol, "df": df, "direction": direction,
-                        "entry": entry, "tp1": tp1, "tp2": tp2, "tp3": tp3, "sl": sig_rec["sl"],
-                        "initial_sl": sig_rec.get("initial_sl", initial_sl),
-                        "breakeven_active": bool(sig_rec.get("breakeven_active", False)),
-                        "tp_num": 2, "target_price": tp2, "profit_pct": profit_pct,
-                        "vol_ratio": float(sig_rec.get("vol_ratio") or 1.0),
-                        "rsi": float(sig_rec.get("rsi") or 50.0),
-                        "adx": sig_rec.get("adx", pd.NA),
-                    })
+            synced_okx = sync_okx_trade_on_tp2_or_tp3(sig_rec, 2, tp1_price=tp1)
+            if isinstance(synced_okx, dict) and synced_okx.get("be_stop_price"):
+                sig_rec["sl"] = float(synced_okx["be_stop_price"])
+            signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx}
+            propagate_event_for_pair(signals_state, symbol, direction, "tp2", now_ts, close_siblings=False, sent_events=sent_events)
+            reported_events = set(signals_state[sig_key].get("reported", []))
+            save_json_state(SIGNALS_STATE_FILE, signals_state)
 
         tp1_hit_now = (float(last_closed["high"]) >= tp1 or (cur_px is not None and cur_px >= tp1)) if is_long else (float(last_closed["low"]) <= tp1 or (cur_px is not None and cur_px <= tp1))
         if (hit_tp1_before or tp1_hit_now) and "tp1" not in reported_events:
             if not _is_recent_duplicate_event(signals_state, symbol, direction, "tp1", now_ts, sent_events=sent_events):
                 if send_tp_report(symbol, direction, entry, tp1, 1, reply_msg_id, related_msg_ids=symbol_msg_ids, tp1_price=tp1):
                     reports_sent += 1
-                    sig_rec = _apply_breakeven_on_tp1(sig_rec, entry, initial_sl)
-                    synced_okx = sync_okx_trade_on_tp1(sig_rec, entry)
-                    if isinstance(synced_okx, dict) and synced_okx.get("be_stop_price"):
-                        sig_rec["sl"] = float(synced_okx["be_stop_price"])
-                    signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx}
-                    propagate_event_for_pair(signals_state, symbol, direction, "tp1", now_ts, close_siblings=False, sent_events=sent_events)
-                    save_json_state(SIGNALS_STATE_FILE, signals_state)
-                    profit_pct = ((tp1 - entry) / entry) * 100 if is_long else ((entry - tp1) / entry) * 100
-                    x_wins.append({
-                        "symbol": symbol, "df": df, "direction": direction,
-                        "entry": entry, "tp1": tp1, "tp2": tp2, "tp3": tp3, "sl": sig_rec["sl"],
-                        "initial_sl": sig_rec.get("initial_sl", initial_sl),
-                        "breakeven_active": bool(sig_rec.get("breakeven_active", True)),
-                        "tp_num": 1, "target_price": tp1, "profit_pct": profit_pct,
-                        "vol_ratio": float(sig_rec.get("vol_ratio") or 1.0),
-                        "rsi": float(sig_rec.get("rsi") or 50.0),
-                        "adx": sig_rec.get("adx", pd.NA),
-                    })
+            sig_rec = _apply_breakeven_on_tp1(sig_rec, entry, initial_sl)
+            synced_okx = sync_okx_trade_on_tp1(sig_rec, entry)
+            if isinstance(synced_okx, dict) and synced_okx.get("be_stop_price"):
+                sig_rec["sl"] = float(synced_okx["be_stop_price"])
+            signals_state[sig_key] = {**sig_rec, "okx_trade": synced_okx}
+            propagate_event_for_pair(signals_state, symbol, direction, "tp1", now_ts, close_siblings=False, sent_events=sent_events)
+            save_json_state(SIGNALS_STATE_FILE, signals_state)
 
     return reports_sent
 
@@ -4857,9 +4264,6 @@ def main():
     mexc_coins = get_mexc_coins()
     okx_coins = {s.split("/")[0].upper() for s in symbols if "/USDT:USDT" in s}
 
-    maybe_run_24h_reverse_backtest(symbols)
-
-    x_wins = []
     candidate_signals = []
     scanned_cache = []
     radar_hits = []
@@ -4878,7 +4282,7 @@ def main():
             raw_df = pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"])
             df = enrich_indicators(raw_df)
             cur_px = float((tickers.get(sym) or {}).get("last") or df.iloc[-1]["close"])
-            reports_sent += check_past_signals_tp(df, sym, x_wins, signals_state, current_price=cur_px, sent_events=sent_events)
+            reports_sent += check_past_signals_tp(df, sym, signals_state, current_price=cur_px, sent_events=sent_events)
 
             last = df.iloc[-2]
             vol_ma = last["vol_ma20"]
@@ -4978,7 +4382,7 @@ def main():
     if not has_activity and not radar_sent:
         watch_sent = send_24h_watchlist_radar(watch_hits)
         if not watch_sent:
-            send_quiet_educational_card(tickers)
+            send_quiet_educational_card()
 
     run_scheduled_slot_tasks(
         tickers,
