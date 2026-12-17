@@ -88,11 +88,10 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          KEY_STATE_FILES=".active_signals.json .daily_risk_state.json .sent_report_events.json .digest_history.json .schedule_slots_state.json .last_digest_slot.txt .last_radar_slot.txt .last_x_daily_post_date.txt .last_tt_daily_recap_date.txt"
-          ALL_STATE_FILES="$KEY_STATE_FILES .last_radar_ts.txt .last_24h_watch_ts.txt .last_24h_backtest_date.txt"
+          STATE_FILES=".active_signals.json .daily_risk_state.json .sent_report_events.json .digest_history.json .schedule_slots_state.json .last_digest_slot.txt .last_radar_slot.txt .last_x_daily_post_date.txt .last_tt_daily_recap_date.txt .last_radar_ts.txt .last_24h_watch_ts.txt .last_24h_backtest_date.txt"
 
           TMP_STATE_DIR=$(mktemp -d)
-          for f in $ALL_STATE_FILES; do
+          for f in $STATE_FILES; do
             if [ -f "$f" ]; then
               cp "$f" "$TMP_STATE_DIR/"
             fi
@@ -101,22 +100,22 @@ jobs:
           git fetch origin main
           git checkout -B main origin/main
 
-          CHANGED_KEY=0
-          for f in $KEY_STATE_FILES; do
+          HAS_CHANGES=0
+          for f in $STATE_FILES; do
             if [ -f "$TMP_STATE_DIR/$f" ]; then
               if [ ! -f "./$f" ] || ! cmp -s "$TMP_STATE_DIR/$f" "./$f"; then
-                CHANGED_KEY=1
+                HAS_CHANGES=1
               fi
             fi
           done
 
-          if [ "$CHANGED_KEY" -eq 1 ]; then
+          if [ "$HAS_CHANGES" -eq 1 ]; then
             PUSHED=0
             for attempt in 1 2 3; do
               git fetch origin main
               git reset --hard origin/main
               EXISTING_STATE_FILES=""
-              for f in $ALL_STATE_FILES; do
+              for f in $STATE_FILES; do
                 if [ -f "$TMP_STATE_DIR/$f" ]; then
                   cp "$TMP_STATE_DIR/$f" "./$f"
                   EXISTING_STATE_FILES="$EXISTING_STATE_FILES $f"
@@ -133,7 +132,7 @@ jobs:
               git commit -m "chore: update bot state [skip ci]"
               if git push origin HEAD:main; then
                 PUSHED=1
-                echo "Key state files persisted to remote (attempt $attempt)."
+                echo "State files persisted to remote (attempt $attempt)."
                 break
               fi
               sleep 2
@@ -144,7 +143,7 @@ jobs:
               exit 1
             fi
           else
-            echo "No key state changes; skipping state commit to reduce repo churn."
+            echo "No state changes; skipping state commit to reduce repo churn."
           fi
 
           rm -rf "$TMP_STATE_DIR"
