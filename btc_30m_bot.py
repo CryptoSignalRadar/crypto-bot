@@ -22,6 +22,7 @@ MAX_MOM_15M_PCT = float(os.environ.get("MAX_MOM_15M_PCT") or "0.45")
 MAX_BODY_ATR = float(os.environ.get("MAX_BODY_ATR") or "1.65")
 COOLDOWN_SEC = int(float(os.environ.get("BTC_30M_COOLDOWN_MIN") or "25") * 60)
 STATE_FILE = ".btc_30m_state.json"
+SIGNALS_LOG_FILE = ".signals_log.json"
 
 
 def load_state():
@@ -40,6 +41,23 @@ def save_state(state):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False, indent=2)
     os.replace(tmp, STATE_FILE)
+
+
+def append_signal_log(entry):
+    logs = []
+    if os.path.exists(SIGNALS_LOG_FILE):
+        try:
+            with open(SIGNALS_LOG_FILE, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+                if isinstance(raw, list):
+                    logs = raw
+        except Exception:
+            logs = []
+    logs.append(entry)
+    tmp = f"{SIGNALS_LOG_FILE}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(logs, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, SIGNALS_LOG_FILE)
 
 
 def calc_rsi(series, length=14):
@@ -280,6 +298,19 @@ def main():
         state["last_sent_ts"] = now_ts
         state["last_conf_pct"] = conf_pct
         save_state(state)
+        append_signal_log({
+            "ts": now_ts,
+            "day_utc": datetime.fromtimestamp(now_ts, tz=timezone.utc).strftime("%Y-%m-%d"),
+            "bot": "30m",
+            "horizon_min": 30,
+            "direction": direction,
+            "conf": conf_pct,
+            "mom_pct": round(float(metrics["mom_15m_pct"]), 4),
+            "vol_ratio": round(float(metrics["vol_ratio"]), 4),
+            "rsi": round(float(metrics["rsi14"]), 2),
+            "rng": round(float(metrics["pos_in_30m"]), 4),
+            "outcome": None,
+        })
         print(f"[30m] Sent DM signal: 30м {'↗' if direction == 'UP' else '↘'} {conf_pct}%")
 
 
