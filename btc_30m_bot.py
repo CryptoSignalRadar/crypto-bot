@@ -244,7 +244,8 @@ def send_short_dm(direction, conf_pct):
 
 def main():
     now_ts = int(time.time())
-    now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    dt_utc = datetime.fromtimestamp(now_ts, tz=timezone.utc)
+    now_utc = dt_utc.strftime("%Y-%m-%d %H:%M:%S UTC")
 
     df_5m, src_5m = fetch_btc_ohlcv("5m", limit=120)
     df_15m, src_15m = fetch_btc_ohlcv("15m", limit=120)
@@ -300,7 +301,9 @@ def main():
         save_state(state)
         append_signal_log({
             "ts": now_ts,
-            "day_utc": datetime.fromtimestamp(now_ts, tz=timezone.utc).strftime("%Y-%m-%d"),
+            "day_utc": dt_utc.strftime("%Y-%m-%d"),
+            "hour_utc": int(dt_utc.strftime("%H")),
+            "src": f"{src_5m}/{src_15m}",
             "bot": "30m",
             "horizon_min": 30,
             "direction": direction,
@@ -309,6 +312,8 @@ def main():
             "vol_ratio": round(float(metrics["vol_ratio"]), 4),
             "rsi": round(float(metrics["rsi14"]), 2),
             "rng": round(float(metrics["pos_in_30m"]), 4),
+            "body_atr": round(float(metrics["body_atr_ratio"]), 4),
+            "atr_pct": round(float(metrics["atr_pct"]), 4),
             "outcome": None,
         })
         print(f"[30m] Sent DM signal: 30м {'↗' if direction == 'UP' else '↘'} {conf_pct}%")
