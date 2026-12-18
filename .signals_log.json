@@ -187,5 +187,22 @@
     "exit_price": 46257.5,
     "audit_src": "mexc",
     "move_pct": -0.1237
+  },
+  {
+    "ts": 1797555051,
+    "day_utc": "2026-12-18",
+    "hour_utc": 0,
+    "src": "mexc/mexc",
+    "bot": "10m",
+    "horizon_min": 10,
+    "direction": "DOWN",
+    "conf": 72,
+    "mom_pct": -0.2227,
+    "vol_ratio": 1.9825,
+    "rsi": 31.63,
+    "rng": 0.0673,
+    "body_atr": 1.0201,
+    "atr_pct": 0.1409,
+    "outcome": null
   }
 ]
