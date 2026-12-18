@@ -18,7 +18,9 @@
     "entry_price": 45177.6,
     "exit_price": 45440.5,
     "audit_src": "mexc",
-    "move_pct": 0.5819
+    "move_pct": 0.5819,
+    "shadow_inv_win": false,
+    "shadow_inv_direction": "DOWN"
   },
   {
     "ts": 1797503753,
@@ -39,7 +41,9 @@
     "entry_price": 45555.9,
     "exit_price": 45372.1,
     "audit_src": "mexc",
-    "move_pct": -0.4035
+    "move_pct": -0.4035,
+    "shadow_inv_win": true,
+    "shadow_inv_direction": "DOWN"
   },
   {
     "ts": 1797505545,
@@ -60,7 +64,9 @@
     "entry_price": 45665.6,
     "exit_price": 45732.0,
     "audit_src": "mexc",
-    "move_pct": 0.1454
+    "move_pct": 0.1454,
+    "shadow_inv_win": false,
+    "shadow_inv_direction": "DOWN"
   },
   {
     "ts": 1797508545,
@@ -81,7 +87,9 @@
     "entry_price": 45718.0,
     "exit_price": 45729.3,
     "audit_src": "mexc",
-    "move_pct": 0.0247
+    "move_pct": 0.0247,
+    "shadow_inv_win": false,
+    "shadow_inv_direction": "DOWN"
   },
   {
     "ts": 1797509761,
@@ -102,7 +110,9 @@
     "entry_price": 45721.7,
     "exit_price": 45777.8,
     "audit_src": "mexc",
-    "move_pct": 0.1227
+    "move_pct": 0.1227,
+    "shadow_inv_win": false,
+    "shadow_inv_direction": "DOWN"
   },
   {
     "ts": 1797510949,
@@ -123,7 +133,9 @@
     "entry_price": 45806.7,
     "exit_price": 45598.0,
     "audit_src": "mexc",
-    "move_pct": -0.4556
+    "move_pct": -0.4556,
+    "shadow_inv_win": true,
+    "shadow_inv_direction": "DOWN"
   },
   {
     "ts": 1797518145,
@@ -144,7 +156,9 @@
     "entry_price": 45203.7,
     "exit_price": 45309.2,
     "audit_src": "mexc",
-    "move_pct": -0.2334
+    "move_pct": -0.2334,
+    "shadow_inv_win": true,
+    "shadow_inv_direction": "UP"
   },
   {
     "ts": 1797526246,
@@ -165,7 +179,9 @@
     "entry_price": 45763.0,
     "exit_price": 45906.6,
     "audit_src": "mexc",
-    "move_pct": 0.3138
+    "move_pct": 0.3138,
+    "shadow_inv_win": false,
+    "shadow_inv_direction": "DOWN"
   },
   {
     "ts": 1797528343,
@@ -186,7 +202,9 @@
     "entry_price": 46314.8,
     "exit_price": 46257.5,
     "audit_src": "mexc",
-    "move_pct": -0.1237
+    "move_pct": -0.1237,
+    "shadow_inv_win": true,
+    "shadow_inv_direction": "DOWN"
   },
   {
     "ts": 1797555051,
@@ -207,7 +225,9 @@
     "entry_price": 45178.2,
     "exit_price": 45345.8,
     "audit_src": "mexc",
-    "move_pct": -0.371
+    "move_pct": -0.371,
+    "shadow_inv_win": true,
+    "shadow_inv_direction": "UP"
   },
   {
     "ts": 1797557463,
@@ -228,7 +248,9 @@
     "entry_price": 45424.0,
     "exit_price": 45377.2,
     "audit_src": "mexc",
-    "move_pct": -0.103
+    "move_pct": -0.103,
+    "shadow_inv_win": true,
+    "shadow_inv_direction": "DOWN"
   },
   {
     "ts": 1797561345,
@@ -249,7 +271,9 @@
     "entry_price": 44489.4,
     "exit_price": 44547.0,
     "audit_src": "mexc",
-    "move_pct": -0.1295
+    "move_pct": -0.1295,
+    "shadow_inv_win": true,
+    "shadow_inv_direction": "UP"
   },
   {
     "ts": 1797569453,
@@ -270,7 +294,9 @@
     "entry_price": 44597.2,
     "exit_price": 44555.9,
     "audit_src": "mexc",
-    "move_pct": 0.0926
+    "move_pct": 0.0926,
+    "shadow_inv_win": false,
+    "shadow_inv_direction": "UP"
   },
   {
     "ts": 1797574855,
@@ -291,7 +317,9 @@
     "entry_price": 45013.3,
     "exit_price": 44905.3,
     "audit_src": "mexc",
-    "move_pct": -0.2399
+    "move_pct": -0.2399,
+    "shadow_inv_win": true,
+    "shadow_inv_direction": "DOWN"
   },
   {
     "ts": 1797576651,
@@ -312,7 +340,9 @@
     "entry_price": 44905.3,
     "exit_price": 44859.0,
     "audit_src": "mexc",
-    "move_pct": -0.1031
+    "move_pct": -0.1031,
+    "shadow_inv_win": true,
+    "shadow_inv_direction": "DOWN"
   },
   {
     "ts": 1797582688,
@@ -333,7 +363,9 @@
     "entry_price": 44645.0,
     "exit_price": 44659.2,
     "audit_src": "mexc",
-    "move_pct": -0.0318
+    "move_pct": -0.0318,
+    "shadow_inv_win": true,
+    "shadow_inv_direction": "UP"
   },
   {
     "ts": 1797584745,
@@ -354,7 +386,9 @@
     "entry_price": 44660.0,
     "exit_price": 44663.9,
     "audit_src": "mexc",
-    "move_pct": -0.0087
+    "move_pct": -0.0087,
+    "shadow_inv_win": true,
+    "shadow_inv_direction": "UP"
   },
   {
     "ts": 1797587454,
@@ -375,7 +409,9 @@
     "entry_price": 44461.7,
     "exit_price": 44245.7,
     "audit_src": "mexc",
-    "move_pct": 0.4858
+    "move_pct": 0.4858,
+    "shadow_inv_win": false,
+    "shadow_inv_direction": "UP"
   },
   {
     "ts": 1797588347,
@@ -396,7 +432,9 @@
     "entry_price": 44217.1,
     "exit_price": 44288.1,
     "audit_src": "mexc",
-    "move_pct": -0.1606
+    "move_pct": -0.1606,
+    "shadow_inv_win": true,
+    "shadow_inv_direction": "UP"
   },
   {
     "ts": 1797604548,
@@ -428,7 +466,7 @@
     "shadow_invert_enabled": true,
     "filtered_out": false,
     "reject_reasons": [],
-    "outcome": "W",
+    "outcome": "WIN",
     "shadow_inv_win": false,
     "exit_price": 44808.1,
     "move_pct": 1.0967,
@@ -464,7 +502,7 @@
     "shadow_invert_enabled": true,
     "filtered_out": false,
     "reject_reasons": [],
-    "outcome": "W",
+    "outcome": "WIN",
     "shadow_inv_win": false,
     "exit_price": 44700.0,
     "move_pct": 0.4111,
@@ -500,7 +538,7 @@
     "shadow_invert_enabled": true,
     "filtered_out": false,
     "reject_reasons": [],
-    "outcome": "L",
+    "outcome": "LOSS",
     "shadow_inv_win": true,
     "exit_price": 44815.9,
     "move_pct": -0.182,
@@ -536,7 +574,7 @@
     "shadow_invert_enabled": true,
     "filtered_out": false,
     "reject_reasons": [],
-    "outcome": "L",
+    "outcome": "LOSS",
     "shadow_inv_win": true,
     "exit_price": 45018.7,
     "move_pct": -0.042,
@@ -572,7 +610,7 @@
     "shadow_invert_enabled": true,
     "filtered_out": false,
     "reject_reasons": [],
-    "outcome": "W",
+    "outcome": "WIN",
     "shadow_inv_win": false,
     "exit_price": 45277.3,
     "move_pct": 0.6359,
@@ -608,7 +646,7 @@
     "shadow_invert_enabled": true,
     "filtered_out": false,
     "reject_reasons": [],
-    "outcome": "W",
+    "outcome": "WIN",
     "shadow_inv_win": false,
     "exit_price": 45373.0,
     "move_pct": 0.3004,
@@ -644,7 +682,7 @@
     "shadow_invert_enabled": true,
     "filtered_out": false,
     "reject_reasons": [],
-    "outcome": "W",
+    "outcome": "WIN",
     "shadow_inv_win": false,
     "exit_price": 45527.5,
     "move_pct": 0.2987,
@@ -680,7 +718,7 @@
     "shadow_invert_enabled": true,
     "filtered_out": false,
     "reject_reasons": [],
-    "outcome": "L",
+    "outcome": "LOSS",
     "shadow_inv_win": true,
     "exit_price": 45346.9,
     "move_pct": -0.877,
@@ -716,7 +754,7 @@
     "shadow_invert_enabled": true,
     "filtered_out": false,
     "reject_reasons": [],
-    "outcome": "W",
+    "outcome": "WIN",
     "shadow_inv_win": false,
     "exit_price": 45669.5,
     "move_pct": 0.3412,
