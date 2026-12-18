@@ -16,16 +16,20 @@ DM_CHAT_ID = (
 
 MIN_CONFIDENCE_PCT = float(os.environ.get("MIN_CONFIDENCE_PCT") or "70.0")
 MIN_VOL_RATIO = float(os.environ.get("MIN_VOL_RATIO") or "1.10")
-MAX_VOL_RATIO = float(os.environ.get("MAX_VOL_RATIO") or "2.15")
+MAX_VOL_RATIO = float(os.environ.get("MAX_VOL_RATIO") or "1.88")
 MIN_MOM_15M_PCT = float(os.environ.get("MIN_MOM_15M_PCT") or "0.15")
 MAX_MOM_15M_PCT = float(os.environ.get("MAX_MOM_15M_PCT") or "0.45")
 MAX_BODY_ATR = float(os.environ.get("MAX_BODY_ATR") or "1.65")
 MAX_WICK_AGAINST = float(os.environ.get("MAX_WICK_AGAINST") or "0.55")
+MIN_DOWN_RNG = float(os.environ.get("MIN_DOWN_RNG") or "0.20")
+MAX_UP_RNG_OVERHEAT = float(os.environ.get("MAX_UP_RNG_OVERHEAT") or "0.88")
+MAX_UP_RSI_OVERHEAT = float(os.environ.get("MAX_UP_RSI_OVERHEAT") or "68.0")
 COOLDOWN_SEC = int(float(os.environ.get("BTC_30M_COOLDOWN_MIN") or "25") * 60)
 SHADOW_INVERT_MODE = (os.environ.get("SHADOW_INVERT_MODE") or "true").strip().lower() in ("1", "true", "yes", "on")
 PAYOUT_RATE = float(os.environ.get("EVENT_PAYOUT_RATE") or "0.80")
 
 STATE_FILE = ".btc_30m_state.json"
+OTHER_TF_STATE_FILE = ".btc_10m_state.json"
 SIGNALS_LOG_FILE = ".signals_log.json"
 
 
@@ -36,15 +40,19 @@ def _write_json_atomic(path, payload):
     os.replace(tmp, path)
 
 
-def load_state():
-    if not os.path.exists(STATE_FILE):
+def load_json_dict(path):
+    if not os.path.exists(path):
         return {}
     try:
-        with open(STATE_FILE, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
             return data if isinstance(data, dict) else {}
     except Exception:
         return {}
+
+
+def load_state():
+    return load_json_dict(STATE_FILE)
 
 
 def save_state(state):
@@ -94,13 +102,37 @@ def calc_atr(df, length=14):
     return tr.ewm(alpha=1.0 / length, adjust=False).mean()
 
 
-def fetch_btc_ohlcv(timeframe, limit=180):
-    clients = [
+def get_session_tag(hour_utc):
+    if 0 <= hour_utc < 8:
+        return "asia"
+    if 8 <= hour_utc < 13:
+        return "eu"
+    if 13 <= hour_utc < 21:
+        return "us"
+    return "late_us"
+
+
+def get_cross_tf_agree(direction, now_ts):
+    other = load_json_dict(OTHER_TF_STATE_FILE)
+    other_dir = other.get("last_direction")
+    other_ts = int(other.get("last_sent_ts") or 0)
+    if other_dir not in ("UP", "DOWN") or other_ts <= 0:
+        return None
+    if abs(now_ts - other_ts) > 3600:
+        return None
+    return other_dir == direction
+
+
+def build_clients():
+    return [
         ("mexc", ccxt.mexc({"options": {"defaultType": "swap"}, "enableRateLimit": True})),
         ("okx", ccxt.okx({"options": {"defaultType": "swap"}, "enableRateLimit": True})),
         ("binance", ccxt.binance({"options": {"defaultType": "future"}, "enableRateLimit": True})),
     ]
-    for name, ex in clients:
+
+
+def fetch_btc_ohlcv(timeframe, limit=180):
+    for name, ex in build_clients():
         try:
             ohlcv = ex.fetch_ohlcv("BTC/USDT:USDT", timeframe=timeframe, limit=limit)
             if ohlcv and len(ohlcv) >= 35:
@@ -113,6 +145,23 @@ def fetch_btc_ohlcv(timeframe, limit=180):
     return None, None
 
 
+def fetch_spread_bps(preferred_src=None):
+    clients = build_clients()
+    if preferred_src:
+        clients.sort(key=lambda c: 0 if c[0] == preferred_src else 1)
+    for name, ex in clients:
+        try:
+            t = ex.fetch_ticker("BTC/USDT:USDT")
+            bid = t.get("bid")
+            ask = t.get("ask")
+            if bid and ask and float(bid) > 0 and float(ask) >= float(bid):
+                mid = (float(bid) + float(ask)) / 2.0
+                return round(((float(ask) - float(bid)) / mid) * 10000.0, 2)
+        except Exception:
+            continue
+    return None
+
+
 def get_30m_loss_streak(logs):
     streak = 0
     for item in reversed(logs):
@@ -121,7 +170,7 @@ def get_30m_loss_streak(logs):
         outcome = item.get("outcome")
         if outcome is None:
             continue
-        if outcome == "L":
+        if outcome in ("L", "LOSS"):
             streak += 1
         else:
             break
@@ -267,7 +316,7 @@ def compute_30m_bias_and_confidence(df_5m, df_15m, streak_l=0):
 
     # 4. Объём 5m (до 18 баллов)
     if 1.0 <= vol_ratio <= MAX_VOL_RATIO:
-        vol_pts = min(18.0, ((vol_ratio - 1.0) / 0.9) * 18.0)
+        vol_pts = min(18.0, ((vol_ratio - 1.0) / 0.8) * 18.0)
     else:
         vol_pts = 0.0
     if mom_15m_pct > 0:
@@ -284,12 +333,17 @@ def compute_30m_bias_and_confidence(df_5m, df_15m, streak_l=0):
     direction = "UP" if up_score >= down_score else "DOWN"
     raw_score = up_score if direction == "UP" else down_score
 
-    wick_against = (
-        (high_5m - max(open_5m, close_5m)) / rng_5m
-        if direction == "UP"
-        else (min(open_5m, close_5m) - low_5m) / rng_5m
-    )
+    if direction == "UP":
+        wick_against = (high_5m - max(open_5m, close_5m)) / rng_5m
+        wick_for = (min(open_5m, close_5m) - low_5m) / rng_5m
+        dist_to_ext_atr = ((hi_30m - close_5m) / atr14) if atr14 > 0 else 0.0
+    else:
+        wick_against = (min(open_5m, close_5m) - low_5m) / rng_5m
+        wick_for = (high_5m - max(open_5m, close_5m)) / rng_5m
+        dist_to_ext_atr = ((close_5m - lo_30m) / atr14) if atr14 > 0 else 0.0
+
     wick_against = max(0.0, min(1.0, wick_against))
+    wick_for = max(0.0, min(1.0, wick_for))
 
     if direction == "UP" and pos_in_30m > 0.88:
         raw_score *= 0.80
@@ -317,6 +371,8 @@ def compute_30m_bias_and_confidence(df_5m, df_15m, streak_l=0):
         "pos_in_30m": pos_in_30m,
         "body_atr_ratio": body_atr_ratio,
         "wick_against_ratio": wick_against,
+        "wick_for_ratio": wick_for,
+        "dist_to_ext_atr": dist_to_ext_atr,
         "htf_dir": htf_dir,
     }
 
@@ -346,6 +402,8 @@ def main():
     now_ts = int(time.time())
     dt_utc = datetime.fromtimestamp(now_ts, tz=timezone.utc)
     now_utc_str = dt_utc.strftime("%Y-%m-%d %H:%M:%S UTC")
+    hour_utc = int(dt_utc.strftime("%H"))
+    session_tag = get_session_tag(hour_utc)
 
     df_5m, src_5m = fetch_btc_ohlcv("5m", limit=240)
     df_15m, src_15m = fetch_btc_ohlcv("15m", limit=120)
@@ -359,12 +417,16 @@ def main():
 
     streak_l = get_30m_loss_streak(logs)
     direction, conf_pct, metrics = compute_30m_bias_and_confidence(df_5m, df_15m, streak_l=streak_l)
+    cross_tf_agree = get_cross_tf_agree(direction, now_ts)
+    spread_bps = fetch_spread_bps(preferred_src=src_5m)
 
     print(
-        f"[{now_utc_str}] [30m] src=({src_5m}/{src_15m}) htf={metrics['htf_dir']} streakL={streak_l} "
-        f"bias={direction} conf={conf_pct}% mom15m={metrics['mom_15m_pct']:+.2f}% "
-        f"vol={metrics['vol_ratio']:.2f}x rsi14={metrics['rsi14']:.1f} rng30={metrics['pos_in_30m']:.2f} "
-        f"body_atr={metrics['body_atr_ratio']:.2f} wick_ag={metrics['wick_against_ratio']:.2f}"
+        f"[{now_utc_str}] [30m] src=({src_5m}/{src_15m}) sess={session_tag} htf={metrics['htf_dir']} "
+        f"xTF={cross_tf_agree} spr={spread_bps} streakL={streak_l} bias={direction} conf={conf_pct}% "
+        f"mom15m={metrics['mom_15m_pct']:+.2f}% vol={metrics['vol_ratio']:.2f}x rsi14={metrics['rsi14']:.1f} "
+        f"rng30={metrics['pos_in_30m']:.2f} body_atr={metrics['body_atr_ratio']:.2f} "
+        f"wick_ag={metrics['wick_against_ratio']:.2f} wick_for={metrics['wick_for_ratio']:.2f} "
+        f"dist_ext={metrics['dist_to_ext_atr']:.2f}"
     )
 
     if metrics["vol_ratio"] < MIN_VOL_RATIO:
@@ -391,6 +453,16 @@ def main():
         print(f"[30m] Against-wick too large ({metrics['wick_against_ratio']:.2f} > {MAX_WICK_AGAINST:.2f}), no DM sent.")
         return
 
+    if direction == "DOWN" and metrics["pos_in_30m"] < MIN_DOWN_RNG:
+        print(f"[30m] DOWN near range bottom (rng={metrics['pos_in_30m']:.2f} < {MIN_DOWN_RNG:.2f}), no DM sent.")
+        return
+
+    if direction == "UP" and metrics["pos_in_30m"] > MAX_UP_RNG_OVERHEAT and metrics["rsi14"] > MAX_UP_RSI_OVERHEAT:
+        print(
+            f"[30m] UP overheated at range top (rng={metrics['pos_in_30m']:.2f}, rsi={metrics['rsi14']:.1f}), no DM sent."
+        )
+        return
+
     if conf_pct < MIN_CONFIDENCE_PCT:
         print(f"[30m] Below threshold ({conf_pct}% < {MIN_CONFIDENCE_PCT:.0f}%), no DM sent.")
         return
@@ -413,7 +485,8 @@ def main():
             "ts": now_ts,
             "eval_ts": now_ts + 1800,
             "day_utc": dt_utc.strftime("%Y-%m-%d"),
-            "hour_utc": int(dt_utc.strftime("%H")),
+            "hour_utc": hour_utc,
+            "session_tag": session_tag,
             "src": f"{src_5m}/{src_15m}",
             "bot": "30m",
             "horizon_min": 30,
@@ -427,6 +500,10 @@ def main():
             "rng": round(float(metrics["pos_in_30m"]), 4),
             "body_atr": round(float(metrics["body_atr_ratio"]), 4),
             "wick_against_ratio": round(float(metrics["wick_against_ratio"]), 4),
+            "wick_for_ratio": round(float(metrics["wick_for_ratio"]), 4),
+            "dist_to_ext_atr": round(float(metrics["dist_to_ext_atr"]), 4),
+            "spread_bps": spread_bps,
+            "cross_tf_agree": cross_tf_agree,
             "atr_pct": round(float(metrics["atr_pct"]), 4),
             "htf_dir": metrics["htf_dir"],
             "streak_l": streak_l,
