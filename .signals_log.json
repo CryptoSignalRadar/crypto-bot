@@ -204,5 +204,22 @@
     "body_atr": 1.0201,
     "atr_pct": 0.1409,
     "outcome": null
+  },
+  {
+    "ts": 1797557463,
+    "day_utc": "2026-12-18",
+    "hour_utc": 1,
+    "src": "mexc/mexc",
+    "bot": "10m",
+    "horizon_min": 10,
+    "direction": "UP",
+    "conf": 94,
+    "mom_pct": 0.1399,
+    "vol_ratio": 2.0304,
+    "rsi": 62.52,
+    "rng": 0.7247,
+    "body_atr": 0.2721,
+    "atr_pct": 0.1352,
+    "outcome": null
   }
 ]
