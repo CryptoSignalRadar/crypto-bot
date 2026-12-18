@@ -15,6 +15,7 @@ DM_CHAT_ID = (
 ).strip()
 
 PAYOUT_RATE = float(os.environ.get("EVENT_PAYOUT_RATE") or "0.80")
+AUDIT_1M_LIMIT = int(os.environ.get("AUDIT_1M_LIMIT") or "4320")
 
 SIGNALS_LOG_FILE = ".signals_log.json"
 AUDIT_STATE_FILE = ".daily_audit_state.json"
@@ -40,13 +41,17 @@ def save_json(path, payload):
 
 def load_state():
     if not os.path.exists(AUDIT_STATE_FILE):
-        return {"last_report_day": ""}
+        return {"last_report_day": "", "last_closed_count": 0}
     try:
         with open(AUDIT_STATE_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
-            return data if isinstance(data, dict) else {"last_report_day": ""}
+            if isinstance(data, dict):
+                data.setdefault("last_report_day", "")
+                data.setdefault("last_closed_count", 0)
+                return data
     except Exception:
-        return {"last_report_day": ""}
+        pass
+    return {"last_report_day": "", "last_closed_count": 0}
 
 
 def normalize_outcome(val):
@@ -58,7 +63,7 @@ def normalize_outcome(val):
     return None
 
 
-def fetch_1m_candles(limit=1500):
+def fetch_1m_candles(limit=AUDIT_1M_LIMIT):
     clients = [
         ("mexc", ccxt.mexc({"options": {"defaultType": "swap"}, "enableRateLimit": True})),
         ("okx", ccxt.okx({"options": {"defaultType": "swap"}, "enableRateLimit": True})),
@@ -93,8 +98,12 @@ def evaluate_signals(signals, df_1m, src_name):
     for item in signals:
         if not isinstance(item, dict):
             continue
-        norm = normalize_outcome(item.get("outcome"))
+        raw_outcome = item.get("outcome")
+        norm = normalize_outcome(raw_outcome)
         if norm in ("WIN", "LOSS"):
+            if raw_outcome != norm:
+                item["outcome"] = norm
+                updated = True
             if item.get("shadow_inv_win") is None:
                 item["shadow_inv_win"] = (norm == "LOSS")
                 updated = True
@@ -138,6 +147,7 @@ def evaluate_signals(signals, df_1m, src_name):
         item["outcome"] = "WIN" if win else "LOSS"
         item["shadow_inv_direction"] = "DOWN" if direction == "UP" else "UP"
         item["shadow_inv_win"] = (not win) if exit_price != entry_f else False
+        item["settled_ts"] = now_ts
         updated = True
 
     return signals, updated
@@ -185,10 +195,14 @@ def format_group_stats(rows, label):
     dn_w = sum(1 for r in win_rows if r.get("direction") == "DOWN")
     dn_l = sum(1 for r in loss_rows if r.get("direction") == "DOWN")
 
+    xtf_vals = [r.get("cross_tf_agree") for r in rows if isinstance(r.get("cross_tf_agree"), bool)]
+    xtf_txt = f"{(sum(1 for x in xtf_vals if x) / len(xtf_vals) * 100):.0f}%" if xtf_vals else "—"
+
     extra = f", в ожидании: {pending}" if pending > 0 else ""
     line1 = (
         f"• {label}: {wins}W / {losses}L (WR {wr_txt}, EV {ev_txt}{extra}) | "
-        f"conf: W {avg_w} / L {avg_l} | ↗ {up_w}W/{up_l}L, ↘ {dn_w}W/{dn_l}L | {inv_txt}"
+        f"conf: W {avg_w} / L {avg_l} | ↗ {up_w}W/{up_l}L, ↘ {dn_w}W/{dn_l}L | "
+        f"xTF {xtf_txt} | {inv_txt}"
     )
 
     if loss_rows:
@@ -198,15 +212,31 @@ def format_group_stats(rows, label):
         l_rng = avg_metric(loss_rows, "rng", "{:.2f}")
         l_body = avg_metric(loss_rows, "body_atr", "{:.2f}")
         l_wick = avg_metric(loss_rows, "wick_against_ratio", "{:.2f}")
+        l_spr = avg_metric(loss_rows, "spread_bps", "{:.1f}bps")
         l_streak = avg_metric(loss_rows, "streak_l", "{:.1f}")
         l_move = avg_metric(loss_rows, "move_pct", "{:+.2f}%")
         line2 = (
             f"  └ LOSS ср.: mom {l_mom}, vol {l_vol}, rsi {l_rsi}, rng {l_rng}, "
-            f"body {l_body}, wick {l_wick}, streak {l_streak}, ход {l_move}"
+            f"body {l_body}, wick {l_wick}, spr {l_spr}, streak {l_streak}, ход {l_move}"
         )
         return f"{line1}\n{line2}"
 
     return line1
+
+
+def format_session_summary(rows):
+    closed = [r for r in rows if normalize_outcome(r.get("outcome")) in ("WIN", "LOSS")]
+    if not closed:
+        return "Сессии: —"
+    tags = ("asia", "eu", "us", "late_us")
+    parts = []
+    for tag in tags:
+        sub = [r for r in closed if r.get("session_tag") == tag]
+        if not sub:
+            continue
+        w = sum(1 for r in sub if normalize_outcome(r.get("outcome")) == "WIN")
+        parts.append(f"{tag} {w}/{len(sub)}")
+    return "Сессии: " + " | ".join(parts) if parts else "Сессии: —"
 
 
 def build_daily_report(signals, day_str):
@@ -241,6 +271,7 @@ def build_daily_report(signals, day_str):
         f"День: {len(day_rows)} сигн. | Закрыто: {total_w}W / {total_l}L (WR {total_wr}, EV {total_ev})",
         format_group_stats(r10, "10м"),
         format_group_stats(r30, "30м"),
+        format_session_summary(day_rows),
         f"Всего закрыто в базе: {len(all_closed)} ({all_w}W / {all_l}L, WR {all_wr}, EV {all_ev})",
         inv_line,
     ]
@@ -275,7 +306,7 @@ def main():
     day_str = now_dt.strftime("%Y-%m-%d")
 
     signals = load_json_list(SIGNALS_LOG_FILE)
-    df_1m, src = fetch_1m_candles(limit=1500)
+    df_1m, src = fetch_1m_candles(limit=AUDIT_1M_LIMIT)
     if df_1m is None:
         print("Failed to load 1m candles for audit.")
         return
@@ -285,12 +316,19 @@ def main():
         save_json(SIGNALS_LOG_FILE, signals)
         print(f"Updated {SIGNALS_LOG_FILE} using {src} 1m candles.")
 
+    closed_count = sum(
+        1 for r in signals if isinstance(r, dict) and normalize_outcome(r.get("outcome")) in ("WIN", "LOSS")
+    )
+
     state = load_state()
     force_send = (os.environ.get("FORCE_SEND_REPORT") or "").strip().lower() in ("1", "true", "yes")
-    if state.get("last_report_day") != day_str or force_send:
+    has_new_closed = closed_count > int(state.get("last_closed_count") or 0)
+
+    if state.get("last_report_day") != day_str or force_send or (updated and has_new_closed):
         report_text = build_daily_report(signals, day_str)
         if send_dm(report_text):
             state["last_report_day"] = day_str
+            state["last_closed_count"] = closed_count
             save_json(AUDIT_STATE_FILE, state)
             print("Sent daily audit report to DM.")
     else:
