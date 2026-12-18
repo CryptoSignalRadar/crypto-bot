@@ -1078,8 +1078,11 @@
     "shadow_invert_enabled": true,
     "filtered_out": false,
     "reject_reasons": [],
-    "outcome": null,
-    "shadow_inv_win": null
+    "outcome": "L",
+    "shadow_inv_win": true,
+    "exit_price": 45775.4,
+    "move_pct": 0.2824,
+    "settled_ts": 1797637551
   },
   {
     "ts": 1797636942,
@@ -1111,7 +1114,10 @@
     "shadow_invert_enabled": true,
     "filtered_out": false,
     "reject_reasons": [],
-    "outcome": null,
-    "shadow_inv_win": null
+    "outcome": "W",
+    "shadow_inv_win": false,
+    "exit_price": 45775.4,
+    "move_pct": 0.0312,
+    "settled_ts": 1797637551
   }
 ]
