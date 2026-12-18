@@ -14,15 +14,26 @@ DM_CHAT_ID = (
     or ""
 ).strip()
 
-MIN_CONFIDENCE_PCT = float(os.environ.get("MIN_CONFIDENCE_PCT") or "74.0")
+MIN_CONFIDENCE_PCT = float(os.environ.get("MIN_CONFIDENCE_PCT") or "70.0")
 MIN_VOL_RATIO = float(os.environ.get("MIN_VOL_RATIO") or "1.10")
 MAX_VOL_RATIO = float(os.environ.get("MAX_VOL_RATIO") or "2.15")
 MIN_MOM_15M_PCT = float(os.environ.get("MIN_MOM_15M_PCT") or "0.15")
 MAX_MOM_15M_PCT = float(os.environ.get("MAX_MOM_15M_PCT") or "0.45")
 MAX_BODY_ATR = float(os.environ.get("MAX_BODY_ATR") or "1.65")
+MAX_WICK_AGAINST = float(os.environ.get("MAX_WICK_AGAINST") or "0.55")
 COOLDOWN_SEC = int(float(os.environ.get("BTC_30M_COOLDOWN_MIN") or "25") * 60)
+SHADOW_INVERT_MODE = (os.environ.get("SHADOW_INVERT_MODE") or "true").strip().lower() in ("1", "true", "yes", "on")
+PAYOUT_RATE = float(os.environ.get("EVENT_PAYOUT_RATE") or "0.80")
+
 STATE_FILE = ".btc_30m_state.json"
 SIGNALS_LOG_FILE = ".signals_log.json"
+
+
+def _write_json_atomic(path, payload):
+    tmp = f"{path}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
 
 
 def load_state():
@@ -37,27 +48,28 @@ def load_state():
 
 
 def save_state(state):
-    tmp = f"{STATE_FILE}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(state, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, STATE_FILE)
+    _write_json_atomic(STATE_FILE, state)
+
+
+def load_signal_logs():
+    if not os.path.exists(SIGNALS_LOG_FILE):
+        return []
+    try:
+        with open(SIGNALS_LOG_FILE, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+            return raw if isinstance(raw, list) else []
+    except Exception:
+        return []
+
+
+def save_signal_logs(logs):
+    _write_json_atomic(SIGNALS_LOG_FILE, logs)
 
 
 def append_signal_log(entry):
-    logs = []
-    if os.path.exists(SIGNALS_LOG_FILE):
-        try:
-            with open(SIGNALS_LOG_FILE, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-                if isinstance(raw, list):
-                    logs = raw
-        except Exception:
-            logs = []
+    logs = load_signal_logs()
     logs.append(entry)
-    tmp = f"{SIGNALS_LOG_FILE}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(logs, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, SIGNALS_LOG_FILE)
+    save_signal_logs(logs)
 
 
 def calc_rsi(series, length=14):
@@ -82,7 +94,7 @@ def calc_atr(df, length=14):
     return tr.ewm(alpha=1.0 / length, adjust=False).mean()
 
 
-def fetch_btc_ohlcv(timeframe, limit=120):
+def fetch_btc_ohlcv(timeframe, limit=180):
     clients = [
         ("mexc", ccxt.mexc({"options": {"defaultType": "swap"}, "enableRateLimit": True})),
         ("okx", ccxt.okx({"options": {"defaultType": "swap"}, "enableRateLimit": True})),
@@ -101,7 +113,68 @@ def fetch_btc_ohlcv(timeframe, limit=120):
     return None, None
 
 
-def compute_30m_bias_and_confidence(df_5m, df_15m):
+def get_30m_loss_streak(logs):
+    streak = 0
+    for item in reversed(logs):
+        if not isinstance(item, dict) or item.get("bot") != "30m":
+            continue
+        outcome = item.get("outcome")
+        if outcome is None:
+            continue
+        if outcome == "L":
+            streak += 1
+        else:
+            break
+    return streak
+
+
+def settle_pending_30m_outcomes(logs, df_5m, now_ts):
+    if not logs or df_5m is None or df_5m.empty:
+        return False
+    changed = False
+    ts_series = df_5m["timestamp"].astype(int).tolist()
+    close_series = df_5m["close"].astype(float).tolist()
+    price_by_ts = dict(zip(ts_series, close_series))
+    latest_ts = int(ts_series[-1])
+    latest_px = float(close_series[-1])
+
+    for item in logs:
+        if not isinstance(item, dict) or item.get("bot") != "30m":
+            continue
+        if item.get("outcome") is not None:
+            continue
+        eval_ts = int(item.get("eval_ts") or (int(item.get("ts") or 0) + 1800))
+        if now_ts < eval_ts:
+            continue
+        entry_px = float(item.get("entry_price") or 0.0)
+        if entry_px <= 0:
+            continue
+
+        exit_px = None
+        for offset in range(0, 301, 10):
+            cand = price_by_ts.get(eval_ts - offset)
+            if cand is not None:
+                exit_px = float(cand)
+                break
+        if exit_px is None and latest_ts >= eval_ts:
+            exit_px = latest_px
+        if exit_px is None:
+            continue
+
+        direction = str(item.get("direction") or "UP").upper()
+        win = (direction == "UP" and exit_px > entry_px) or (direction == "DOWN" and exit_px < entry_px)
+        item["exit_price"] = round(exit_px, 2)
+        item["move_pct"] = round(((exit_px - entry_px) / entry_px) * 100.0, 4)
+        item["outcome"] = "W" if win else "L"
+        item["shadow_inv_direction"] = "DOWN" if direction == "UP" else "UP"
+        item["shadow_inv_win"] = (not win) if exit_px != entry_px else False
+        item["settled_ts"] = now_ts
+        changed = True
+
+    return changed
+
+
+def compute_30m_bias_and_confidence(df_5m, df_15m, streak_l=0):
     d5 = df_5m.copy()
     d5["ema9"] = d5["close"].ewm(span=9, adjust=False).mean()
     d5["ema21"] = d5["close"].ewm(span=21, adjust=False).mean()
@@ -120,6 +193,8 @@ def compute_30m_bias_and_confidence(df_5m, df_15m):
 
     close_5m = float(r5["close"])
     open_5m = float(r5["open"])
+    high_5m = float(r5["high"])
+    low_5m = float(r5["low"])
     ema9_5m = float(r5["ema9"])
     ema21_5m = float(r5["ema21"])
     ema50_5m = float(r5["ema50"])
@@ -129,6 +204,7 @@ def compute_30m_bias_and_confidence(df_5m, df_15m):
     rsi14 = float(r5["rsi14"]) if pd.notna(r5["rsi14"]) else 50.0
     atr14 = float(r5["atr14"]) if pd.notna(r5["atr14"]) else 0.0
     atr_pct = (atr14 / close_5m * 100.0) if atr14 > 0 and close_5m > 0 else 0.0
+    rng_5m = max(1e-9, high_5m - low_5m)
     body_atr_ratio = (abs(close_5m - open_5m) / atr14) if atr14 > 0 else 0.0
 
     c_15m_ago = float(d5.iloc[-4]["close"])
@@ -143,81 +219,105 @@ def compute_30m_bias_and_confidence(df_5m, df_15m):
     range_30m = max(1e-9, hi_30m - lo_30m)
     pos_in_30m = (close_5m - lo_30m) / range_30m
 
-    up_score = 0.0
-    down_score = 0.0
-
-    # 1. Структура тренда на 5m (до 25 баллов)
-    if close_5m > ema9_5m > ema21_5m > ema50_5m and bull_5m:
-        up_score += 25.0
-    elif close_5m > ema21_5m and bull_5m:
-        up_score += 14.0
-
-    if close_5m < ema9_5m < ema21_5m < ema50_5m and bear_5m:
-        down_score += 25.0
-    elif close_5m < ema21_5m and bear_5m:
-        down_score += 14.0
-
-    # 2. Старший контекст 15m (до 25 баллов)
     close_15m = float(r15["close"])
     ema9_15m = float(r15["ema9"])
     ema21_15m = float(r15["ema21"])
     if close_15m > ema9_15m and ema9_15m >= ema21_15m:
-        up_score += 25.0
-    elif close_15m > ema21_5m:
+        htf_dir = "UP"
+    elif close_15m < ema9_15m and ema9_15m <= ema21_15m:
+        htf_dir = "DOWN"
+    else:
+        htf_dir = "FLAT"
+
+    up_score = 0.0
+    down_score = 0.0
+
+    # 1. Структура тренда на 5m (до 24 баллов)
+    if close_5m > ema9_5m > ema21_5m > ema50_5m and bull_5m:
+        up_score += 24.0
+    elif close_5m > ema21_5m and bull_5m:
         up_score += 13.0
 
-    if close_15m < ema9_15m and ema9_15m <= ema21_15m:
-        down_score += 25.0
-    elif close_15m < ema21_15m:
+    if close_5m < ema9_5m < ema21_5m < ema50_5m and bear_5m:
+        down_score += 24.0
+    elif close_5m < ema21_5m and bear_5m:
         down_score += 13.0
 
-    # 3. Умеренный импульс за 15 минут: пик около 0.25-0.35%, выше 0.45% — перегрев (до 20 баллов)
+    # 2. Старший контекст 15m (до 24 баллов)
+    if htf_dir == "UP":
+        up_score += 24.0
+    elif close_15m > ema21_5m:
+        up_score += 12.0
+
+    if htf_dir == "DOWN":
+        down_score += 24.0
+    elif close_15m < ema21_5m:
+        down_score += 12.0
+
+    # 3. Умеренный импульс за 15 минут (до 20 баллов)
     abs_mom = abs(mom_15m_pct)
     if abs_mom <= MAX_MOM_15M_PCT:
         mom_pts = min(20.0, (abs_mom / 0.35) * 20.0)
     else:
         mom_pts = max(0.0, 20.0 - ((abs_mom - MAX_MOM_15M_PCT) / 0.20) * 20.0)
-
     if mom_15m_pct > 0:
         up_score += mom_pts
     elif mom_15m_pct < 0:
         down_score += mom_pts
 
-    # 4. Здоровый объём на 5m без кульминационного выброса (до 20 баллов)
+    # 4. Объём 5m (до 18 баллов)
     if 1.0 <= vol_ratio <= MAX_VOL_RATIO:
-        vol_pts = min(20.0, ((vol_ratio - 1.0) / 0.9) * 20.0)
+        vol_pts = min(18.0, ((vol_ratio - 1.0) / 0.9) * 18.0)
     else:
         vol_pts = 0.0
-
     if mom_15m_pct > 0:
         up_score += vol_pts
     elif mom_15m_pct < 0:
         down_score += vol_pts
 
-    # 5. RSI(14) в рабочей зоне без перекупленности/перепроданности (до 10 баллов)
+    # 5. RSI(14) (до 14 баллов)
     if 52.0 <= rsi14 <= 66.0:
-        up_score += 10.0
+        up_score += 14.0
     if 34.0 <= rsi14 <= 48.0:
-        down_score += 10.0
-
-    if pos_in_30m > 0.88:
-        up_score *= 0.80
-    if pos_in_30m < 0.12:
-        down_score *= 0.80
-
-    if atr_pct < 0.08:
-        up_score *= 0.82
-        down_score *= 0.82
+        down_score += 14.0
 
     direction = "UP" if up_score >= down_score else "DOWN"
-    conf_pct = int(round(max(1.0, min(99.0, up_score if direction == "UP" else down_score))))
+    raw_score = up_score if direction == "UP" else down_score
+
+    wick_against = (
+        (high_5m - max(open_5m, close_5m)) / rng_5m
+        if direction == "UP"
+        else (min(open_5m, close_5m) - low_5m) / rng_5m
+    )
+    wick_against = max(0.0, min(1.0, wick_against))
+
+    if direction == "UP" and pos_in_30m > 0.88:
+        raw_score *= 0.80
+    if direction == "DOWN" and pos_in_30m < 0.12:
+        raw_score *= 0.80
+    if atr_pct < 0.08:
+        raw_score *= 0.82
+    if wick_against > MAX_WICK_AGAINST:
+        raw_score *= 0.85
+
+    if streak_l >= 3:
+        raw_score *= 0.88
+    elif streak_l == 2:
+        raw_score *= 0.94
+
+    alignment_bonus = 1.0 if htf_dir == direction else 0.90
+    conf_pct = int(round(max(1.0, min(92.0, raw_score * alignment_bonus))))
+
     return direction, conf_pct, {
+        "entry_price": close_5m,
         "mom_15m_pct": mom_15m_pct,
         "vol_ratio": vol_ratio,
         "rsi14": rsi14,
         "atr_pct": atr_pct,
         "pos_in_30m": pos_in_30m,
         "body_atr_ratio": body_atr_ratio,
+        "wick_against_ratio": wick_against,
+        "htf_dir": htf_dir,
     }
 
 
@@ -245,20 +345,26 @@ def send_short_dm(direction, conf_pct):
 def main():
     now_ts = int(time.time())
     dt_utc = datetime.fromtimestamp(now_ts, tz=timezone.utc)
-    now_utc = dt_utc.strftime("%Y-%m-%d %H:%M:%S UTC")
+    now_utc_str = dt_utc.strftime("%Y-%m-%d %H:%M:%S UTC")
 
-    df_5m, src_5m = fetch_btc_ohlcv("5m", limit=120)
+    df_5m, src_5m = fetch_btc_ohlcv("5m", limit=240)
     df_15m, src_15m = fetch_btc_ohlcv("15m", limit=120)
     if df_5m is None or df_15m is None:
-        print(f"[{now_utc}] Failed to load BTC 30m OHLCV data.")
+        print(f"[{now_utc_str}] Failed to load BTC 30m OHLCV data.")
         return
 
-    direction, conf_pct, metrics = compute_30m_bias_and_confidence(df_5m, df_15m)
+    logs = load_signal_logs()
+    if settle_pending_30m_outcomes(logs, df_5m, now_ts):
+        save_signal_logs(logs)
+
+    streak_l = get_30m_loss_streak(logs)
+    direction, conf_pct, metrics = compute_30m_bias_and_confidence(df_5m, df_15m, streak_l=streak_l)
+
     print(
-        f"[{now_utc}] [30m] src=({src_5m}/{src_15m}) bias={direction} conf={conf_pct}% "
-        f"mom15m={metrics['mom_15m_pct']:+.2f}% vol={metrics['vol_ratio']:.2f}x "
-        f"rsi14={metrics['rsi14']:.1f} rng30={metrics['pos_in_30m']:.2f} "
-        f"body_atr={metrics['body_atr_ratio']:.2f}"
+        f"[{now_utc_str}] [30m] src=({src_5m}/{src_15m}) htf={metrics['htf_dir']} streakL={streak_l} "
+        f"bias={direction} conf={conf_pct}% mom15m={metrics['mom_15m_pct']:+.2f}% "
+        f"vol={metrics['vol_ratio']:.2f}x rsi14={metrics['rsi14']:.1f} rng30={metrics['pos_in_30m']:.2f} "
+        f"body_atr={metrics['body_atr_ratio']:.2f} wick_ag={metrics['wick_against_ratio']:.2f}"
     )
 
     if metrics["vol_ratio"] < MIN_VOL_RATIO:
@@ -281,6 +387,10 @@ def main():
         print(f"[30m] Exhaustion candle (body/ATR={metrics['body_atr_ratio']:.2f} > {MAX_BODY_ATR:.2f}), no DM sent.")
         return
 
+    if metrics["wick_against_ratio"] > MAX_WICK_AGAINST:
+        print(f"[30m] Against-wick too large ({metrics['wick_against_ratio']:.2f} > {MAX_WICK_AGAINST:.2f}), no DM sent.")
+        return
+
     if conf_pct < MIN_CONFIDENCE_PCT:
         print(f"[30m] Below threshold ({conf_pct}% < {MIN_CONFIDENCE_PCT:.0f}%), no DM sent.")
         return
@@ -301,20 +411,29 @@ def main():
         save_state(state)
         append_signal_log({
             "ts": now_ts,
+            "eval_ts": now_ts + 1800,
             "day_utc": dt_utc.strftime("%Y-%m-%d"),
             "hour_utc": int(dt_utc.strftime("%H")),
             "src": f"{src_5m}/{src_15m}",
             "bot": "30m",
             "horizon_min": 30,
             "direction": direction,
+            "shadow_inv_direction": "DOWN" if direction == "UP" else "UP",
+            "entry_price": round(float(metrics["entry_price"]), 2),
             "conf": conf_pct,
             "mom_pct": round(float(metrics["mom_15m_pct"]), 4),
             "vol_ratio": round(float(metrics["vol_ratio"]), 4),
             "rsi": round(float(metrics["rsi14"]), 2),
             "rng": round(float(metrics["pos_in_30m"]), 4),
             "body_atr": round(float(metrics["body_atr_ratio"]), 4),
+            "wick_against_ratio": round(float(metrics["wick_against_ratio"]), 4),
             "atr_pct": round(float(metrics["atr_pct"]), 4),
+            "htf_dir": metrics["htf_dir"],
+            "streak_l": streak_l,
+            "payout_rate": PAYOUT_RATE,
+            "shadow_invert_enabled": SHADOW_INVERT_MODE,
             "outcome": None,
+            "shadow_inv_win": None,
         })
         print(f"[30m] Sent DM signal: 30м {'↗' if direction == 'UP' else '↘'} {conf_pct}%")
 
