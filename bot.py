@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import tempfile
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
 os.environ.setdefault("MPLCONFIGDIR", "/tmp/mplconfig")
@@ -55,14 +55,36 @@ X_ACCESS_TOKEN = (os.environ.get("X_ACCESS_TOKEN") or "").strip()
 X_ACCESS_TOKEN_SECRET = (os.environ.get("X_ACCESS_TOKEN_SECRET") or "").strip()
 ENABLE_X_AUTO_POST = False
 
-# Строгая привязка утреннего и вечернего прогонов к часам и минутам UTC
-MORNING_SLOT_HOUR_UTC = int(os.environ.get("MORNING_SLOT_HOUR_UTC") or "8")
-MORNING_SLOT_MAX_MINUTE_UTC = int(os.environ.get("MORNING_SLOT_MAX_MINUTE_UTC") or "25")
-EVENING_SLOT_HOUR_UTC = int(os.environ.get("EVENING_SLOT_HOUR_UTC") or "19")
-EVENING_SLOT_MAX_MINUTE_UTC = int(os.environ.get("EVENING_SLOT_MAX_MINUTE_UTC") or "25")
+# Часовой пояс брифингов (+2 для EET / Kyiv) и привязка слотов (09:01 / 21:01 -> 07:01 / 19:01 UTC)
+BRIEF_TZ_OFFSET_HOURS = int(os.environ.get("BRIEF_TZ_OFFSET_HOURS") or "2")
+MORNING_SLOT_HOUR_LOCAL = int(os.environ.get("MORNING_SLOT_HOUR_LOCAL") or "9")
+MORNING_SLOT_MINUTE_LOCAL = int(os.environ.get("MORNING_SLOT_MINUTE_LOCAL") or "1")
+EVENING_SLOT_HOUR_LOCAL = int(os.environ.get("EVENING_SLOT_HOUR_LOCAL") or "21")
+EVENING_SLOT_MINUTE_LOCAL = int(os.environ.get("EVENING_SLOT_MINUTE_LOCAL") or "1")
+SLOT_WINDOW_MINUTES = int(os.environ.get("SLOT_WINDOW_MINUTES") or "24")
+
+# Строгая привязка утреннего и вечернего прогонов к часам и минутам UTC (синхронизировано с +2)
+MORNING_SLOT_HOUR_UTC = int(
+    os.environ.get("MORNING_SLOT_HOUR_UTC")
+    or str((MORNING_SLOT_HOUR_LOCAL - BRIEF_TZ_OFFSET_HOURS) % 24)
+)
+MORNING_SLOT_MAX_MINUTE_UTC = int(
+    os.environ.get("MORNING_SLOT_MAX_MINUTE_UTC")
+    or str(min(59, MORNING_SLOT_MINUTE_LOCAL + SLOT_WINDOW_MINUTES))
+)
+EVENING_SLOT_HOUR_UTC = int(
+    os.environ.get("EVENING_SLOT_HOUR_UTC")
+    or str((EVENING_SLOT_HOUR_LOCAL - BRIEF_TZ_OFFSET_HOURS) % 24)
+)
+EVENING_SLOT_MAX_MINUTE_UTC = int(
+    os.environ.get("EVENING_SLOT_MAX_MINUTE_UTC")
+    or str(min(59, EVENING_SLOT_MINUTE_LOCAL + SLOT_WINDOW_MINUTES))
+)
 
 # Файлы состояния
 SCHEDULE_SLOTS_STATE_FILE = ".schedule_slots_state.json"
+LAST_BRIEF_SLOT_FILE = ".last_brief_slot.json"
+SIGNALS_LOG_FILE = ".signals_published_log.json"
 DAILY_RISK_STATE_FILE = ".daily_risk_state.json"
 SIGNALS_STATE_FILE = ".active_signals.json"
 SENT_EVENTS_STATE_FILE = ".sent_report_events.json"
@@ -251,6 +273,107 @@ def _write_json_atomic(path, payload):
 
 
 # =====================================================================
+# ПЕРСИСТЕНТНЫЙ ЛОГ ОПУБЛИКОВАННЫХ СИГНАЛОВ (SIGNALS_LOG)
+# =====================================================================
+
+def _record_published_signal_in_log(sig_key, rec):
+    if not isinstance(rec, dict):
+        return
+    msg_id = rec.get("message_id")
+    if not msg_id:
+        return
+    log_data = load_json_state(SIGNALS_LOG_FILE, {"published_count": 0, "items": {}})
+    items = log_data.get("items") if isinstance(log_data.get("items"), dict) else {}
+    existing = items.get(sig_key)
+    if not isinstance(existing, dict):
+        items[sig_key] = {
+            "symbol": rec.get("symbol"),
+            "direction": rec.get("direction"),
+            "message_id": int(msg_id),
+            "candle_ts": rec.get("candle_ts"),
+            "published_at": float(rec.get("published_at") or datetime.now(timezone.utc).timestamp()),
+            "entry": rec.get("entry"),
+            "tp1": rec.get("tp1"),
+            "tp2": rec.get("tp2"),
+            "tp3": rec.get("tp3"),
+            "sl": rec.get("sl"),
+            "initial_sl": rec.get("initial_sl", rec.get("sl")),
+            "reported": sorted(set(rec.get("reported") or [])),
+            "breakeven_active": bool(rec.get("breakeven_active")),
+            "closed": bool(rec.get("closed")),
+            "closed_at": rec.get("closed_at"),
+            "last_event": rec.get("last_event"),
+        }
+        log_data["published_count"] = int(log_data.get("published_count") or 0) + 1
+    else:
+        existing["reported"] = sorted(set((existing.get("reported") or []) + (rec.get("reported") or [])))
+        existing["breakeven_active"] = bool(existing.get("breakeven_active")) or bool(rec.get("breakeven_active"))
+        existing["closed"] = bool(existing.get("closed")) or bool(rec.get("closed"))
+        if rec.get("closed_at") and not existing.get("closed_at"):
+            existing["closed_at"] = rec.get("closed_at")
+        if rec.get("last_event"):
+            existing["last_event"] = rec.get("last_event")
+        if rec.get("initial_sl") is not None and existing.get("initial_sl") is None:
+            existing["initial_sl"] = rec.get("initial_sl")
+        items[sig_key] = existing
+    log_data["items"] = items
+    save_json_state(SIGNALS_LOG_FILE, log_data)
+
+
+def _sync_signals_log_outcomes(signals_state):
+    if not isinstance(signals_state, dict) or not signals_state:
+        return
+    log_data = load_json_state(SIGNALS_LOG_FILE, {"published_count": 0, "items": {}})
+    items = log_data.get("items") if isinstance(log_data.get("items"), dict) else {}
+    changed = False
+    for sig_key, rec in signals_state.items():
+        if not isinstance(rec, dict) or not rec.get("message_id"):
+            continue
+        if sig_key not in items:
+            items[sig_key] = {
+                "symbol": rec.get("symbol"),
+                "direction": rec.get("direction"),
+                "message_id": int(rec.get("message_id")),
+                "candle_ts": rec.get("candle_ts"),
+                "published_at": float(rec.get("published_at") or _extract_record_published_ts(rec) or 0.0),
+                "entry": rec.get("entry"),
+                "tp1": rec.get("tp1"),
+                "tp2": rec.get("tp2"),
+                "tp3": rec.get("tp3"),
+                "sl": rec.get("sl"),
+                "initial_sl": rec.get("initial_sl", rec.get("sl")),
+                "reported": sorted(set(rec.get("reported") or [])),
+                "breakeven_active": bool(rec.get("breakeven_active")),
+                "closed": bool(rec.get("closed")),
+                "closed_at": rec.get("closed_at"),
+                "last_event": rec.get("last_event"),
+            }
+            changed = True
+        else:
+            existing = items[sig_key]
+            merged_rep = sorted(set((existing.get("reported") or []) + (rec.get("reported") or [])))
+            if merged_rep != (existing.get("reported") or []):
+                existing["reported"] = merged_rep
+                changed = True
+            if bool(rec.get("breakeven_active")) and not existing.get("breakeven_active"):
+                existing["breakeven_active"] = True
+                changed = True
+            if bool(rec.get("closed")) and not existing.get("closed"):
+                existing["closed"] = True
+                changed = True
+            if rec.get("closed_at") and not existing.get("closed_at"):
+                existing["closed_at"] = rec.get("closed_at")
+                changed = True
+            if rec.get("last_event") and rec.get("last_event") != existing.get("last_event"):
+                existing["last_event"] = rec.get("last_event")
+                changed = True
+    if changed:
+        log_data["items"] = items
+        log_data["published_count"] = max(int(log_data.get("published_count") or 0), len(items))
+        save_json_state(SIGNALS_LOG_FILE, log_data)
+
+
+# =====================================================================
 # КОРОТКИЙ СИГНАЛ В ЛИЧНЫЕ СООБЩЕНИЯ (СТРЕЛКА + % СОВОКУПНОСТИ АНАЛИЗА)
 # =====================================================================
 
@@ -330,16 +453,67 @@ def send_private_signal_dm(direction, confluence_pct, chat_id=None):
 # СТРОГАЯ ПРИВЯЗКА К СЛОТАМ РАСПИСАНИЯ И ЗАЩИТА ОТ ДУБЛЕЙ
 # =====================================================================
 
+def _brief_local_dt(now_utc=None):
+    dt_utc = now_utc or datetime.now(timezone.utc)
+    return dt_utc.astimezone(timezone(timedelta(hours=BRIEF_TZ_OFFSET_HOURS)))
+
+
+def _brief_slot_key(local_dt, slot_type):
+    period = "AM" if slot_type == "morning" else "PM"
+    return f"{local_dt.strftime('%Y-%m-%d')}_{period}"
+
+
 def get_active_schedule_slot(now_utc=None):
-    dt = now_utc or datetime.now(timezone.utc)
-    date_str = dt.strftime("%Y-%m-%d")
-    if dt.hour == MORNING_SLOT_HOUR_UTC and 0 <= dt.minute <= MORNING_SLOT_MAX_MINUTE_UTC:
+    dt_utc = now_utc or datetime.now(timezone.utc)
+    dt_local = _brief_local_dt(dt_utc)
+    date_str = dt_utc.strftime("%Y-%m-%d")
+
+    morning_match = (
+        dt_local.hour == MORNING_SLOT_HOUR_LOCAL
+        and MORNING_SLOT_MINUTE_LOCAL <= dt_local.minute <= min(59, MORNING_SLOT_MINUTE_LOCAL + SLOT_WINDOW_MINUTES)
+    ) or (
+        dt_utc.hour == MORNING_SLOT_HOUR_UTC
+        and 0 <= dt_utc.minute <= MORNING_SLOT_MAX_MINUTE_UTC
+    )
+    if morning_match:
         return "morning", f"{date_str}:morning"
-    if dt.hour == EVENING_SLOT_HOUR_UTC and 0 <= dt.minute <= EVENING_SLOT_MAX_MINUTE_UTC:
-        if dt.weekday() == 6:
+
+    evening_match = (
+        dt_local.hour == EVENING_SLOT_HOUR_LOCAL
+        and EVENING_SLOT_MINUTE_LOCAL <= dt_local.minute <= min(59, EVENING_SLOT_MINUTE_LOCAL + SLOT_WINDOW_MINUTES)
+    ) or (
+        dt_utc.hour == EVENING_SLOT_HOUR_UTC
+        and 0 <= dt_utc.minute <= EVENING_SLOT_MAX_MINUTE_UTC
+    )
+    if evening_match:
+        if dt_utc.weekday() == 6:
             return "weekly", f"{date_str}:weekly"
         return "evening", f"{date_str}:evening"
     return None, None
+
+
+def _is_brief_slot_already_sent(slot_type, now_utc=None):
+    dt_local = _brief_local_dt(now_utc)
+    slot_key = _brief_slot_key(dt_local, slot_type)
+    state = load_json_state(LAST_BRIEF_SLOT_FILE, {})
+    return str(state.get("last_brief_slot") or "") == slot_key
+
+
+def _mark_brief_slot_sent(slot_type, now_utc=None):
+    dt_utc = now_utc or datetime.now(timezone.utc)
+    dt_local = _brief_local_dt(dt_utc)
+    slot_key = _brief_slot_key(dt_local, slot_type)
+    state = {
+        "last_brief_slot": slot_key,
+        "slot_type": slot_type,
+        "tz_offset_hours": BRIEF_TZ_OFFSET_HOURS,
+        "updated_utc": dt_utc.isoformat(),
+        "run_id": os.environ.get("GITHUB_RUN_ID") or "local",
+    }
+    try:
+        _write_json_atomic(LAST_BRIEF_SLOT_FILE, state)
+    except Exception as e:
+        print(f"Failed to persist last_brief_slot ({slot_key}): {e}")
 
 
 def _is_schedule_task_claimed(task_key, now_ts):
@@ -351,6 +525,10 @@ def _is_schedule_task_claimed(task_key, now_ts):
         if status == "sent" and (ts_val <= 0 or (now_ts - ts_val) < 22 * 3600):
             return True
         if status == "claimed" and ts_val > 0 and (now_ts - ts_val) < 900:
+            return True
+    if task_key.endswith(":tg_digest"):
+        slot_type = "morning" if ":morning:" in task_key else ("evening" if ":evening:" in task_key else ("weekly" if ":weekly:" in task_key else None))
+        if slot_type and _is_brief_slot_already_sent(slot_type, datetime.fromtimestamp(now_ts, tz=timezone.utc)):
             return True
     return False
 
@@ -392,6 +570,10 @@ def _finalize_schedule_task(task_key, now_ts, ok=True):
                 "finished_ts": float(now_ts),
                 "run_id": os.environ.get("GITHUB_RUN_ID") or "local",
             }
+        if task_key.endswith(":tg_digest"):
+            slot_type = "morning" if ":morning:" in task_key else ("evening" if ":evening:" in task_key else ("weekly" if ":weekly:" in task_key else None))
+            if slot_type:
+                _mark_brief_slot_sent(slot_type, datetime.fromtimestamp(now_ts, tz=timezone.utc))
     else:
         slots.pop(task_key, None)
     try:
@@ -2537,7 +2719,7 @@ def build_x_daily_recap_tweet(tickers, signals_state, scanned_cache=None, summar
         lines.append(f"Vol spikes: {top_vol_str}")
     if deals_str:
         lines.append(f"Top setups: {deals_str}")
-    lines.append(f"24h ({total} sig): TP1 {tp1} · TP2 {tp2} · TP3 {tp3} · BE {be} · SL {sl}")
+    lines.append(f"24h ({total} sig): TP1 {tp1} · TP2 {tp2} · TP3 {tp3} · BE {be} · 🔴 SL {sl}")
     lines.append(f"Live calls: {tg_link}")
 
     return _fit_tweet_280(lines, "#Crypto #Trading")
@@ -2887,12 +3069,25 @@ def _collect_window_signal_records(signals_state, window_hours=None, now_ts=None
     ts_now = float(now_ts or datetime.now(timezone.utc).timestamp())
     cutoff_ts = (ts_now - float(window_hours) * 3600.0) if window_hours else None
 
+    merged_source = {}
+    log_data = load_json_state(SIGNALS_LOG_FILE, {"published_count": 0, "items": {}})
+    log_items = log_data.get("items") if isinstance(log_data.get("items"), dict) else {}
+    for k, v in log_items.items():
+        if isinstance(v, dict):
+            merged_source[k] = dict(v)
+    for k, v in (signals_state or {}).items():
+        if isinstance(v, dict):
+            base = merged_source.get(k) or {}
+            combined = {**base, **v}
+            combined["reported"] = sorted(set((base.get("reported") or []) + (v.get("reported") or [])))
+            merged_source[k] = combined
+
     published_recs = []
     recent_event_recs = []
     seen_pub = set()
     seen_ev = set()
 
-    for _, rec in (signals_state or {}).items():
+    for _, rec in merged_source.items():
         if not isinstance(rec, dict) or not rec.get("message_id"):
             continue
         sym = str(rec.get("symbol") or "").upper()
@@ -3473,7 +3668,7 @@ def send_telegram_signal(
         )
 
     caption = (
-        f"{emoji} <b>SIGNAL: #{clean_symbol} ({direction})</b>\n"
+        f"{emoji} <b>SIGNAL: <b>#{clean_symbol}</b> ({direction})</b>\n"
         f"🧭 <i>{htf_text} (1H + ADX filter)</i>\n"
         f"{exec_line}"
         f"{reentry_block}\n"
@@ -3483,7 +3678,7 @@ def send_telegram_signal(
         f"🎯 <b>TP1:</b> <code>{fmt_price(tp1)}</code> (<code>{pct_tp1:+.2f}%</code> | net R:R 1:{rr1:.1f})\n"
         f"🎯 <b>TP2:</b> <code>{fmt_price(tp2)}</code> (<code>{pct_tp2:+.2f}%</code> | net R:R 1:{rr2:.1f})\n"
         f"🎯 <b>TP3:</b> <code>{fmt_price(tp3)}</code> (<code>{pct_tp3:+.2f}%</code> | net R:R 1:{rr3:.1f})\n"
-        f"🛑 <b>SL:</b> <code>{fmt_price(sl)}</code> (<code>{pct_sl:+.2f}%</code>)\n\n"
+        f"🔴 <b>SL:</b> <code>{fmt_price(sl)}</code> (<code>{pct_sl:+.2f}%</code>)\n\n"
         f"<i>⚠️ Not financial advice (est. fee+slip buffer {FEE_BUFFER_PCT*2+SLIPPAGE_BUFFER_PCT:.2f}%). Max risk {OKX_MAX_RISK_PER_TRADE_PCT:.1f}%/trade.</i>"
     )
 
@@ -3554,11 +3749,11 @@ def _format_signal_ref_line(clean_symbol, direction, entry, primary_msg_id, rela
             else f"#{idx}"
             for idx, mid in enumerate(related, start=1)
         ]
-        return f"🔗 <b>Signals ({clean_symbol} {direction}):</b> " + " • ".join(links)
+        return f"🔗 <b>Signals (<b>#{clean_symbol}</b> {direction}):</b> " + " • ".join(links)
     link = build_signal_permalink(primary_msg_id)
     if link:
-        return f'🔗 <b>Entry Signal:</b> <a href="{link}">#{clean_symbol} {direction} @ {fmt_price(entry)}</a>'
-    return f"🔗 <b>Entry Signal:</b> #{clean_symbol} {direction} @ {fmt_price(entry)}"
+        return f'🔗 <b>Entry Signal:</b> <a href="{link}"><b>#{clean_symbol}</b> {direction} @ {fmt_price(entry)}</a>'
+    return f"🔗 <b>Entry Signal:</b> <b>#{clean_symbol}</b> {direction} @ {fmt_price(entry)}"
 
 
 def _prune_sent_events(sent_events, now_ts):
@@ -3647,6 +3842,7 @@ def propagate_event_for_pair(signals_state, symbol, direction, event_tag, now_ts
             if not updated.get("closed_at"):
                 updated["closed_at"] = now_ts
         signals_state[k] = normalize_signal_record(updated, now_ts=now_ts)
+    _sync_signals_log_outcomes(signals_state)
 
 
 def send_tp_report(
@@ -3694,7 +3890,7 @@ def send_tp_report(
         be_line = ""
 
     text = (
-        f"✅ <b>TRADE UPDATE: #{clean_symbol} ({direction})</b>\n"
+        f"✅ <b>TRADE UPDATE: <b>#{clean_symbol}</b> ({direction})</b>\n"
         f"{ref_line}\n\n"
         f"📌 <b>Status:</b> {status_line}\n"
         f"🎯 <b>TP{tp_num}:</b> <code>{fmt_price(target_price)}</code>\n"
@@ -3720,7 +3916,7 @@ def send_breakeven_report(symbol, direction, entry, reply_to_message_id=None, re
     ref_line = _format_signal_ref_line(clean_symbol, direction, entry, reply_to_message_id, related)
 
     text = (
-        f"🛡️ <b>BREAKEVEN UPDATE: #{clean_symbol} ({direction})</b>\n"
+        f"🛡️ <b>BREAKEVEN UPDATE: <b>#{clean_symbol}</b> ({direction})</b>\n"
         f"{ref_line}\n\n"
         f"📌 <b>Status:</b> Price returned to protected breakeven stop after TP1.\n"
         f"💰 <b>Entry:</b> <code>{fmt_price(entry)}</code>\n"
@@ -3744,10 +3940,10 @@ def send_sl_report(symbol, direction, entry, sl_price, reply_to_message_id=None,
     ref_line = _format_signal_ref_line(clean_symbol, direction, entry, reply_to_message_id, related)
 
     text = (
-        f"🛑 <b>RISK UPDATE: #{clean_symbol} ({direction})</b>\n"
+        f"🔴 <b>SL RISK UPDATE: <b>#{clean_symbol}</b> ({direction})</b>\n"
         f"{ref_line}\n\n"
         f"📌 <b>Status:</b> Stopped out at SL before TP1.\n"
-        f"❌ <b>SL:</b> <code>{fmt_price(sl_price)}</code>\n"
+        f"🔴 <b>SL:</b> <code>{fmt_price(sl_price)}</code>\n"
         f"💰 <b>Entry:</b> <code>{fmt_price(entry)}</code>\n"
         f"📉 <b>Adverse move:</b> <b>-{loss_pct:.2f}%</b> (unleveraged)\n\n"
         f"<i>Hard stops and conservative risk caps protect capital for the next setup.</i>"
@@ -3772,9 +3968,10 @@ def _cooldown_passed(state_file, cooldown_hours, now_ts):
 
 def _get_radar_slot_info(now_utc):
     date_str = now_utc.strftime("%Y-%m-%d")
-    if now_utc.hour == MORNING_SLOT_HOUR_UTC and 0 <= now_utc.minute <= MORNING_SLOT_MAX_MINUTE_UTC:
+    slot_type, _ = get_active_schedule_slot(now_utc)
+    if slot_type == "morning":
         return f"{date_str}:morning", "MORNING"
-    if now_utc.hour == EVENING_SLOT_HOUR_UTC and 0 <= now_utc.minute <= EVENING_SLOT_MAX_MINUTE_UTC:
+    if slot_type in ("evening", "weekly"):
         return f"{date_str}:evening", "EVENING"
     return None, None
 
@@ -3877,16 +4074,10 @@ def format_tp_line(label, hits, total):
 
 
 def _format_three_line_signal_stats(s_7d, s_30d):
-    line_1 = f"BE: {s_7d['be']} • SL: {s_7d['sl']}"
-    line_2 = (
-        f"7d: {s_7d['total']} sig "
-        f"(TP1 {s_7d['tp1']}, TP2 {s_7d['tp2']}, TP3 {s_7d['tp3']}, BE {s_7d['be']}, SL {s_7d['sl']})"
-    )
-    line_3 = (
-        f"30d: {s_30d['total']} sig "
-        f"(TP1 {s_30d['tp1']}, TP2 {s_30d['tp2']}, TP3 {s_30d['tp3']}, BE {s_30d['be']}, SL {s_30d['sl']})"
-    )
-    return f"<i>{line_1}\n{line_2}\n{line_3}</i>"
+    line_1 = f"BE {s_7d['be']} · 🔴 SL {s_7d['sl']}"
+    line_2 = f"7d: {s_7d['total']} sig | TP1 {s_7d['tp1']} TP2 {s_7d['tp2']} TP3 {s_7d['tp3']} BE {s_7d['be']} SL {s_7d['sl']}"
+    line_3 = f"30d: {s_30d['total']} sig | TP1 {s_30d['tp1']} TP2 {s_30d['tp2']} TP3 {s_30d['tp3']} BE {s_30d['be']} SL {s_30d['sl']}"
+    return f"<code>{line_1}\n{line_2}\n{line_3}</code>"
 
 
 def send_scheduled_digests(tickers, signals_state=None, slot_type=None, slot_id=None):
@@ -3901,7 +4092,7 @@ def send_scheduled_digests(tickers, signals_state=None, slot_type=None, slot_id=
     is_evening = slot_type == "evening"
     task_key = f"{slot_id}:tg_digest"
 
-    if _is_schedule_task_claimed(task_key, now_ts):
+    if _is_brief_slot_already_sent(slot_type, now_utc) or _is_schedule_task_claimed(task_key, now_ts):
         print(f"Digest already claimed/sent for slot {slot_id} (UTC {now_utc.strftime('%H:%M')}).")
         return False, False
 
@@ -3934,9 +4125,11 @@ def send_scheduled_digests(tickers, signals_state=None, slot_type=None, slot_id=
     s_7d = collect_published_signal_stats(state_ref, window_hours=24 * 7)
     s_30d = collect_published_signal_stats(state_ref, window_hours=24 * 30)
 
-    slot_clock_utc = now_utc.strftime("%Y-%m-%d %H:%M UTC")
+    dt_local = _brief_local_dt(now_utc)
+    tz_sign = "+" if BRIEF_TZ_OFFSET_HOURS >= 0 else ""
+    slot_clock_local = f"{dt_local.strftime('%Y-%m-%d %H:%M')} (UTC{tz_sign}{BRIEF_TZ_OFFSET_HOURS})"
     if is_weekly:
-        header = f"🗓️ <b>WEEKLY SUMMARY ({slot_clock_utc})</b>"
+        header = f"🗓️ <b>WEEKLY SUMMARY ({slot_clock_local})</b>"
         tp_stats_txt = (
             f"📊 <b>Published Signals Stats ({TIMEFRAME}, {s_7d['total']} sig / 7d):</b>\n"
             f"• <b>TP1 / TP2 / TP3:</b> {s_7d['tp1']} / {s_7d['tp2']} / {s_7d['tp3']}\n"
@@ -3944,7 +4137,7 @@ def send_scheduled_digests(tickers, signals_state=None, slot_type=None, slot_id=
         )
     else:
         base_title = "MARKET WRAP" if is_evening else "MARKET BRIEF"
-        header = f"{'🌆' if is_evening else '☀️'} <b>{base_title} ({slot_clock_utc})</b>"
+        header = f"{'🌆' if is_evening else '☀️'} <b>{base_title} ({slot_clock_local})</b>"
         tp_stats_txt = (
             f"🎯 <b>Published Signals (24h, {s_24h['total']} sig):</b>\n"
             f"{format_tp_line('TP1 Hit', s_24h['tp1'], s_24h['total'])}\n"
@@ -4283,6 +4476,7 @@ def main():
     if state_sanitized or okx_synced:
         save_json_state(SIGNALS_STATE_FILE, signals_state)
         save_json_state(SENT_EVENTS_STATE_FILE, sent_events)
+    _sync_signals_log_outcomes(signals_state)
 
     live_open_symbols = _get_live_open_symbols(trading_exchange) if trading_exchange is not None else set()
 
@@ -4403,7 +4597,7 @@ def main():
             send_private_signal_dm(direction, confluence_pct)
 
             okx_trade = execute_okx_entry_for_signal(cand, markets=markets, signals_state=signals_state)
-            signals_state[sig_key] = normalize_signal_record({
+            rec_now = normalize_signal_record({
                 "symbol": sym,
                 "direction": direction,
                 "candle_ts": cand["candle_ts"],
@@ -4421,6 +4615,8 @@ def main():
                 "reported": [],
                 "okx_trade": okx_trade,
             }, now_ts=datetime.now(timezone.utc).timestamp())
+            signals_state[sig_key] = rec_now
+            _record_published_signal_in_log(sig_key, rec_now)
             live_open_symbols.add(sym)
             signals_sent += 1
             save_json_state(SIGNALS_STATE_FILE, signals_state)
