@@ -428,8 +428,11 @@
     "shadow_invert_enabled": true,
     "filtered_out": false,
     "reject_reasons": [],
-    "outcome": null,
-    "shadow_inv_win": null
+    "outcome": "W",
+    "shadow_inv_win": false,
+    "exit_price": 44808.1,
+    "move_pct": 1.0967,
+    "settled_ts": 1797606655
   },
   {
     "ts": 1797604870,
@@ -466,5 +469,38 @@
     "exit_price": 44700.0,
     "move_pct": 0.4111,
     "settled_ts": 1797605745
+  },
+  {
+    "ts": 1797606655,
+    "eval_ts": 1797608455,
+    "day_utc": "2026-12-18",
+    "hour_utc": 15,
+    "session_tag": "us",
+    "src": "mexc/mexc",
+    "bot": "30m",
+    "horizon_min": 30,
+    "direction": "UP",
+    "shadow_inv_direction": "DOWN",
+    "entry_price": 44897.6,
+    "conf": 87,
+    "mom_pct": 0.3339,
+    "vol_ratio": 1.2033,
+    "rsi": 65.97,
+    "rng": 0.4627,
+    "body_atr": 0.7463,
+    "wick_against_ratio": 0.1492,
+    "wick_for_ratio": 0.2556,
+    "dist_to_ext_atr": 2.7509,
+    "spread_bps": 0.02,
+    "cross_tf_agree": true,
+    "atr_pct": 0.5059,
+    "htf_dir": "UP",
+    "streak_l": 0,
+    "payout_rate": 0.8,
+    "shadow_invert_enabled": true,
+    "filtered_out": false,
+    "reject_reasons": [],
+    "outcome": null,
+    "shadow_inv_win": null
   }
 ]
