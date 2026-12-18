@@ -203,7 +203,11 @@
     "rng": 0.0673,
     "body_atr": 1.0201,
     "atr_pct": 0.1409,
-    "outcome": null
+    "outcome": "LOSS",
+    "entry_price": 45178.2,
+    "exit_price": 45345.8,
+    "audit_src": "mexc",
+    "move_pct": -0.371
   },
   {
     "ts": 1797557463,
@@ -220,7 +224,11 @@
     "rng": 0.7247,
     "body_atr": 0.2721,
     "atr_pct": 0.1352,
-    "outcome": null
+    "outcome": "LOSS",
+    "entry_price": 45424.0,
+    "exit_price": 45377.2,
+    "audit_src": "mexc",
+    "move_pct": -0.103
   },
   {
     "ts": 1797561345,
@@ -237,7 +245,11 @@
     "rng": 0.1523,
     "body_atr": 1.0527,
     "atr_pct": 0.3851,
-    "outcome": null
+    "outcome": "LOSS",
+    "entry_price": 44489.4,
+    "exit_price": 44547.0,
+    "audit_src": "mexc",
+    "move_pct": -0.1295
   },
   {
     "ts": 1797569453,
@@ -254,7 +266,11 @@
     "rng": 0.0685,
     "body_atr": 0.8842,
     "atr_pct": 0.2484,
-    "outcome": null
+    "outcome": "WIN",
+    "entry_price": 44597.2,
+    "exit_price": 44555.9,
+    "audit_src": "mexc",
+    "move_pct": 0.0926
   },
   {
     "ts": 1797574855,
@@ -271,7 +287,11 @@
     "rng": 0.7977,
     "body_atr": 0.6918,
     "atr_pct": 0.2705,
-    "outcome": null
+    "outcome": "LOSS",
+    "entry_price": 45013.3,
+    "exit_price": 44905.3,
+    "audit_src": "mexc",
+    "move_pct": -0.2399
   },
   {
     "ts": 1797576651,
@@ -288,7 +308,11 @@
     "rng": 0.8486,
     "body_atr": 0.4167,
     "atr_pct": 0.0882,
-    "outcome": null
+    "outcome": "LOSS",
+    "entry_price": 44905.3,
+    "exit_price": 44859.0,
+    "audit_src": "mexc",
+    "move_pct": -0.1031
   },
   {
     "ts": 1797582688,
@@ -305,7 +329,11 @@
     "rng": 0.1471,
     "body_atr": 0.8514,
     "atr_pct": 0.2178,
-    "outcome": null
+    "outcome": "LOSS",
+    "entry_price": 44645.0,
+    "exit_price": 44659.2,
+    "audit_src": "mexc",
+    "move_pct": -0.0318
   },
   {
     "ts": 1797584745,
@@ -322,7 +350,11 @@
     "rng": 0.412,
     "body_atr": 0.2621,
     "atr_pct": 0.2221,
-    "outcome": null
+    "outcome": "LOSS",
+    "entry_price": 44660.0,
+    "exit_price": 44663.9,
+    "audit_src": "mexc",
+    "move_pct": -0.0087
   },
   {
     "ts": 1797587454,
@@ -339,7 +371,11 @@
     "rng": 0.165,
     "body_atr": 0.3181,
     "atr_pct": 0.2239,
-    "outcome": null
+    "outcome": "WIN",
+    "entry_price": 44461.7,
+    "exit_price": 44245.7,
+    "audit_src": "mexc",
+    "move_pct": 0.4858
   },
   {
     "ts": 1797588347,
@@ -356,6 +392,10 @@
     "rng": 0.233,
     "body_atr": 0.2293,
     "atr_pct": 0.131,
-    "outcome": null
+    "outcome": "LOSS",
+    "entry_price": 44217.1,
+    "exit_price": 44288.1,
+    "audit_src": "mexc",
+    "move_pct": -0.1606
   }
 ]
