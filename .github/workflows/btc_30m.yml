@@ -30,13 +30,20 @@ jobs:
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           DM_CHAT_ID: ${{ secrets.DM_CHAT_ID }}
-          MIN_CONFIDENCE_PCT: "74"
-          MIN_VOL_RATIO: "1.10"
-          MAX_VOL_RATIO: "2.15"
-          MIN_MOM_15M_PCT: "0.15"
-          MAX_MOM_15M_PCT: "0.45"
-          MAX_BODY_ATR: "1.65"
+          MIN_CONFIDENCE_PCT: "58.0"
+          MIN_VOL_RATIO: "0.95"
+          MAX_VOL_RATIO: "2.20"
+          MIN_MOM_15M_PCT: "0.08"
+          MAX_MOM_15M_PCT: "0.65"
+          MAX_BODY_ATR: "2.20"
+          MAX_WICK_AGAINST: "0.70"
+          MIN_DOWN_RNG: "0.12"
+          MAX_UP_RNG_OVERHEAT: "0.94"
+          MAX_UP_RSI_OVERHEAT: "78.0"
           BTC_30M_COOLDOWN_MIN: "25"
+          SHADOW_INVERT_MODE: "true"
+          SHADOW_LOG_ONLY: "false"
+          EVENT_PAYOUT_RATE: "0.80"
         run: python btc_30m_bot.py
 
       - name: Save cooldown and signals log
