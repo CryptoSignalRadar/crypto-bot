@@ -108,6 +108,7 @@ OKX_FALLBACK_SL_BUFFER_PCT = float(os.environ.get("OKX_FALLBACK_SL_BUFFER_PCT") 
 OKX_PLACE_EXCHANGE_TP_ORDERS = True
 PREVENT_REENTRY_WHILE_OPEN = True
 REENTRY_COOLDOWN_HOURS = 12.0
+WHIPSAW_SAME_DIR_COOLDOWN_HOURS = float(os.environ.get("WHIPSAW_SAME_DIR_COOLDOWN_HOURS") or "4.0")
 UPDATE_DEDUP_COOLDOWN_HOURS = 24.0
 
 # Voiceover settings
@@ -330,11 +331,6 @@ def send_private_signal_dm(direction, confluence_pct, chat_id=None):
 # =====================================================================
 
 def get_active_schedule_slot(now_utc=None):
-    """
-    Возвращает назначенный слот ТОЛЬКО в пределах жестко заданного окна запуска:
-    - утренний прогон: MORNING_SLOT_HOUR_UTC : 00..MORNING_SLOT_MAX_MINUTE_UTC
-    - вечерний прогон (или weekly по воскресеньям): EVENING_SLOT_HOUR_UTC : 00..EVENING_SLOT_MAX_MINUTE_UTC
-    """
     dt = now_utc or datetime.now(timezone.utc)
     date_str = dt.strftime("%Y-%m-%d")
     if dt.hour == MORNING_SLOT_HOUR_UTC and 0 <= dt.minute <= MORNING_SLOT_MAX_MINUTE_UTC:
@@ -529,6 +525,8 @@ def update_and_check_daily_risk_guard(equity_usd, signals_state=None, now_ts=Non
     if eq < float(OKX_BASE_EQUITY_USD):
         risk_mult *= 0.80
     if streak >= 1:
+        risk_mult *= 0.65
+    if daily_dd_pct >= float(OKX_MAX_DAILY_LOSS_PCT) * 0.5:
         risk_mult *= 0.70
 
     return True, f"ok (daily_dd={daily_dd_pct:.2f}%, sl_streak={streak}, mult={risk_mult:.2f})", risk_mult
@@ -554,7 +552,7 @@ def compute_dynamic_sizing(equity_usd, entry_price, sl_price, used_margin_usd=0.
     lev = max(1, lev)
 
     margin_pct = max(float(OKX_MIN_MARGIN_PCT), min(float(OKX_MAX_MARGIN_PCT), 0.14))
-    target_margin = eq * margin_pct
+    target_margin = eq * margin_pct * max(0.35, min(1.0, float(risk_mult or 1.0)))
     max_total_margin = eq * float(OKX_MAX_TOTAL_MARGIN_RATIO)
     rem_margin_budget = max(0.0, max_total_margin - float(used_margin_usd or 0.0))
     margin_usd = min(target_margin, rem_margin_budget)
@@ -790,28 +788,35 @@ def _clamp_stop_vs_liquidation(tx, symbol, direction, stop_price, entry_price):
     return float(tx.price_to_precision(symbol, max(1e-12, px)))
 
 
-def has_active_position_for_symbol(signals_state, symbol, live_open_symbols=None, sent_events=None):
+def has_active_position_for_symbol(signals_state, symbol, live_open_symbols=None, sent_events=None, direction=None):
     if not PREVENT_REENTRY_WHILE_OPEN:
         return False
     sym_str = str(symbol or "")
+    dir_str = str(direction or "").upper()
     if live_open_symbols and sym_str in live_open_symbols:
         return True
     now_ts = datetime.now(timezone.utc).timestamp()
     cooldown_sec = float(REENTRY_COOLDOWN_HOURS) * 3600.0
+    whipsaw_sec = float(WHIPSAW_SAME_DIR_COOLDOWN_HOURS) * 3600.0
 
     for ev_key, ev_ts in (sent_events or {}).items():
         if not isinstance(ev_key, str) or not ev_key.startswith(f"{sym_str}:"):
             continue
         parts = ev_key.split(":")
         ev_tag = parts[-1] if parts else ""
-        if ev_tag in ("sl", "be", "tp3"):
-            ts_val = float(ev_ts or 0.0)
-            if ts_val > 0 and (now_ts - ts_val) < cooldown_sec:
-                return True
+        ev_dir = parts[1].upper() if len(parts) >= 3 else ""
+        ts_val = float(ev_ts or 0.0)
+        if ts_val <= 0:
+            continue
+        if ev_tag == "sl" and dir_str and ev_dir == dir_str and (now_ts - ts_val) < whipsaw_sec:
+            return True
+        if ev_tag in ("be", "tp3") and (now_ts - ts_val) < cooldown_sec:
+            return True
 
     for rec in (signals_state or {}).values():
         if not isinstance(rec, dict) or str(rec.get("symbol") or "") != sym_str:
             continue
+        rec_dir = str(rec.get("direction") or "").upper()
         reported = set(rec.get("reported") or [])
         is_closed_rec = (
             bool(rec.get("closed"))
@@ -826,7 +831,12 @@ def has_active_position_for_symbol(signals_state, symbol, live_open_symbols=None
                 or rec.get("published_at")
                 or (float(rec.get("candle_ts") or 0.0) / 1000.0)
             )
-            if closed_ts > 0 and (now_ts - closed_ts) < cooldown_sec:
+            if closed_ts <= 0:
+                continue
+            if "sl" in reported and "tp1" not in reported and dir_str and rec_dir == dir_str:
+                if (now_ts - closed_ts) < whipsaw_sec:
+                    return True
+            elif (now_ts - closed_ts) < cooldown_sec:
                 return True
             continue
         tr = rec.get("okx_trade") or {}
@@ -1420,6 +1430,11 @@ def execute_okx_entry_for_signal(sig, markets=None, signals_state=None):
             tx.load_markets()
         if symbol not in tx.markets:
             print(f"OKX trading market not found for {symbol}; skipping auto-trade.")
+            return None
+
+        has_live_already, _ = _fetch_live_position_contracts(tx, symbol)
+        if has_live_already:
+            print(f"OKX live position already open for {symbol}; skipping duplicate entry.")
             return None
 
         free_usdt, total_usdt = _get_free_and_total_usdt_balance(tx)
@@ -4349,8 +4364,14 @@ def main():
         sig_key = f"{sym}:{direction}:{cand['candle_ts']}"
         if sig_key in signals_state:
             continue
-        if has_active_position_for_symbol(signals_state, sym, live_open_symbols=live_open_symbols, sent_events=sent_events):
-            print(f"Skipping {sym} ({direction}): active or recently closed position within {REENTRY_COOLDOWN_HOURS}h cooldown.")
+        if has_active_position_for_symbol(
+            signals_state,
+            sym,
+            live_open_symbols=live_open_symbols,
+            sent_events=sent_events,
+            direction=direction,
+        ):
+            print(f"Skipping {sym} ({direction}): active, whipsaw-cooled, or recently closed position.")
             continue
 
         prior_signals = find_prior_signals_for_symbol(signals_state, sym, exclude_key=sig_key)
