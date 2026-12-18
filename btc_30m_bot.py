@@ -14,18 +14,19 @@ DM_CHAT_ID = (
     or ""
 ).strip()
 
-MIN_CONFIDENCE_PCT = float(os.environ.get("MIN_CONFIDENCE_PCT") or "70.0")
-MIN_VOL_RATIO = float(os.environ.get("MIN_VOL_RATIO") or "1.10")
-MAX_VOL_RATIO = float(os.environ.get("MAX_VOL_RATIO") or "1.88")
-MIN_MOM_15M_PCT = float(os.environ.get("MIN_MOM_15M_PCT") or "0.15")
-MAX_MOM_15M_PCT = float(os.environ.get("MAX_MOM_15M_PCT") or "0.45")
-MAX_BODY_ATR = float(os.environ.get("MAX_BODY_ATR") or "1.65")
-MAX_WICK_AGAINST = float(os.environ.get("MAX_WICK_AGAINST") or "0.55")
-MIN_DOWN_RNG = float(os.environ.get("MIN_DOWN_RNG") or "0.20")
-MAX_UP_RNG_OVERHEAT = float(os.environ.get("MAX_UP_RNG_OVERHEAT") or "0.88")
-MAX_UP_RSI_OVERHEAT = float(os.environ.get("MAX_UP_RSI_OVERHEAT") or "68.0")
+MIN_CONFIDENCE_PCT = float(os.environ.get("MIN_CONFIDENCE_PCT") or "58.0")
+MIN_VOL_RATIO = float(os.environ.get("MIN_VOL_RATIO") or "0.95")
+MAX_VOL_RATIO = float(os.environ.get("MAX_VOL_RATIO") or "2.20")
+MIN_MOM_15M_PCT = float(os.environ.get("MIN_MOM_15M_PCT") or "0.08")
+MAX_MOM_15M_PCT = float(os.environ.get("MAX_MOM_15M_PCT") or "0.65")
+MAX_BODY_ATR = float(os.environ.get("MAX_BODY_ATR") or "2.20")
+MAX_WICK_AGAINST = float(os.environ.get("MAX_WICK_AGAINST") or "0.70")
+MIN_DOWN_RNG = float(os.environ.get("MIN_DOWN_RNG") or "0.12")
+MAX_UP_RNG_OVERHEAT = float(os.environ.get("MAX_UP_RNG_OVERHEAT") or "0.94")
+MAX_UP_RSI_OVERHEAT = float(os.environ.get("MAX_UP_RSI_OVERHEAT") or "78.0")
 COOLDOWN_SEC = int(float(os.environ.get("BTC_30M_COOLDOWN_MIN") or "25") * 60)
 SHADOW_INVERT_MODE = (os.environ.get("SHADOW_INVERT_MODE") or "true").strip().lower() in ("1", "true", "yes", "on")
+SHADOW_LOG_ONLY = (os.environ.get("SHADOW_LOG_ONLY") or "false").strip().lower() in ("1", "true", "yes", "on")
 PAYOUT_RATE = float(os.environ.get("EVENT_PAYOUT_RATE") or "0.80")
 
 STATE_FILE = ".btc_30m_state.json"
@@ -315,8 +316,8 @@ def compute_30m_bias_and_confidence(df_5m, df_15m, streak_l=0):
         down_score += mom_pts
 
     # 4. Объём 5m (до 18 баллов)
-    if 1.0 <= vol_ratio <= MAX_VOL_RATIO:
-        vol_pts = min(18.0, ((vol_ratio - 1.0) / 0.8) * 18.0)
+    if 0.85 <= vol_ratio <= MAX_VOL_RATIO:
+        vol_pts = min(18.0, (max(0.0, vol_ratio - 0.85) / 1.0) * 18.0)
     else:
         vol_pts = 0.0
     if mom_15m_pct > 0:
@@ -325,9 +326,9 @@ def compute_30m_bias_and_confidence(df_5m, df_15m, streak_l=0):
         down_score += vol_pts
 
     # 5. RSI(14) (до 14 баллов)
-    if 52.0 <= rsi14 <= 66.0:
+    if 50.0 <= rsi14 <= 70.0:
         up_score += 14.0
-    if 34.0 <= rsi14 <= 48.0:
+    if 30.0 <= rsi14 <= 50.0:
         down_score += 14.0
 
     direction = "UP" if up_score >= down_score else "DOWN"
@@ -346,20 +347,20 @@ def compute_30m_bias_and_confidence(df_5m, df_15m, streak_l=0):
     wick_for = max(0.0, min(1.0, wick_for))
 
     if direction == "UP" and pos_in_30m > 0.88:
-        raw_score *= 0.80
+        raw_score *= 0.84
     if direction == "DOWN" and pos_in_30m < 0.12:
-        raw_score *= 0.80
+        raw_score *= 0.84
     if atr_pct < 0.08:
-        raw_score *= 0.82
+        raw_score *= 0.86
     if wick_against > MAX_WICK_AGAINST:
-        raw_score *= 0.85
+        raw_score *= 0.88
 
     if streak_l >= 3:
-        raw_score *= 0.88
+        raw_score *= 0.90
     elif streak_l == 2:
-        raw_score *= 0.94
+        raw_score *= 0.95
 
-    alignment_bonus = 1.0 if htf_dir == direction else 0.90
+    alignment_bonus = 1.0 if htf_dir == direction else 0.92
     conf_pct = int(round(max(1.0, min(92.0, raw_score * alignment_bonus))))
 
     return direction, conf_pct, {
@@ -429,49 +430,73 @@ def main():
         f"dist_ext={metrics['dist_to_ext_atr']:.2f}"
     )
 
+    reject_reasons = []
     if metrics["vol_ratio"] < MIN_VOL_RATIO:
-        print(f"[30m] Low volume ({metrics['vol_ratio']:.2f}x < {MIN_VOL_RATIO:.2f}x), no DM sent.")
-        return
-
+        reject_reasons.append(f"low_vol({metrics['vol_ratio']:.2f}<{MIN_VOL_RATIO:.2f})")
     if metrics["vol_ratio"] > MAX_VOL_RATIO:
-        print(f"[30m] Climax volume spike ({metrics['vol_ratio']:.2f}x > {MAX_VOL_RATIO:.2f}x), no DM sent.")
-        return
-
+        reject_reasons.append(f"climax_vol({metrics['vol_ratio']:.2f}>{MAX_VOL_RATIO:.2f})")
     if abs(metrics["mom_15m_pct"]) < MIN_MOM_15M_PCT:
-        print(f"[30m] Weak 15m momentum ({metrics['mom_15m_pct']:+.2f}% < {MIN_MOM_15M_PCT:.2f}%), no DM sent.")
-        return
-
+        reject_reasons.append(f"weak_mom({metrics['mom_15m_pct']:+.2f}<{MIN_MOM_15M_PCT:.2f})")
     if abs(metrics["mom_15m_pct"]) > MAX_MOM_15M_PCT:
-        print(f"[30m] Overextended 15m move ({metrics['mom_15m_pct']:+.2f}% > {MAX_MOM_15M_PCT:.2f}%), no DM sent.")
-        return
-
+        reject_reasons.append(f"overext_mom({metrics['mom_15m_pct']:+.2f}>{MAX_MOM_15M_PCT:.2f})")
     if metrics["body_atr_ratio"] > MAX_BODY_ATR:
-        print(f"[30m] Exhaustion candle (body/ATR={metrics['body_atr_ratio']:.2f} > {MAX_BODY_ATR:.2f}), no DM sent.")
-        return
-
+        reject_reasons.append(f"body_atr({metrics['body_atr_ratio']:.2f}>{MAX_BODY_ATR:.2f})")
     if metrics["wick_against_ratio"] > MAX_WICK_AGAINST:
-        print(f"[30m] Against-wick too large ({metrics['wick_against_ratio']:.2f} > {MAX_WICK_AGAINST:.2f}), no DM sent.")
-        return
-
+        reject_reasons.append(f"wick_ag({metrics['wick_against_ratio']:.2f}>{MAX_WICK_AGAINST:.2f})")
     if direction == "DOWN" and metrics["pos_in_30m"] < MIN_DOWN_RNG:
-        print(f"[30m] DOWN near range bottom (rng={metrics['pos_in_30m']:.2f} < {MIN_DOWN_RNG:.2f}), no DM sent.")
-        return
-
+        reject_reasons.append(f"down_rng({metrics['pos_in_30m']:.2f}<{MIN_DOWN_RNG:.2f})")
     if direction == "UP" and metrics["pos_in_30m"] > MAX_UP_RNG_OVERHEAT and metrics["rsi14"] > MAX_UP_RSI_OVERHEAT:
-        print(
-            f"[30m] UP overheated at range top (rng={metrics['pos_in_30m']:.2f}, rsi={metrics['rsi14']:.1f}), no DM sent."
-        )
-        return
-
+        reject_reasons.append(f"up_overheat(rng={metrics['pos_in_30m']:.2f},rsi={metrics['rsi14']:.1f})")
     if conf_pct < MIN_CONFIDENCE_PCT:
-        print(f"[30m] Below threshold ({conf_pct}% < {MIN_CONFIDENCE_PCT:.0f}%), no DM sent.")
-        return
+        reject_reasons.append(f"low_conf({conf_pct}<{MIN_CONFIDENCE_PCT:.0f})")
 
     state = load_state()
     last_dir = state.get("last_direction")
     last_ts = int(state.get("last_sent_ts") or 0)
+    in_cooldown = direction == last_dir and (now_ts - last_ts) < COOLDOWN_SEC
 
-    if direction == last_dir and (now_ts - last_ts) < COOLDOWN_SEC:
+    entry = {
+        "ts": now_ts,
+        "eval_ts": now_ts + 1800,
+        "day_utc": dt_utc.strftime("%Y-%m-%d"),
+        "hour_utc": hour_utc,
+        "session_tag": session_tag,
+        "src": f"{src_5m}/{src_15m}",
+        "bot": "30m",
+        "horizon_min": 30,
+        "direction": direction,
+        "shadow_inv_direction": "DOWN" if direction == "UP" else "UP",
+        "entry_price": round(float(metrics["entry_price"]), 2),
+        "conf": conf_pct,
+        "mom_pct": round(float(metrics["mom_15m_pct"]), 4),
+        "vol_ratio": round(float(metrics["vol_ratio"]), 4),
+        "rsi": round(float(metrics["rsi14"]), 2),
+        "rng": round(float(metrics["pos_in_30m"]), 4),
+        "body_atr": round(float(metrics["body_atr_ratio"]), 4),
+        "wick_against_ratio": round(float(metrics["wick_against_ratio"]), 4),
+        "wick_for_ratio": round(float(metrics["wick_for_ratio"]), 4),
+        "dist_to_ext_atr": round(float(metrics["dist_to_ext_atr"]), 4),
+        "spread_bps": spread_bps,
+        "cross_tf_agree": cross_tf_agree,
+        "atr_pct": round(float(metrics["atr_pct"]), 4),
+        "htf_dir": metrics["htf_dir"],
+        "streak_l": streak_l,
+        "payout_rate": PAYOUT_RATE,
+        "shadow_invert_enabled": SHADOW_INVERT_MODE,
+        "filtered_out": bool(reject_reasons),
+        "reject_reasons": reject_reasons,
+        "outcome": None,
+        "shadow_inv_win": None,
+    }
+
+    if reject_reasons:
+        print(f"[30m] Filtered ({', '.join(reject_reasons)}), no DM sent.")
+        if SHADOW_LOG_ONLY:
+            append_signal_log(entry)
+            print("[30m] Logged filtered shadow sample.")
+        return
+
+    if in_cooldown:
         rem = COOLDOWN_SEC - (now_ts - last_ts)
         print(f"[30m] Cooldown active for {direction} ({rem}s left), skipping duplicate.")
         return
@@ -481,37 +506,7 @@ def main():
         state["last_sent_ts"] = now_ts
         state["last_conf_pct"] = conf_pct
         save_state(state)
-        append_signal_log({
-            "ts": now_ts,
-            "eval_ts": now_ts + 1800,
-            "day_utc": dt_utc.strftime("%Y-%m-%d"),
-            "hour_utc": hour_utc,
-            "session_tag": session_tag,
-            "src": f"{src_5m}/{src_15m}",
-            "bot": "30m",
-            "horizon_min": 30,
-            "direction": direction,
-            "shadow_inv_direction": "DOWN" if direction == "UP" else "UP",
-            "entry_price": round(float(metrics["entry_price"]), 2),
-            "conf": conf_pct,
-            "mom_pct": round(float(metrics["mom_15m_pct"]), 4),
-            "vol_ratio": round(float(metrics["vol_ratio"]), 4),
-            "rsi": round(float(metrics["rsi14"]), 2),
-            "rng": round(float(metrics["pos_in_30m"]), 4),
-            "body_atr": round(float(metrics["body_atr_ratio"]), 4),
-            "wick_against_ratio": round(float(metrics["wick_against_ratio"]), 4),
-            "wick_for_ratio": round(float(metrics["wick_for_ratio"]), 4),
-            "dist_to_ext_atr": round(float(metrics["dist_to_ext_atr"]), 4),
-            "spread_bps": spread_bps,
-            "cross_tf_agree": cross_tf_agree,
-            "atr_pct": round(float(metrics["atr_pct"]), 4),
-            "htf_dir": metrics["htf_dir"],
-            "streak_l": streak_l,
-            "payout_rate": PAYOUT_RATE,
-            "shadow_invert_enabled": SHADOW_INVERT_MODE,
-            "outcome": None,
-            "shadow_inv_win": None,
-        })
+        append_signal_log(entry)
         print(f"[30m] Sent DM signal: 30м {'↗' if direction == 'UP' else '↘'} {conf_pct}%")
 
 
