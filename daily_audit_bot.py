@@ -14,6 +14,8 @@ DM_CHAT_ID = (
     or ""
 ).strip()
 
+PAYOUT_RATE = float(os.environ.get("EVENT_PAYOUT_RATE") or "0.80")
+
 SIGNALS_LOG_FILE = ".signals_log.json"
 AUDIT_STATE_FILE = ".daily_audit_state.json"
 
@@ -47,6 +49,15 @@ def load_state():
         return {"last_report_day": ""}
 
 
+def normalize_outcome(val):
+    s = str(val or "").strip().upper()
+    if s in ("WIN", "W"):
+        return "WIN"
+    if s in ("LOSS", "L"):
+        return "LOSS"
+    return None
+
+
 def fetch_1m_candles(limit=1500):
     clients = [
         ("mexc", ccxt.mexc({"options": {"defaultType": "swap"}, "enableRateLimit": True})),
@@ -77,9 +88,21 @@ def price_at_or_after(df, target_ts):
 
 def evaluate_signals(signals, df_1m, src_name):
     updated = False
+    now_ts = int(time.time())
+
     for item in signals:
-        if item.get("outcome") in ("WIN", "LOSS"):
+        if not isinstance(item, dict):
             continue
+        norm = normalize_outcome(item.get("outcome"))
+        if norm in ("WIN", "LOSS"):
+            if item.get("shadow_inv_win") is None:
+                item["shadow_inv_win"] = (norm == "LOSS")
+                updated = True
+            if not item.get("shadow_inv_direction") and item.get("direction") in ("UP", "DOWN"):
+                item["shadow_inv_direction"] = "DOWN" if item["direction"] == "UP" else "UP"
+                updated = True
+            continue
+
         sig_ts = int(item.get("ts") or 0)
         horizon_min = int(item.get("horizon_min") or (30 if item.get("bot") == "30m" else 10))
         direction = item.get("direction")
@@ -93,26 +116,28 @@ def evaluate_signals(signals, df_1m, src_name):
                 item["entry_price"] = entry_price
                 updated = True
 
-        exit_ts = sig_ts + horizon_min * 60
-        now_ts = int(time.time())
+        exit_ts = int(item.get("eval_ts") or (sig_ts + horizon_min * 60))
         if now_ts < exit_ts:
             continue
 
         exit_price = price_at_or_after(df_1m, exit_ts)
-        if entry_price is None or exit_price is None or entry_price <= 0:
+        if entry_price is None or exit_price is None or float(entry_price) <= 0:
             continue
 
+        entry_f = float(entry_price)
         if direction == "UP":
-            win = exit_price > entry_price
-            move_pct = (exit_price - entry_price) / entry_price * 100.0
+            win = exit_price > entry_f
+            move_pct = (exit_price - entry_f) / entry_f * 100.0
         else:
-            win = exit_price < entry_price
-            move_pct = (entry_price - exit_price) / entry_price * 100.0
+            win = exit_price < entry_f
+            move_pct = (entry_f - exit_price) / entry_f * 100.0
 
-        item["exit_price"] = exit_price
+        item["exit_price"] = round(float(exit_price), 2)
         item["audit_src"] = src_name
         item["move_pct"] = round(float(move_pct), 4)
         item["outcome"] = "WIN" if win else "LOSS"
+        item["shadow_inv_direction"] = "DOWN" if direction == "UP" else "UP"
+        item["shadow_inv_win"] = (not win) if exit_price != entry_f else False
         updated = True
 
     return signals, updated
@@ -125,17 +150,32 @@ def avg_metric(rows, key, fmt="{:.2f}"):
     return fmt.format(sum(vals) / len(vals))
 
 
+def calc_ev(wr_frac, payout_rate=PAYOUT_RATE):
+    return wr_frac * payout_rate - (1.0 - wr_frac)
+
+
 def format_group_stats(rows, label):
     if not rows:
         return f"• {label}: сигналов не было"
-    wins = sum(1 for r in rows if r.get("outcome") == "WIN")
-    losses = sum(1 for r in rows if r.get("outcome") == "LOSS")
+
+    win_rows = [r for r in rows if normalize_outcome(r.get("outcome")) == "WIN"]
+    loss_rows = [r for r in rows if normalize_outcome(r.get("outcome")) == "LOSS"]
+    wins = len(win_rows)
+    losses = len(loss_rows)
     pending = len(rows) - wins - losses
     closed = wins + losses
-    wr = f"{(wins / closed * 100):.0f}%" if closed > 0 else "—"
 
-    win_rows = [r for r in rows if r.get("outcome") == "WIN"]
-    loss_rows = [r for r in rows if r.get("outcome") == "LOSS"]
+    wr_frac = (wins / closed) if closed > 0 else None
+    wr_txt = f"{wr_frac * 100:.0f}%" if wr_frac is not None else "—"
+    ev_txt = f"{calc_ev(wr_frac):+.2f}" if wr_frac is not None else "—"
+
+    inv_closed = [r for r in rows if isinstance(r.get("shadow_inv_win"), bool)]
+    if inv_closed:
+        inv_wins = sum(1 for r in inv_closed if r.get("shadow_inv_win") is True)
+        inv_frac = inv_wins / len(inv_closed)
+        inv_txt = f"INV WR {inv_frac * 100:.0f}% (EV {calc_ev(inv_frac):+.2f})"
+    else:
+        inv_txt = "INV WR —"
 
     avg_w = avg_metric(win_rows, "conf", "{:.0f}%")
     avg_l = avg_metric(loss_rows, "conf", "{:.0f}%")
@@ -146,7 +186,10 @@ def format_group_stats(rows, label):
     dn_l = sum(1 for r in loss_rows if r.get("direction") == "DOWN")
 
     extra = f", в ожидании: {pending}" if pending > 0 else ""
-    line1 = f"• {label}: {wins}W / {losses}L (WR {wr}{extra}) | conf: W {avg_w} / L {avg_l} | ↗ {up_w}W/{up_l}L, ↘ {dn_w}W/{dn_l}L"
+    line1 = (
+        f"• {label}: {wins}W / {losses}L (WR {wr_txt}, EV {ev_txt}{extra}) | "
+        f"conf: W {avg_w} / L {avg_l} | ↗ {up_w}W/{up_l}L, ↘ {dn_w}W/{dn_l}L | {inv_txt}"
+    )
 
     if loss_rows:
         l_mom = avg_metric(loss_rows, "mom_pct", "{:+.2f}%")
@@ -154,34 +197,52 @@ def format_group_stats(rows, label):
         l_rsi = avg_metric(loss_rows, "rsi", "{:.1f}")
         l_rng = avg_metric(loss_rows, "rng", "{:.2f}")
         l_body = avg_metric(loss_rows, "body_atr", "{:.2f}")
+        l_wick = avg_metric(loss_rows, "wick_against_ratio", "{:.2f}")
+        l_streak = avg_metric(loss_rows, "streak_l", "{:.1f}")
         l_move = avg_metric(loss_rows, "move_pct", "{:+.2f}%")
-        line2 = f"  └ LOSS ср.: mom {l_mom}, vol {l_vol}, rsi {l_rsi}, rng {l_rng}, body {l_body}, ход {l_move}"
+        line2 = (
+            f"  └ LOSS ср.: mom {l_mom}, vol {l_vol}, rsi {l_rsi}, rng {l_rng}, "
+            f"body {l_body}, wick {l_wick}, streak {l_streak}, ход {l_move}"
+        )
         return f"{line1}\n{line2}"
 
     return line1
 
 
 def build_daily_report(signals, day_str):
-    day_rows = [r for r in signals if r.get("day_utc") == day_str]
+    day_rows = [r for r in signals if isinstance(r, dict) and r.get("day_utc") == day_str]
     r10 = [r for r in day_rows if r.get("bot") == "10m"]
     r30 = [r for r in day_rows if r.get("bot") == "30m"]
 
-    total_w = sum(1 for r in day_rows if r.get("outcome") == "WIN")
-    total_l = sum(1 for r in day_rows if r.get("outcome") == "LOSS")
+    total_w = sum(1 for r in day_rows if normalize_outcome(r.get("outcome")) == "WIN")
+    total_l = sum(1 for r in day_rows if normalize_outcome(r.get("outcome")) == "LOSS")
     total_closed = total_w + total_l
-    total_wr = f"{(total_w / total_closed * 100):.0f}%" if total_closed > 0 else "—"
+    total_wr_frac = (total_w / total_closed) if total_closed > 0 else None
+    total_wr = f"{total_wr_frac * 100:.0f}%" if total_wr_frac is not None else "—"
+    total_ev = f"{calc_ev(total_wr_frac):+.2f}" if total_wr_frac is not None else "—"
 
-    all_closed = [r for r in signals if r.get("outcome") in ("WIN", "LOSS")]
-    all_w = sum(1 for r in all_closed if r.get("outcome") == "WIN")
+    all_closed = [r for r in signals if isinstance(r, dict) and normalize_outcome(r.get("outcome")) in ("WIN", "LOSS")]
+    all_w = sum(1 for r in all_closed if normalize_outcome(r.get("outcome")) == "WIN")
     all_l = len(all_closed) - all_w
-    all_wr = f"{(all_w / len(all_closed) * 100):.0f}%" if all_closed else "—"
+    all_wr_frac = (all_w / len(all_closed)) if all_closed else None
+    all_wr = f"{all_wr_frac * 100:.0f}%" if all_wr_frac is not None else "—"
+    all_ev = f"{calc_ev(all_wr_frac):+.2f}" if all_wr_frac is not None else "—"
+
+    inv_all = [r for r in all_closed if isinstance(r.get("shadow_inv_win"), bool)]
+    if inv_all:
+        inv_w = sum(1 for r in inv_all if r.get("shadow_inv_win") is True)
+        inv_frac = inv_w / len(inv_all)
+        inv_line = f"Теневая инверсия (база): {inv_w}W / {len(inv_all) - inv_w}L (WR {inv_frac * 100:.0f}%, EV {calc_ev(inv_frac):+.2f})"
+    else:
+        inv_line = "Теневая инверсия (база): —"
 
     lines = [
-        f"📊 Итог за день ({day_str} UTC)",
-        f"День: {len(day_rows)} сигн. | Закрыто: {total_w}W / {total_l}L (WR {total_wr})",
+        f"📊 Итог за день ({day_str} UTC, payout {PAYOUT_RATE:.2f})",
+        f"День: {len(day_rows)} сигн. | Закрыто: {total_w}W / {total_l}L (WR {total_wr}, EV {total_ev})",
         format_group_stats(r10, "10м"),
         format_group_stats(r30, "30м"),
-        f"Всего закрыто в базе: {len(all_closed)} ({all_w}W / {all_l}L, WR {all_wr})",
+        f"Всего закрыто в базе: {len(all_closed)} ({all_w}W / {all_l}L, WR {all_wr}, EV {all_ev})",
+        inv_line,
     ]
 
     if len(all_closed) > 0 and len(all_closed) % 10 == 0:
