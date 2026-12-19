@@ -2014,8 +2014,11 @@
     "shadow_invert_enabled": true,
     "filtered_out": false,
     "reject_reasons": [],
-    "outcome": null,
-    "shadow_inv_win": null
+    "outcome": "W",
+    "shadow_inv_win": false,
+    "exit_price": 47310.0,
+    "move_pct": 0.0154,
+    "settled_ts": 1797693371
   },
   {
     "ts": 1797692753,
