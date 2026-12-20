@@ -3202,8 +3202,11 @@
     "shadow_invert_enabled": true,
     "filtered_out": false,
     "reject_reasons": [],
-    "outcome": null,
-    "shadow_inv_win": null
+    "outcome": "W",
+    "shadow_inv_win": false,
+    "exit_price": 46641.4,
+    "move_pct": -0.0103,
+    "settled_ts": 1797802552
   },
   {
     "ts": 1797802265,
