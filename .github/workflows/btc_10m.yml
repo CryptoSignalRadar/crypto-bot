@@ -2,6 +2,7 @@ name: BTC 10m Event Signal
 
 on:
   workflow_dispatch: {}
+  # Добавь сюда свой schedule, если запускаешь по крону
 
 permissions:
   contents: write
@@ -30,16 +31,16 @@ jobs:
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           DM_CHAT_ID: ${{ secrets.DM_CHAT_ID }}
-          MIN_CONFIDENCE_PCT: "55.0"
+          MIN_CONFIDENCE_PCT: "60.0"
           MIN_VOL_RATIO: "0.95"
-          MAX_VOL_RATIO: "2.20"
-          MIN_MOM_3M_PCT: "0.05"
-          MAX_MOM_3M_PCT: "0.45"
-          MAX_BODY_ATR: "2.20"
-          MAX_WICK_AGAINST: "0.70"
-          MIN_DOWN_RNG: "0.12"
-          MAX_UP_RNG_OVERHEAT: "0.94"
-          MAX_UP_RSI_OVERHEAT: "78.0"
+          MAX_VOL_RATIO: "1.95"
+          MIN_MOM_3M_PCT: "0.06"
+          MAX_MOM_3M_PCT: "0.40"
+          MAX_BODY_ATR: "1.85"
+          MAX_WICK_AGAINST: "0.55"
+          MIN_DOWN_RNG: "0.18"
+          MAX_UP_RNG_OVERHEAT: "0.88"
+          MAX_UP_RSI_OVERHEAT: "68.0"
           BTC_10M_COOLDOWN_MIN: "10"
           SHADOW_INVERT_MODE: "true"
           SHADOW_LOG_ONLY: "false"
@@ -57,6 +58,9 @@ jobs:
           done
           if ! git diff --cached --quiet; then
             git commit -m "chore: update btc 10m signal state and log"
-            git pull --rebase --autostash origin main
-            git push origin HEAD:main
+            for i in 1 2 3; do
+              git pull --rebase --autostash origin main && git push origin HEAD:main && break
+              echo "Push retry $i..."
+              sleep 2
+            done
           fi
