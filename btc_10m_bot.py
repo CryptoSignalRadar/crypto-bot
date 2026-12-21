@@ -14,16 +14,16 @@ DM_CHAT_ID = (
     or ""
 ).strip()
 
-MIN_CONFIDENCE_PCT = float(os.environ.get("MIN_CONFIDENCE_PCT") or "55.0")
+MIN_CONFIDENCE_PCT = float(os.environ.get("MIN_CONFIDENCE_PCT") or "60.0")
 MIN_VOL_RATIO = float(os.environ.get("MIN_VOL_RATIO") or "0.95")
-MAX_VOL_RATIO = float(os.environ.get("MAX_VOL_RATIO") or "2.20")
-MIN_MOM_3M_PCT = float(os.environ.get("MIN_MOM_3M_PCT") or "0.05")
-MAX_MOM_3M_PCT = float(os.environ.get("MAX_MOM_3M_PCT") or "0.45")
-MAX_BODY_ATR = float(os.environ.get("MAX_BODY_ATR") or "2.20")
-MAX_WICK_AGAINST = float(os.environ.get("MAX_WICK_AGAINST") or "0.70")
-MIN_DOWN_RNG = float(os.environ.get("MIN_DOWN_RNG") or "0.12")
-MAX_UP_RNG_OVERHEAT = float(os.environ.get("MAX_UP_RNG_OVERHEAT") or "0.94")
-MAX_UP_RSI_OVERHEAT = float(os.environ.get("MAX_UP_RSI_OVERHEAT") or "78.0")
+MAX_VOL_RATIO = float(os.environ.get("MAX_VOL_RATIO") or "1.95")
+MIN_MOM_3M_PCT = float(os.environ.get("MIN_MOM_3M_PCT") or "0.06")
+MAX_MOM_3M_PCT = float(os.environ.get("MAX_MOM_3M_PCT") or "0.40")
+MAX_BODY_ATR = float(os.environ.get("MAX_BODY_ATR") or "1.85")
+MAX_WICK_AGAINST = float(os.environ.get("MAX_WICK_AGAINST") or "0.55")
+MIN_DOWN_RNG = float(os.environ.get("MIN_DOWN_RNG") or "0.18")
+MAX_UP_RNG_OVERHEAT = float(os.environ.get("MAX_UP_RNG_OVERHEAT") or "0.88")
+MAX_UP_RSI_OVERHEAT = float(os.environ.get("MAX_UP_RSI_OVERHEAT") or "68.0")
 COOLDOWN_SEC = int(float(os.environ.get("BTC_10M_COOLDOWN_MIN") or "10") * 60)
 SHADOW_INVERT_MODE = (os.environ.get("SHADOW_INVERT_MODE") or "true").strip().lower() in ("1", "true", "yes", "on")
 SHADOW_LOG_ONLY = (os.environ.get("SHADOW_LOG_ONLY") or "false").strip().lower() in ("1", "true", "yes", "on")
@@ -79,6 +79,15 @@ def append_signal_log(entry):
     logs = load_signal_logs()
     logs.append(entry)
     save_signal_logs(logs)
+
+
+def normalize_outcome(val):
+    s = str(val or "").strip().upper()
+    if s in ("W", "WIN"):
+        return "W"
+    if s in ("L", "LOSS"):
+        return "L"
+    return None
 
 
 def calc_rsi(series, length=7):
@@ -165,13 +174,18 @@ def fetch_spread_bps(preferred_src=None):
 
 def get_10m_loss_streak(logs):
     streak = 0
-    for item in reversed(logs):
-        if not isinstance(item, dict) or item.get("bot") != "10m":
+    rows = [
+        item for item in logs
+        if isinstance(item, dict)
+        and item.get("bot") == "10m"
+        and not item.get("filtered_out")
+    ]
+    rows.sort(key=lambda x: int(x.get("ts") or 0))
+    for item in reversed(rows):
+        norm = normalize_outcome(item.get("outcome"))
+        if norm is None:
             continue
-        outcome = item.get("outcome")
-        if outcome is None:
-            continue
-        if outcome in ("L", "LOSS"):
+        if norm == "L":
             streak += 1
         else:
             break
@@ -191,7 +205,11 @@ def settle_pending_10m_outcomes(logs, df_1m, now_ts):
     for item in logs:
         if not isinstance(item, dict) or item.get("bot") != "10m":
             continue
-        if item.get("outcome") is not None:
+        norm = normalize_outcome(item.get("outcome"))
+        if norm is not None:
+            if item.get("outcome") != norm:
+                item["outcome"] = norm
+                changed = True
             continue
         eval_ts = int(item.get("eval_ts") or (int(item.get("ts") or 0) + 600))
         if now_ts < eval_ts:
@@ -212,8 +230,7 @@ def settle_pending_10m_outcomes(logs, df_1m, now_ts):
             continue
 
         direction = str(item.get("direction") or "UP").upper()
-        moved_up = exit_px > entry_px
-        win = (direction == "UP" and moved_up) or (direction == "DOWN" and (exit_px < entry_px))
+        win = (direction == "UP" and exit_px > entry_px) or (direction == "DOWN" and exit_px < entry_px)
         item["exit_price"] = round(exit_px, 2)
         item["move_pct"] = round(((exit_px - entry_px) / entry_px) * 100.0, 4)
         item["outcome"] = "W" if win else "L"
@@ -280,7 +297,6 @@ def compute_10m_bias_and_confidence(df_1m, df_5m, streak_l=0):
     up_score = 0.0
     down_score = 0.0
 
-    # 1. Тренд на 1m (до 24 баллов)
     if close_1m > ema7_1m > ema21_1m and last_candle_bull:
         up_score += 24.0
     elif close_1m > ema21_1m and last_candle_bull:
@@ -291,7 +307,6 @@ def compute_10m_bias_and_confidence(df_1m, df_5m, streak_l=0):
     elif close_1m < ema21_1m and last_candle_bear:
         down_score += 13.0
 
-    # 2. Контекст 5m (до 24 баллов)
     if htf_dir == "UP":
         up_score += 24.0
     elif close_5m > ema21_5m:
@@ -302,7 +317,6 @@ def compute_10m_bias_and_confidence(df_1m, df_5m, streak_l=0):
     elif close_5m < ema21_5m:
         down_score += 11.0
 
-    # 3. Умеренный импульс 3m (до 20 баллов)
     abs_mom = abs(mom_3m_pct)
     if abs_mom <= MAX_MOM_3M_PCT:
         mom_pts = min(20.0, (abs_mom / 0.20) * 20.0)
@@ -313,7 +327,6 @@ def compute_10m_bias_and_confidence(df_1m, df_5m, streak_l=0):
     elif mom_3m_pct < 0:
         down_score += mom_pts
 
-    # 4. Объём 1m (до 18 баллов)
     if 0.85 <= vol_ratio <= MAX_VOL_RATIO:
         vol_pts = min(18.0, (max(0.0, vol_ratio - 0.85) / 1.0) * 18.0)
     else:
@@ -323,10 +336,9 @@ def compute_10m_bias_and_confidence(df_1m, df_5m, streak_l=0):
     elif mom_3m_pct < 0:
         down_score += vol_pts
 
-    # 5. RSI(7) (до 14 баллов)
-    if 52.0 <= rsi7 <= 72.0:
+    if 52.0 <= rsi7 <= 68.0:
         up_score += 14.0
-    if 28.0 <= rsi7 <= 48.0:
+    if 30.0 <= rsi7 <= 46.0:
         down_score += 14.0
 
     direction = "UP" if up_score >= down_score else "DOWN"
@@ -344,21 +356,21 @@ def compute_10m_bias_and_confidence(df_1m, df_5m, streak_l=0):
     wick_against = max(0.0, min(1.0, wick_against))
     wick_for = max(0.0, min(1.0, wick_for))
 
-    if direction == "UP" and pos_in_range > 0.90:
-        raw_score *= 0.85
-    if direction == "DOWN" and pos_in_range < 0.10:
-        raw_score *= 0.85
+    if direction == "UP" and (pos_in_range > 0.85 or rsi7 > 70.0):
+        raw_score *= 0.82
+    if direction == "DOWN" and pos_in_range < 0.18:
+        raw_score *= 0.84
     if atr_pct < 0.04:
         raw_score *= 0.88
     if wick_against > MAX_WICK_AGAINST:
-        raw_score *= 0.88
+        raw_score *= 0.86
 
     if streak_l >= 3:
-        raw_score *= 0.90
+        raw_score *= 0.88
     elif streak_l == 2:
-        raw_score *= 0.95
+        raw_score *= 0.94
 
-    alignment_bonus = 1.0 if htf_dir == direction else 0.92
+    alignment_bonus = 1.0 if htf_dir == direction else 0.90
     conf_pct = int(round(max(1.0, min(92.0, raw_score * alignment_bonus))))
 
     return direction, conf_pct, {
