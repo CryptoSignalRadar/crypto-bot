@@ -14,16 +14,16 @@ DM_CHAT_ID = (
     or ""
 ).strip()
 
-MIN_CONFIDENCE_PCT = float(os.environ.get("MIN_CONFIDENCE_PCT") or "58.0")
+MIN_CONFIDENCE_PCT = float(os.environ.get("MIN_CONFIDENCE_PCT") or "62.0")
 MIN_VOL_RATIO = float(os.environ.get("MIN_VOL_RATIO") or "0.95")
-MAX_VOL_RATIO = float(os.environ.get("MAX_VOL_RATIO") or "2.20")
+MAX_VOL_RATIO = float(os.environ.get("MAX_VOL_RATIO") or "1.95")
 MIN_MOM_15M_PCT = float(os.environ.get("MIN_MOM_15M_PCT") or "0.08")
-MAX_MOM_15M_PCT = float(os.environ.get("MAX_MOM_15M_PCT") or "0.65")
-MAX_BODY_ATR = float(os.environ.get("MAX_BODY_ATR") or "2.20")
-MAX_WICK_AGAINST = float(os.environ.get("MAX_WICK_AGAINST") or "0.70")
-MIN_DOWN_RNG = float(os.environ.get("MIN_DOWN_RNG") or "0.12")
-MAX_UP_RNG_OVERHEAT = float(os.environ.get("MAX_UP_RNG_OVERHEAT") or "0.94")
-MAX_UP_RSI_OVERHEAT = float(os.environ.get("MAX_UP_RSI_OVERHEAT") or "78.0")
+MAX_MOM_15M_PCT = float(os.environ.get("MAX_MOM_15M_PCT") or "0.55")
+MAX_BODY_ATR = float(os.environ.get("MAX_BODY_ATR") or "1.90")
+MAX_WICK_AGAINST = float(os.environ.get("MAX_WICK_AGAINST") or "0.55")
+MIN_DOWN_RNG = float(os.environ.get("MIN_DOWN_RNG") or "0.18")
+MAX_UP_RNG_OVERHEAT = float(os.environ.get("MAX_UP_RNG_OVERHEAT") or "0.88")
+MAX_UP_RSI_OVERHEAT = float(os.environ.get("MAX_UP_RSI_OVERHEAT") or "68.0")
 COOLDOWN_SEC = int(float(os.environ.get("BTC_30M_COOLDOWN_MIN") or "25") * 60)
 SHADOW_INVERT_MODE = (os.environ.get("SHADOW_INVERT_MODE") or "true").strip().lower() in ("1", "true", "yes", "on")
 SHADOW_LOG_ONLY = (os.environ.get("SHADOW_LOG_ONLY") or "false").strip().lower() in ("1", "true", "yes", "on")
@@ -79,6 +79,15 @@ def append_signal_log(entry):
     logs = load_signal_logs()
     logs.append(entry)
     save_signal_logs(logs)
+
+
+def normalize_outcome(val):
+    s = str(val or "").strip().upper()
+    if s in ("W", "WIN"):
+        return "W"
+    if s in ("L", "LOSS"):
+        return "L"
+    return None
 
 
 def calc_rsi(series, length=14):
@@ -165,13 +174,18 @@ def fetch_spread_bps(preferred_src=None):
 
 def get_30m_loss_streak(logs):
     streak = 0
-    for item in reversed(logs):
-        if not isinstance(item, dict) or item.get("bot") != "30m":
+    rows = [
+        item for item in logs
+        if isinstance(item, dict)
+        and item.get("bot") == "30m"
+        and not item.get("filtered_out")
+    ]
+    rows.sort(key=lambda x: int(x.get("ts") or 0))
+    for item in reversed(rows):
+        norm = normalize_outcome(item.get("outcome"))
+        if norm is None:
             continue
-        outcome = item.get("outcome")
-        if outcome is None:
-            continue
-        if outcome in ("L", "LOSS"):
+        if norm == "L":
             streak += 1
         else:
             break
@@ -191,7 +205,11 @@ def settle_pending_30m_outcomes(logs, df_5m, now_ts):
     for item in logs:
         if not isinstance(item, dict) or item.get("bot") != "30m":
             continue
-        if item.get("outcome") is not None:
+        norm = normalize_outcome(item.get("outcome"))
+        if norm is not None:
+            if item.get("outcome") != norm:
+                item["outcome"] = norm
+                changed = True
             continue
         eval_ts = int(item.get("eval_ts") or (int(item.get("ts") or 0) + 1800))
         if now_ts < eval_ts:
@@ -296,12 +314,12 @@ def compute_30m_bias_and_confidence(df_5m, df_15m, streak_l=0):
     # 2. Старший контекст 15m (до 24 баллов)
     if htf_dir == "UP":
         up_score += 24.0
-    elif close_15m > ema21_5m:
+    elif close_15m > ema21_15m:
         up_score += 12.0
 
     if htf_dir == "DOWN":
         down_score += 24.0
-    elif close_15m < ema21_5m:
+    elif close_15m < ema21_15m:
         down_score += 12.0
 
     # 3. Умеренный импульс за 15 минут (до 20 баллов)
@@ -326,9 +344,9 @@ def compute_30m_bias_and_confidence(df_5m, df_15m, streak_l=0):
         down_score += vol_pts
 
     # 5. RSI(14) (до 14 баллов)
-    if 50.0 <= rsi14 <= 70.0:
+    if 50.0 <= rsi14 <= 68.0:
         up_score += 14.0
-    if 30.0 <= rsi14 <= 50.0:
+    if 32.0 <= rsi14 <= 50.0:
         down_score += 14.0
 
     direction = "UP" if up_score >= down_score else "DOWN"
@@ -346,21 +364,21 @@ def compute_30m_bias_and_confidence(df_5m, df_15m, streak_l=0):
     wick_against = max(0.0, min(1.0, wick_against))
     wick_for = max(0.0, min(1.0, wick_for))
 
-    if direction == "UP" and pos_in_30m > 0.88:
-        raw_score *= 0.84
-    if direction == "DOWN" and pos_in_30m < 0.12:
-        raw_score *= 0.84
+    if direction == "UP" and (pos_in_30m > 0.88 or rsi14 > 70.0):
+        raw_score *= 0.82
+    if direction == "DOWN" and pos_in_30m < 0.18:
+        raw_score *= 0.82
     if atr_pct < 0.08:
         raw_score *= 0.86
     if wick_against > MAX_WICK_AGAINST:
-        raw_score *= 0.88
+        raw_score *= 0.86
 
     if streak_l >= 3:
-        raw_score *= 0.90
+        raw_score *= 0.88
     elif streak_l == 2:
-        raw_score *= 0.95
+        raw_score *= 0.94
 
-    alignment_bonus = 1.0 if htf_dir == direction else 0.92
+    alignment_bonus = 1.0 if htf_dir == direction else 0.90
     conf_pct = int(round(max(1.0, min(92.0, raw_score * alignment_bonus))))
 
     return direction, conf_pct, {
