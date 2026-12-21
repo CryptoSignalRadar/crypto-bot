@@ -57,9 +57,9 @@ def load_state():
 def normalize_outcome(val):
     s = str(val or "").strip().upper()
     if s in ("WIN", "W"):
-        return "WIN"
+        return "W"
     if s in ("LOSS", "L"):
-        return "LOSS"
+        return "L"
     return None
 
 
@@ -100,12 +100,12 @@ def evaluate_signals(signals, df_1m, src_name):
             continue
         raw_outcome = item.get("outcome")
         norm = normalize_outcome(raw_outcome)
-        if norm in ("WIN", "LOSS"):
+        if norm in ("W", "L"):
             if raw_outcome != norm:
                 item["outcome"] = norm
                 updated = True
             if item.get("shadow_inv_win") is None:
-                item["shadow_inv_win"] = (norm == "LOSS")
+                item["shadow_inv_win"] = (norm == "L")
                 updated = True
             if not item.get("shadow_inv_direction") and item.get("direction") in ("UP", "DOWN"):
                 item["shadow_inv_direction"] = "DOWN" if item["direction"] == "UP" else "UP"
@@ -144,7 +144,7 @@ def evaluate_signals(signals, df_1m, src_name):
         item["exit_price"] = round(float(exit_price), 2)
         item["audit_src"] = src_name
         item["move_pct"] = round(float(move_pct), 4)
-        item["outcome"] = "WIN" if win else "LOSS"
+        item["outcome"] = "W" if win else "L"
         item["shadow_inv_direction"] = "DOWN" if direction == "UP" else "UP"
         item["shadow_inv_win"] = (not win) if exit_price != entry_f else False
         item["settled_ts"] = now_ts
@@ -168,8 +168,8 @@ def format_group_stats(rows, label):
     if not rows:
         return f"• {label}: сигналов не было"
 
-    win_rows = [r for r in rows if normalize_outcome(r.get("outcome")) == "WIN"]
-    loss_rows = [r for r in rows if normalize_outcome(r.get("outcome")) == "LOSS"]
+    win_rows = [r for r in rows if normalize_outcome(r.get("outcome")) == "W"]
+    loss_rows = [r for r in rows if normalize_outcome(r.get("outcome")) == "L"]
     wins = len(win_rows)
     losses = len(loss_rows)
     pending = len(rows) - wins - losses
@@ -225,7 +225,7 @@ def format_group_stats(rows, label):
 
 
 def format_session_summary(rows):
-    closed = [r for r in rows if normalize_outcome(r.get("outcome")) in ("WIN", "LOSS")]
+    closed = [r for r in rows if normalize_outcome(r.get("outcome")) in ("W", "L")]
     if not closed:
         return "Сессии: —"
     tags = ("asia", "eu", "us", "late_us")
@@ -234,25 +234,26 @@ def format_session_summary(rows):
         sub = [r for r in closed if r.get("session_tag") == tag]
         if not sub:
             continue
-        w = sum(1 for r in sub if normalize_outcome(r.get("outcome")) == "WIN")
+        w = sum(1 for r in sub if normalize_outcome(r.get("outcome")) == "W")
         parts.append(f"{tag} {w}/{len(sub)}")
     return "Сессии: " + " | ".join(parts) if parts else "Сессии: —"
 
 
 def build_daily_report(signals, day_str):
-    day_rows = [r for r in signals if isinstance(r, dict) and r.get("day_utc") == day_str]
+    active_signals = [r for r in signals if isinstance(r, dict) and not r.get("filtered_out")]
+    day_rows = [r for r in active_signals if r.get("day_utc") == day_str]
     r10 = [r for r in day_rows if r.get("bot") == "10m"]
     r30 = [r for r in day_rows if r.get("bot") == "30m"]
 
-    total_w = sum(1 for r in day_rows if normalize_outcome(r.get("outcome")) == "WIN")
-    total_l = sum(1 for r in day_rows if normalize_outcome(r.get("outcome")) == "LOSS")
+    total_w = sum(1 for r in day_rows if normalize_outcome(r.get("outcome")) == "W")
+    total_l = sum(1 for r in day_rows if normalize_outcome(r.get("outcome")) == "L")
     total_closed = total_w + total_l
     total_wr_frac = (total_w / total_closed) if total_closed > 0 else None
     total_wr = f"{total_wr_frac * 100:.0f}%" if total_wr_frac is not None else "—"
     total_ev = f"{calc_ev(total_wr_frac):+.2f}" if total_wr_frac is not None else "—"
 
-    all_closed = [r for r in signals if isinstance(r, dict) and normalize_outcome(r.get("outcome")) in ("WIN", "LOSS")]
-    all_w = sum(1 for r in all_closed if normalize_outcome(r.get("outcome")) == "WIN")
+    all_closed = [r for r in active_signals if normalize_outcome(r.get("outcome")) in ("W", "L")]
+    all_w = sum(1 for r in all_closed if normalize_outcome(r.get("outcome")) == "W")
     all_l = len(all_closed) - all_w
     all_wr_frac = (all_w / len(all_closed)) if all_closed else None
     all_wr = f"{all_wr_frac * 100:.0f}%" if all_wr_frac is not None else "—"
@@ -317,7 +318,10 @@ def main():
         print(f"Updated {SIGNALS_LOG_FILE} using {src} 1m candles.")
 
     closed_count = sum(
-        1 for r in signals if isinstance(r, dict) and normalize_outcome(r.get("outcome")) in ("WIN", "LOSS")
+        1 for r in signals
+        if isinstance(r, dict)
+        and not r.get("filtered_out")
+        and normalize_outcome(r.get("outcome")) in ("W", "L")
     )
 
     state = load_state()
