@@ -2,6 +2,7 @@ name: Daily Signal Audit
 
 on:
   workflow_dispatch: {}
+  # Добавь сюда свой schedule, если запускаешь по крону
 
 permissions:
   contents: write
@@ -30,6 +31,8 @@ jobs:
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           DM_CHAT_ID: ${{ secrets.DM_CHAT_ID }}
+          EVENT_PAYOUT_RATE: "0.80"
+          AUDIT_1M_LIMIT: "4320"
         run: python daily_audit_bot.py
 
       - name: Save audit log and state
@@ -43,6 +46,9 @@ jobs:
           done
           if ! git diff --cached --quiet; then
             git commit -m "chore: update daily signal audit log"
-            git pull --rebase --autostash origin main
-            git push origin HEAD:main
+            for i in 1 2 3; do
+              git pull --rebase --autostash origin main && git push origin HEAD:main && break
+              echo "Push retry $i..."
+              sleep 2
+            done
           fi
