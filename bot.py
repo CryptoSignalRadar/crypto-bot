@@ -68,11 +68,12 @@ EVENING_SLOT_HOUR_LOCAL = int(os.environ.get("EVENING_SLOT_HOUR_LOCAL") or "21")
 EVENING_SLOT_MINUTE_LOCAL = int(os.environ.get("EVENING_SLOT_MINUTE_LOCAL") or "1")
 SLOT_WINDOW_MINUTES = int(os.environ.get("SLOT_WINDOW_MINUTES") or "24")
 
-# Файлы состояния и lock для одного cron
+# Файлы состояния и lock (разведены с btc_10m_bot.py / btc_30m_bot.py)
 BOT_LOCK_FILE = ".bot_run.lock"
 SCHEDULE_SLOTS_STATE_FILE = ".schedule_slots_state.json"
-LAST_BRIEF_SLOT_FILE = ".last_brief_slot.json"
-SIGNALS_LOG_FILE = ".signals_published_log.json"
+DIGEST_HISTORY_FILE = ".digest_history.json"
+LAST_DIGEST_SLOT_FILE = ".last_digest_slot.txt"
+SIGNALS_LOG_FILE = ".bot_signals_log.json"
 DAILY_RISK_STATE_FILE = ".daily_risk_state.json"
 SIGNALS_STATE_FILE = ".active_signals.json"
 SENT_EVENTS_STATE_FILE = ".sent_report_events.json"
@@ -204,16 +205,6 @@ NON_CRYPTO_PREFIXES = ("XAU", "XAG", "XPT", "XPD", "WTI", "BRENT", "NATGAS")
 ENABLE_TIKTOK_REELS = True
 ENABLE_TIKTOK_AUTO_POST = True
 
-EDUCATIONAL_CARDS = [
-    (
-        "📏 <b>Why Volatility-Adjusted Levels Beat Fixed Percentages</b>",
-        "Market volatility varies across assets: a routine swing on one chart can be noise on another.\n\n"
-        "• <b>ATR (14)</b> measures recent average price range.\n"
-        "• Reference zones adapt to current market pace instead of rigid percentages.",
-        "Why volatility-adjusted levels beat fixed percentages. Market volatility varies across assets, so ATR measures recent average price range and adapts reference zones to current market pace. Educational market overview only.",
-    ),
-]
-
 exchange = ccxt.okx({"options": {"defaultType": "swap"}, "enableRateLimit": True})
 
 
@@ -229,8 +220,7 @@ class SingleRunFileLock:
         now_ts = time.time()
         if os.path.exists(self.path):
             try:
-                age = now_ts - os.path.getmtime(self.path)
-                if age > self.stale_sec:
+                if now_ts - os.path.getmtime(self.path) > self.stale_sec:
                     os.remove(self.path)
             except OSError:
                 pass
@@ -327,7 +317,7 @@ def _write_json_atomic(path, payload):
 
 
 # =====================================================================
-# ПЕРСИСТЕНТНЫЙ ЛОГ ОПУБЛИКОВАННЫХ СИГНАЛОВ (SIGNALS_LOG)
+# ПЕРСИСТЕНТНЫЙ ЛОГ ОПУБЛИКОВАННЫХ СИГНАЛОВ (bot.py)
 # =====================================================================
 
 def _record_published_signal_in_log(sig_key, rec):
@@ -492,7 +482,7 @@ def send_private_signal_dm(direction, confluence_pct, chat_id=None):
 
 
 # =====================================================================
-# КАНОНИЧЕСКАЯ ПРИВЯЗКА К СЛОТАМ (ОДИН CRON) И ЗАЩИТА ОТ ДУБЛЕЙ
+# КАНОНИЧЕСКАЯ ПРИВЯЗКА К СЛОТАМ (СОВМЕСТИМО С .digest_history.json)
 # =====================================================================
 
 def _brief_local_dt(now_utc=None):
@@ -501,8 +491,7 @@ def _brief_local_dt(now_utc=None):
 
 
 def _brief_slot_key(local_dt, slot_type):
-    suffix = "WEEKLY" if slot_type == "weekly" else ("AM" if slot_type == "morning" else "PM")
-    return f"{local_dt.strftime('%Y-%m-%d')}_{suffix}"
+    return f"{local_dt.strftime('%Y-%m-%d')}-{slot_type}"
 
 
 def get_active_schedule_slot(now_utc=None):
@@ -531,25 +520,36 @@ def get_active_schedule_slot(now_utc=None):
 def _is_brief_slot_already_sent(slot_type, now_utc=None):
     dt_local = _brief_local_dt(now_utc)
     slot_key = _brief_slot_key(dt_local, slot_type)
-    state = load_json_state(LAST_BRIEF_SLOT_FILE, {})
-    return str(state.get("last_brief_slot") or "") == slot_key
+    history = load_json_state(DIGEST_HISTORY_FILE, {})
+    entry = history.get(slot_key)
+    if isinstance(entry, dict) and entry.get("sent"):
+        return True
+    if os.path.exists(LAST_DIGEST_SLOT_FILE):
+        try:
+            with open(LAST_DIGEST_SLOT_FILE, "r", encoding="utf-8") as f:
+                if f.read().strip() == slot_key:
+                    return True
+        except OSError:
+            pass
+    return False
 
 
 def _mark_brief_slot_sent(slot_type, now_utc=None):
     dt_utc = now_utc or datetime.now(timezone.utc)
     dt_local = _brief_local_dt(dt_utc)
     slot_key = _brief_slot_key(dt_local, slot_type)
-    state = {
-        "last_brief_slot": slot_key,
-        "slot_type": slot_type,
+    history = load_json_state(DIGEST_HISTORY_FILE, {})
+    history[slot_key] = {
+        "sent": True,
+        "ts": float(dt_utc.timestamp()),
         "tz_offset_hours": BRIEF_TZ_OFFSET_HOURS,
-        "updated_utc": dt_utc.isoformat(),
         "run_id": os.environ.get("GITHUB_RUN_ID") or "cron",
     }
     try:
-        _write_json_atomic(LAST_BRIEF_SLOT_FILE, state)
+        _write_json_atomic(DIGEST_HISTORY_FILE, history)
+        _write_text_atomic(LAST_DIGEST_SLOT_FILE, slot_key + "\n")
     except Exception as e:
-        print(f"Failed to persist last_brief_slot ({slot_key}): {e}")
+        print(f"Failed to persist digest slot ({slot_key}): {e}")
 
 
 def _is_schedule_task_claimed(task_key, now_ts):
@@ -988,14 +988,6 @@ def calc_fee_protected_be_price(entry_price, direction, buffer_pct=OKX_BE_BUFFER
     return entry_f * (1.0 + buf) if direction == "LONG" else max(1e-12, entry_f * (1.0 - buf))
 
 
-def calc_tp2_trail_stop_price(entry_price, tp1_price, direction, cushion_pct=OKX_TP2_TRAIL_TP1_CUSHION_PCT):
-    entry_f = float(entry_price)
-    tp1_f = float(tp1_price) if tp1_price and float(tp1_price) > 0 else entry_f
-    cush = max(0.0, float(cushion_pct)) / 100.0
-    be_px = calc_fee_protected_be_price(entry_f, direction)
-    return max(be_px, tp1_f * (1.0 - cush)) if direction == "LONG" else min(be_px, tp1_f * (1.0 + cush))
-
-
 def _fetch_current_mark_or_last_price(tx, symbol, fallback_price=None):
     try:
         tkr = tx.fetch_ticker(symbol) or {}
@@ -1146,42 +1138,6 @@ def _emergency_close_unprotected_position(tx, symbol, direction, amount):
         return False
 
 
-def ensure_missing_okx_stop_loss(sig_rec):
-    trade_rec = sig_rec.get("okx_trade")
-    if not isinstance(trade_rec, dict) or not trade_rec.get("enabled") or trade_rec.get("closed_on_okx"):
-        return trade_rec
-    tx = trading_exchange
-    if tx is None:
-        return trade_rec
-    rem = float(trade_rec.get("remaining_contracts") or 0.0)
-    if rem <= 0:
-        return _mark_trade_closed_if_flat(tx, dict(trade_rec), sig_rec["symbol"])
-    symbol, direction = sig_rec["symbol"], sig_rec["direction"]
-    has_live, live_qty = _fetch_live_position_contracts(tx, symbol, direction=direction)
-    if live_qty >= 0 and not has_live:
-        return _mark_trade_closed_if_flat(tx, dict(trade_rec), symbol)
-    effective_rem = live_qty if live_qty > 0 else rem
-    pending_algos = _list_pending_okx_algos_for_symbol(tx, symbol)
-    live_sl_algos = [a for a in pending_algos if str(a.get("slTriggerPx") or "").strip() not in ("", "0", "None")]
-    if len(live_sl_algos) == 1 and abs(float(live_sl_algos[0].get("sz") or 0.0) - effective_rem) <= 1e-6:
-        return trade_rec
-    updated = dict(trade_rec)
-    updated["remaining_contracts"] = effective_rem
-    be_active = bool(sig_rec.get("breakeven_active")) or ("tp1" in set(sig_rec.get("reported") or []))
-    entry_use = float(updated.get("entry_price") or sig_rec.get("entry") or 0.0)
-    target_sl = float(updated.get("be_stop_price") or (calc_fee_protected_be_price(entry_use, direction, OKX_BE_BUFFER_PCT) if be_active else (sig_rec.get("sl") or entry_use)))
-    if target_sl > 0:
-        sl_id = _place_stop_loss_order(tx, symbol, direction, effective_rem, target_sl, is_breakeven=be_active, ref_price=entry_use)
-        if sl_id:
-            updated["sl_order_id"] = sl_id
-        else:
-            _cancel_tp_orders_for_trade(tx, updated, symbol)
-            if _emergency_close_unprotected_position(tx, symbol, direction, effective_rem):
-                updated["remaining_contracts"] = 0.0
-                updated["closed_on_okx"] = True
-    return updated
-
-
 def sanitize_loaded_signals_state(signals_state, now_ts, sent_events=None):
     if not isinstance(signals_state, dict):
         return False
@@ -1300,108 +1256,6 @@ def execute_okx_entry_for_signal(sig, markets=None, signals_state=None):
         return None
 
 
-def _close_partial_on_okx(tx, symbol, direction, ratio, trade_rec):
-    has_live, live_qty = _fetch_live_position_contracts(tx, symbol, direction=direction)
-    if live_qty >= 0 and not has_live:
-        return 0.0
-    rem = min(float(trade_rec.get("remaining_contracts") or 0.0) or live_qty, live_qty) if live_qty > 0 else float(trade_rec.get("remaining_contracts") or 0.0)
-    if rem <= 0:
-        _mark_trade_closed_if_flat(tx, trade_rec, symbol)
-        return 0.0
-    qty = float(tx.amount_to_precision(symbol, rem * float(ratio))) or float(tx.amount_to_precision(symbol, rem))
-    if qty <= 0:
-        return 0.0
-    tx.create_order(symbol, "market", "sell" if direction == "LONG" else "buy", qty, None, {"tdMode": OKX_MARGIN_MODE, "reduceOnly": True})
-    _, post_live_qty = _fetch_live_position_contracts(tx, symbol, direction=direction)
-    new_rem = post_live_qty if post_live_qty >= 0 else max(0.0, rem - qty)
-    trade_rec["remaining_contracts"] = new_rem
-    if new_rem <= 0:
-        _mark_trade_closed_if_flat(tx, trade_rec, symbol)
-    return qty
-
-
-def sync_okx_trade_on_tp1(sig_rec, entry_price):
-    trade_rec = sig_rec.get("okx_trade")
-    if not isinstance(trade_rec, dict) or not trade_rec.get("enabled") or trade_rec.get("closed_on_okx"):
-        return trade_rec
-    tx = trading_exchange
-    if tx is None:
-        return trade_rec
-    symbol, direction = sig_rec["symbol"], sig_rec["direction"]
-    updated = dict(trade_rec)
-    try:
-        has_live, live_qty = _fetch_live_position_contracts(tx, symbol, direction=direction)
-        if live_qty >= 0 and not has_live:
-            return _mark_trade_closed_if_flat(tx, updated, symbol)
-        if not updated.get("tp1_taken"):
-            if updated.get("tp1_order_id"):
-                _cancel_order_safe(tx, updated["tp1_order_id"], symbol)
-                updated["tp1_order_id"] = None
-            init_sz = float(updated.get("initial_contracts") or live_qty or 0.0)
-            if live_qty <= 0 or init_sz <= 0 or live_qty >= init_sz * 0.85:
-                _close_partial_on_okx(tx, symbol, direction, OKX_TP1_CLOSE_RATIO, updated)
-            updated["tp1_taken"] = True
-        rem = float(updated.get("remaining_contracts") or 0.0)
-        if rem > 0 and not updated.get("closed_on_okx"):
-            base_entry = float(updated.get("entry_price") or entry_price)
-            be_px = calc_fee_protected_be_price(base_entry, direction, OKX_BE_BUFFER_PCT)
-            sl_id = _place_stop_loss_order(tx, symbol, direction, rem, be_px, is_breakeven=True, ref_price=base_entry)
-            if sl_id:
-                updated["sl_order_id"] = sl_id
-                updated["be_stop_price"] = be_px
-    except Exception as e:
-        print(f"OKX TP1 sync error for {symbol}: {e}")
-    return updated
-
-
-def sync_okx_trade_on_tp2_or_tp3(sig_rec, tp_num, tp1_price=None):
-    trade_rec = sig_rec.get("okx_trade")
-    if not isinstance(trade_rec, dict) or not trade_rec.get("enabled") or trade_rec.get("closed_on_okx"):
-        return trade_rec
-    tx = trading_exchange
-    if tx is None:
-        return trade_rec
-    symbol, direction = sig_rec["symbol"], sig_rec["direction"]
-    updated = dict(trade_rec)
-    try:
-        if tp_num == 2 and not updated.get("tp2_taken"):
-            if updated.get("tp2_order_id"):
-                _cancel_order_safe(tx, updated["tp2_order_id"], symbol)
-                updated["tp2_order_id"] = None
-            rem = float(updated.get("remaining_contracts") or 0.0)
-            base_qty = float(updated.get("initial_contracts") or rem)
-            if rem > 0 and base_qty > 0:
-                _close_partial_on_okx(tx, symbol, direction, min(1.0, (base_qty * OKX_TP2_CLOSE_RATIO) / rem), updated)
-            updated["tp2_taken"] = True
-        elif tp_num >= 3:
-            _cancel_tp_orders_for_trade(tx, updated, symbol)
-            _purge_okx_algos_for_symbol(tx, symbol, cancel_sl=True, cancel_tp=True)
-            _close_partial_on_okx(tx, symbol, direction, 1.0, updated)
-            updated["remaining_contracts"] = 0.0
-            updated["closed_on_okx"] = True
-    except Exception as e:
-        print(f"OKX TP{tp_num} sync error for {symbol}: {e}")
-    return updated
-
-
-def sync_okx_trade_on_exit(sig_rec):
-    trade_rec = sig_rec.get("okx_trade")
-    if not isinstance(trade_rec, dict) or not trade_rec.get("enabled") or trade_rec.get("closed_on_okx"):
-        return trade_rec
-    tx = trading_exchange
-    if tx is None:
-        return trade_rec
-    symbol = sig_rec["symbol"]
-    updated = dict(trade_rec)
-    _cancel_order_safe(tx, updated.get("sl_order_id"), symbol)
-    updated["sl_order_id"] = None
-    _cancel_tp_orders_for_trade(tx, updated, symbol)
-    _purge_okx_algos_for_symbol(tx, symbol, cancel_sl=True, cancel_tp=True)
-    updated["remaining_contracts"] = 0.0
-    updated["closed_on_okx"] = True
-    return updated
-
-
 # =====================================================================
 # СЕТЕВЫЕ ХЕЛПЕРЫ, ФОРМАТИРОВАНИЕ И ИНДИКАТОРЫ
 # =====================================================================
@@ -1487,21 +1341,6 @@ def clean_url(raw_url):
         return u if parsed.scheme in ("http", "https") and parsed.netloc else None
     except ValueError:
         return None
-
-
-def build_signal_permalink(message_id):
-    if not message_id:
-        return None
-    msg_num = int(message_id)
-    ch = str(CHANNEL_ID or "").strip()
-    if ch.startswith("@"):
-        return f"https://t.me/{ch[1:]}/{msg_num}"
-    cleaned_tg = clean_url(TG_CHANNEL_URL)
-    if cleaned_tg and re.match(r"^https://t\.me/[A-Za-z0-9_]+$", cleaned_tg.rstrip("/")):
-        return f"{cleaned_tg.rstrip('/')}/{msg_num}"
-    if ch.startswith("-100") and ch[4:].isdigit():
-        return f"https://t.me/c/{ch[4:]}/{msg_num}"
-    return None
 
 
 def calc_levels(entry, atr, direction):
@@ -1932,10 +1771,12 @@ def _collect_window_signal_records(signals_state, window_hours=None, now_ts=None
     ts_now = float(now_ts or datetime.now(timezone.utc).timestamp())
     cutoff_ts = (ts_now - float(window_hours) * 3600.0) if window_hours else None
     merged = {}
-    log_items = (load_json_state(SIGNALS_LOG_FILE, {"items": {}})).get("items") or {}
-    for k, v in log_items.items():
-        if isinstance(v, dict):
-            merged[k] = dict(v)
+    log_raw = load_json_state(SIGNALS_LOG_FILE, {"items": {}})
+    if isinstance(log_raw, dict):
+        log_items = log_raw.get("items") if isinstance(log_raw.get("items"), dict) else {}
+        for k, v in log_items.items():
+            if isinstance(v, dict):
+                merged[k] = dict(v)
     for k, v in (signals_state or {}).items():
         if isinstance(v, dict):
             base = merged.get(k) or {}
