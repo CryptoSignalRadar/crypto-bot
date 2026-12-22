@@ -3,6 +3,11 @@ import os
 import time
 from datetime import datetime, timezone
 
+try:
+    import fcntl
+except Exception:
+    fcntl = None
+
 import ccxt
 import pandas as pd
 import requests
@@ -27,18 +32,63 @@ MAX_UP_RSI_OVERHEAT = float(os.environ.get("MAX_UP_RSI_OVERHEAT") or "68.0")
 COOLDOWN_SEC = int(float(os.environ.get("BTC_10M_COOLDOWN_MIN") or "10") * 60)
 SHADOW_INVERT_MODE = (os.environ.get("SHADOW_INVERT_MODE") or "true").strip().lower() in ("1", "true", "yes", "on")
 SHADOW_LOG_ONLY = (os.environ.get("SHADOW_LOG_ONLY") or "false").strip().lower() in ("1", "true", "yes", "on")
+APPLY_SHADOW_INVERT_TO_DM = (
+    (os.environ.get("APPLY_SHADOW_INVERT_TO_DM") or "false").strip().lower() in ("1", "true", "yes", "on")
+)
 PAYOUT_RATE = float(os.environ.get("EVENT_PAYOUT_RATE") or "0.80")
+MAX_LOG_ENTRIES = int(os.environ.get("MAX_LOG_ENTRIES") or "5000")
 
 STATE_FILE = ".btc_10m_state.json"
 OTHER_TF_STATE_FILE = ".btc_30m_state.json"
 SIGNALS_LOG_FILE = ".signals_log.json"
+LOG_LOCK_FILE = ".signals_log.lock"
+
+
+class FileLock:
+    def __init__(self, path=LOG_LOCK_FILE, timeout_sec=10.0):
+        self.path = path
+        self.timeout_sec = timeout_sec
+        self.fd = None
+
+    def __enter__(self):
+        os.makedirs(os.path.dirname(os.path.abspath(self.path)) or ".", exist_ok=True)
+        self.fd = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o644)
+        if fcntl is None:
+            return self
+        deadline = time.time() + self.timeout_sec
+        while True:
+            try:
+                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except OSError:
+                if time.time() >= deadline:
+                    return self
+                time.sleep(0.05)
+
+    def __exit__(self, exc_type, exc, tb):
+        if self.fd is not None:
+            try:
+                if fcntl is not None:
+                    fcntl.flock(self.fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                os.close(self.fd)
+            except OSError:
+                pass
+            self.fd = None
 
 
 def _write_json_atomic(path, payload):
-    tmp = f"{path}.tmp"
+    abs_path = os.path.abspath(path)
+    parent = os.path.dirname(abs_path) or "."
+    os.makedirs(parent, exist_ok=True)
+    tmp = f"{abs_path}.{os.getpid()}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, path)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, abs_path)
 
 
 def load_json_dict(path):
@@ -66,19 +116,40 @@ def load_signal_logs():
     try:
         with open(SIGNALS_LOG_FILE, "r", encoding="utf-8") as f:
             raw = json.load(f)
-            return raw if isinstance(raw, list) else []
+            if isinstance(raw, list):
+                return [x for x in raw if isinstance(x, dict)]
+            if isinstance(raw, dict) and isinstance(raw.get("items"), dict):
+                return [v for v in raw["items"].values() if isinstance(v, dict)]
+            return []
     except Exception:
         return []
 
 
 def save_signal_logs(logs):
-    _write_json_atomic(SIGNALS_LOG_FILE, logs)
+    trimmed = logs[-MAX_LOG_ENTRIES:] if len(logs) > MAX_LOG_ENTRIES else logs
+    _write_json_atomic(SIGNALS_LOG_FILE, trimmed)
 
 
 def append_signal_log(entry):
-    logs = load_signal_logs()
-    logs.append(entry)
-    save_signal_logs(logs)
+    with FileLock():
+        logs = load_signal_logs()
+        key = (
+            str(entry.get("bot") or ""),
+            int(entry.get("ts") or 0),
+            str(entry.get("direction") or ""),
+            bool(entry.get("filtered_out")),
+        )
+        for existing in logs[-200:]:
+            ex_key = (
+                str(existing.get("bot") or ""),
+                int(existing.get("ts") or 0),
+                str(existing.get("direction") or ""),
+                bool(existing.get("filtered_out")),
+            )
+            if ex_key == key:
+                return
+        logs.append(entry)
+        save_signal_logs(logs)
 
 
 def normalize_outcome(val):
@@ -224,18 +295,20 @@ def settle_pending_10m_outcomes(logs, df_1m, now_ts):
             if cand is not None:
                 exit_px = float(cand)
                 break
-        if exit_px is None and latest_ts >= eval_ts:
+        if exit_px is None and latest_ts >= eval_ts and (now_ts - latest_ts) <= 180:
             exit_px = latest_px
         if exit_px is None:
             continue
 
         direction = str(item.get("direction") or "UP").upper()
+        is_flat = exit_px == entry_px
         win = (direction == "UP" and exit_px > entry_px) or (direction == "DOWN" and exit_px < entry_px)
         item["exit_price"] = round(exit_px, 2)
         item["move_pct"] = round(((exit_px - entry_px) / entry_px) * 100.0, 4)
         item["outcome"] = "W" if win else "L"
         item["shadow_inv_direction"] = "DOWN" if direction == "UP" else "UP"
-        item["shadow_inv_win"] = (not win) if exit_px != entry_px else False
+        item["shadow_inv_win"] = False if is_flat else (not win)
+        item["is_flat_tie"] = is_flat
         item["settled_ts"] = now_ts
         changed = True
 
@@ -394,19 +467,28 @@ def send_short_dm(direction, conf_pct):
         return False
     arrow = "↗" if direction == "UP" else "↘"
     text = f"10м {arrow} {conf_pct}%"
-    resp = requests.post(
-        f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage",
-        json={
-            "chat_id": DM_CHAT_ID,
-            "text": text,
-            "disable_web_page_preview": True,
-        },
-        timeout=15,
-    )
-    if not resp.ok:
-        print(f"Telegram DM error: {resp.status_code} {resp.text}")
-        return False
-    return True
+    for attempt in range(1, 4):
+        try:
+            resp = requests.post(
+                f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage",
+                json={
+                    "chat_id": DM_CHAT_ID,
+                    "text": text,
+                    "disable_web_page_preview": True,
+                },
+                timeout=15,
+            )
+            if resp.ok:
+                return True
+            if resp.status_code != 429 and resp.status_code < 500:
+                print(f"Telegram DM error: {resp.status_code} {resp.text}")
+                return False
+        except Exception as e:
+            if attempt == 3:
+                print(f"Telegram DM exception: {e}")
+                return False
+        time.sleep(0.8 * attempt)
+    return False
 
 
 def main():
@@ -422,11 +504,12 @@ def main():
         print(f"[{now_utc_str}] Failed to load BTC OHLCV data.")
         return
 
-    logs = load_signal_logs()
-    if settle_pending_10m_outcomes(logs, df_1m, now_ts):
-        save_signal_logs(logs)
+    with FileLock():
+        logs = load_signal_logs()
+        if settle_pending_10m_outcomes(logs, df_1m, now_ts):
+            save_signal_logs(logs)
+        streak_l = get_10m_loss_streak(logs)
 
-    streak_l = get_10m_loss_streak(logs)
     direction, conf_pct, metrics = compute_10m_bias_and_confidence(df_1m, df_5m, streak_l=streak_l)
     cross_tf_agree = get_cross_tf_agree(direction, now_ts)
     spread_bps = fetch_spread_bps(preferred_src=src_1m)
@@ -460,10 +543,13 @@ def main():
     if conf_pct < MIN_CONFIDENCE_PCT:
         reject_reasons.append(f"low_conf({conf_pct}<{MIN_CONFIDENCE_PCT:.0f})")
 
+    inverted_dir = "DOWN" if direction == "UP" else "UP"
+    exec_direction = inverted_dir if (SHADOW_INVERT_MODE and APPLY_SHADOW_INVERT_TO_DM) else direction
+
     state = load_state()
     last_dir = state.get("last_direction")
     last_ts = int(state.get("last_sent_ts") or 0)
-    in_cooldown = direction == last_dir and (now_ts - last_ts) < COOLDOWN_SEC
+    in_cooldown = exec_direction == last_dir and (now_ts - last_ts) < COOLDOWN_SEC
 
     entry = {
         "ts": now_ts,
@@ -475,7 +561,8 @@ def main():
         "bot": "10m",
         "horizon_min": 10,
         "direction": direction,
-        "shadow_inv_direction": "DOWN" if direction == "UP" else "UP",
+        "exec_direction": exec_direction,
+        "shadow_inv_direction": inverted_dir,
         "entry_price": round(float(metrics["entry_price"]), 2),
         "conf": conf_pct,
         "mom_pct": round(float(metrics["mom_3m_pct"]), 4),
@@ -508,16 +595,16 @@ def main():
 
     if in_cooldown:
         rem = COOLDOWN_SEC - (now_ts - last_ts)
-        print(f"[10m] Cooldown active for {direction} ({rem}s left), skipping duplicate.")
+        print(f"[10m] Cooldown active for {exec_direction} ({rem}s left), skipping duplicate.")
         return
 
-    if send_short_dm(direction, conf_pct):
-        state["last_direction"] = direction
+    if send_short_dm(exec_direction, conf_pct):
+        state["last_direction"] = exec_direction
         state["last_sent_ts"] = now_ts
         state["last_conf_pct"] = conf_pct
         save_state(state)
         append_signal_log(entry)
-        print(f"[10m] Sent DM signal: 10м {'↗' if direction == 'UP' else '↘'} {conf_pct}%")
+        print(f"[10m] Sent DM signal: 10м {'↗' if exec_direction == 'UP' else '↘'} {conf_pct}%")
 
 
 if __name__ == "__main__":
