@@ -1,255 +1,218 @@
+import math
 import os
-import random
 import time
 from datetime import datetime, timezone
 
-os.environ["ENABLE_OKX_AUTO_TRADE"] = "false"
-
+import ccxt
+import numpy as np
 import pandas as pd
 
-import bot
+LOOKBACKS = (5, 10, 20, 30, 60, 90, 150, 250, 360)
+START = "2019-01-01"           # загрузка данных; торговля начинается с TRADE_FROM
+TRADE_FROM = "2020-01-01"
+NEW_DATA = "2025-03-20"        # после конца данных авторов
+COST = float(os.environ.get("BT_COST_PCT") or "0.10") / 100          # комиссия + проскальзывание
+FUNDING = float(os.environ.get("BT_FUNDING_DAY_PCT") or "0.03") / 100  # допущение: фандинг в день
+CANDIDATES = int(os.environ.get("BT_CANDIDATES") or "80")
+DAY = 86_400_000
+SKIP = {"USDC", "USDT", "DAI", "FDUSD", "TUSD", "USDG", "PYUSD", "USDE", "USDP", "BUSD", "EURT",
+        "XAUT", "PAXG", "WBTC", "STETH", "WSTETH", "BETH", "OKSOL", "EURC", "USDS", "RLUSD"}
 
-DAYS = int(os.environ.get("BT_DAYS") or "180")
-TOP_N = int(os.environ.get("BT_TOP_N") or "40")
-FEE = float(os.environ.get("BT_FEE_PCT") or "0.05") / 100.0    # комиссия тейкера за одну сторону
-SLIP = float(os.environ.get("BT_SLIP_PCT") or "0.03") / 100.0  # проскальзывание за одну сторону
-BAR, HOUR = 900_000, 3_600_000
+# название: (монет в корзине или список, целевая волатильность, макс. плечо, фильтр по BTC)
+VARIANTS = {
+    "A. Как в статье: топ-20": (20, 0.25, 2.0, False),
+    "B. Как в статье: только BTC": (["BTC"], 0.25, 2.0, False),
+    "C. BTC и ETH": (["BTC", "ETH"], 0.25, 2.0, False),
+    "D. Моя: топ-10, риск 50%, фильтр BTC": (10, 0.50, 2.0, True),
+    "E. Моя агрессивная: топ-10, риск 75%": (10, 0.75, 3.0, True),
+}
 
 
-def fetch_history(symbol, timeframe, step_ms, since_ms):
-    rows, since, now = [], since_ms, int(time.time() * 1000)
-    while since < now - step_ms:
+def fetch_daily(ex, symbol):
+    rows, since, now = [], ex.parse8601(START + "T00:00:00Z"), int(time.time() * 1000)
+    while since < now - DAY:
         batch = None
         for attempt in range(4):
             try:
-                batch = bot.exchange.fetch_ohlcv(symbol, timeframe, since=since, limit=100)
+                batch = ex.fetch_ohlcv(symbol, "1d", since=since, limit=100)
                 break
             except Exception as e:
-                print(f"  повтор {symbol} {timeframe}: {e}")
+                print(f"  повтор {symbol}: {e}")
                 time.sleep(2 * (attempt + 1))
         if batch is None:
-            raise RuntimeError(f"не удалось загрузить {symbol}")
+            raise RuntimeError("не загрузилось")
         if not batch:
-            since += 100 * step_ms  # монеты тогда ещё не было
+            since += 100 * DAY  # монеты тогда ещё не было
             continue
         rows += batch
-        since = max(batch[-1][0] + step_ms, since + step_ms)
-    df = pd.DataFrame(rows, columns=["timestamp", "open", "high", "low", "close", "volume"])
-    df = df.drop_duplicates("timestamp").sort_values("timestamp")
-    return df[df.timestamp + step_ms <= now].reset_index(drop=True)  # только закрытые свечи
+        since = max(batch[-1][0] + DAY, since + DAY)
+    df = pd.DataFrame(rows, columns=["ts", "open", "high", "low", "close", "volume"])
+    df = df[df.ts + DAY <= now].drop_duplicates("ts").sort_values("ts")
+    df.index = pd.to_datetime(df.ts, unit="ms").dt.normalize()
+    return df[~df.index.duplicated()]
 
 
-def htf_states(df_1h):
-    ema20 = df_1h.close.ewm(span=20, adjust=False).mean()
-    ema50 = df_1h.close.ewm(span=50, adjust=False).mean()
-    out = []
-    for i, (ts, a, b) in enumerate(zip(df_1h.timestamp, ema20, ema50)):
-        if i < 51:
-            state = (None, "1H Context: insufficient data")
-        elif a > b * 1.001:
-            state = ("LONG", "1H Trend: Bullish (LONG)")
-        elif a < b * 0.999:
-            state = ("SHORT", "1H Trend: Bearish (SHORT)")
-        else:
-            state = ("FLAT", "1H Trend: Range / Chop")
-        out.append((ts + HOUR, state))  # известно только после закрытия часа
-    return out
+def trend_signal(close):
+    """Доля из девяти моделей Дончиана, которые сейчас в позиции (0..1)."""
+    px = close.to_numpy(float)
+    total = np.zeros(len(px))
+    for n in LOOKBACKS:
+        hi = close.rolling(n).max().to_numpy()
+        mid = (hi + close.rolling(n).min().to_numpy()) / 2
+        inside, stop = False, 0.0
+        for i in range(n - 1, len(px)):
+            if inside:
+                if px[i] < stop:
+                    inside = False
+                else:
+                    stop = max(stop, mid[i])
+                    total[i] += 1
+            elif px[i] >= hi[i]:
+                inside, stop = True, mid[i]
+                total[i] += 1
+    return pd.Series(total / len(LOOKBACKS), index=close.index)
 
 
-def find_signals(symbol, df, df_1h):
-    df = bot.enrich_indicators(df)
-    htf, j, out = htf_states(df_1h), -1, []
-    for i in range(60, len(df) - 2):
-        if not bot.evaluate_row_filters(df.iloc[i]):
-            continue
-        close_ts = int(df.timestamp.iat[i]) + BAR
-        while j + 1 < len(htf) and htf[j + 1][0] <= close_ts:
-            j += 1
-        if j < 0:
-            continue
-        cand = bot.analyze_symbol(df.iloc[i - 30:i + 2], symbol, htf_cache={symbol: htf[j][1]})
-        if cand:
-            cand.pop("df")
-            cand["i"] = i
-            out.append(cand)
-    return df, out
+def run(variant, close, dollar_vol, signals, vol):
+    universe, target, cap, btc_filter = variant
+    dates = close.index
+    if isinstance(universe, int):
+        listed = close.notna().cumsum() >= 365
+        med = dollar_vol.rolling(30).median()
+        eligible = listed & (med >= 2_000_000)
+        monthly = med.where(eligible).groupby(dates.to_period("M")).last()
+        members = pd.DataFrame(False, index=dates, columns=close.columns)
+        month = dates.to_period("M")
+        for prev, cur in zip(monthly.index[:-1], monthly.index[1:]):  # состав по прошлому месяцу
+            top = monthly.loc[prev].dropna().nlargest(universe).index
+            members.loc[month == cur, top] = True
+        slots = universe
+    else:
+        members = pd.DataFrame(False, index=dates, columns=close.columns)
+        members[universe] = True
+        slots = len(universe)
+
+    wanted = (signals * (target / vol).clip(upper=cap)).where(members, 0.0).fillna(0.0) / slots
+    if btc_filter:
+        btc_ok = close["BTC"] > close["BTC"].rolling(200).mean()
+        alts = [c for c in wanted.columns if c != "BTC"]
+        wanted.loc[~btc_ok, alts] = 0.0
+
+    returns = close.pct_change(fill_method=None).fillna(0.0)
+    held = np.zeros(len(close.columns))
+    last_sig = np.zeros(len(close.columns))
+    w, s, r = wanted.to_numpy(), signals.where(members, 0.0).fillna(0.0).to_numpy(), returns.to_numpy()
+    daily, exposure, turnover = [], [], []
+    for i in range(len(dates) - 1):
+        new = held.copy()
+        signal_changed = s[i] != last_sig
+        drift = np.abs(w[i] - held) > 0.2 * np.maximum(held, 1e-12)
+        update = signal_changed | drift | (w[i] == 0)
+        new[update] = w[i][update]
+        if new.sum() > cap:
+            new *= cap / new.sum()
+        traded = np.abs(new - held).sum()
+        day_ret = float(new @ r[i + 1]) - traded * COST - new.sum() * FUNDING
+        daily.append(day_ret)
+        exposure.append(new.sum())
+        turnover.append(traded)
+        held = new * (1 + r[i + 1]) / max(1 + day_ret, 1e-9)
+        last_sig = s[i]
+    idx = dates[1:]
+    return pd.Series(daily, idx), pd.Series(exposure, idx), pd.Series(turnover, idx)
 
 
-def simulate(df, sig, flip=False):
-    """Одна сделка: вход по открытию следующей свечи, внутри свечи стоп проверяется раньше тейка."""
-    i, direction = sig["i"], sig["direction"]
-    levels = [sig["sl"], sig["tp1"], sig["tp2"], sig["tp3"]]
-    if flip:  # те же расстояния, обратное направление
-        direction = "SHORT" if direction == "LONG" else "LONG"
-        levels = [2 * sig["entry"] - x for x in levels]
-    d = 1 if direction == "LONG" else -1
-    entry = float(df.open.iat[i + 1])
-    sl, tp1, tp2, tp3 = [x + entry - sig["entry"] for x in levels]
-    max_dist = entry * max(0.8, bot.OKX_MAX_SL_PCT) / 100.0
-    sl = max(sl, entry - max_dist) if d > 0 else min(sl, entry + max_dist)
-    risk = abs(entry - sl) / entry
-    targets = [(tp1, bot.OKX_TP1_CLOSE_RATIO), (tp2, bot.OKX_TP2_CLOSE_RATIO),
-               (tp3, 1 - bot.OKX_TP1_CLOSE_RATIO - bot.OKX_TP2_CLOSE_RATIO)]
-    left, taken, gross, cost = 1.0, 0, 0.0, FEE + SLIP
-
-    def close(price, part):
-        nonlocal gross, cost, left
-        gross += d * (price - entry) / entry * part
-        cost += (FEE + SLIP) * part * price / entry
-        left -= part
-
-    for k in range(i + 1, len(df)):
-        o, h, l, c = df.open.iat[k], df.high.iat[k], df.low.iat[k], df.close.iat[k]
-        if (l <= sl) if d > 0 else (h >= sl):
-            close(min(sl, o) if d > 0 else max(sl, o), left)  # гэп исполняется по худшей цене
-        else:
-            while taken < 3 and ((h >= targets[taken][0]) if d > 0 else (l <= targets[taken][0])):
-                close(targets[taken][0], min(left, targets[taken][1]))
-                taken += 1
-        if left <= 1e-9:
-            net = gross - cost
-            return {"symbol": sig["symbol"], "direction": direction, "open_ts": int(df.timestamp.iat[i]) + BAR,
-                    "close_ts": int(df.timestamp.iat[k]) + BAR, "risk": risk, "gross": gross, "cost": cost,
-                    "net": net, "r": net / risk, "tp": taken, "quality": sig["quality_score"]}
-        if taken:  # новый стоп действует со следующей свечи
-            if taken >= 2:
-                new_sl = bot.calc_tp2_trail_stop_price(tp1, direction)
-            else:
-                new_sl = bot.calc_fee_protected_be_price(entry, direction)
-            pad = bot.OKX_FALLBACK_SL_BUFFER_PCT / 100.0
-            if d > 0 and new_sl >= c * 0.999:
-                new_sl = c * (1 - pad)
-            elif d < 0 and new_sl <= c * 1.001:
-                new_sl = c * (1 + pad)
-            sl = new_sl
-    return None  # ещё не закрыта к концу данных
+def metrics(ret):
+    eq = (1 + ret).clip(lower=0).cumprod()
+    years = len(ret) / 365
+    cagr = eq.iloc[-1] ** (1 / years) - 1 if eq.iloc[-1] > 0 else -1.0
+    dd = float((1 - eq / eq.cummax().clip(lower=1)).max())
+    sharpe = ret.mean() / ret.std() * math.sqrt(365) if ret.std() > 0 else 0.0
+    return {"mult": eq.iloc[-1], "cagr": cagr, "dd": dd, "sharpe": sharpe, "worst": ret.min()}
 
 
-def portfolio(trades, start_equity=100.0):
-    """Те же ограничения, что у бота: число позиций, паузы, дневные лимиты."""
-    equity, peak, max_dd = start_equity, start_equity, 0.0
-    open_pos, taken, last_close = [], [], {}
-    day, day_start, streak, batch_ts, batch_n = None, start_equity, 0, None, 0
-
-    def settle(until):
-        nonlocal equity, peak, max_dd, streak, day, day_start
-        for p in sorted([p for p in open_pos if p["close_ts"] <= until], key=lambda p: p["close_ts"]):
-            equity += p["pnl"]
-            peak = max(peak, equity)
-            max_dd = max(max_dd, (peak - equity) / peak * 100)
-            streak = streak + 1 if p["tp"] == 0 else 0
-            last_close[p["symbol"]] = p["close_ts"]
-            open_pos.remove(p)
-
-    for t in sorted(trades, key=lambda t: (t["open_ts"], -t["quality"])):
-        now = t["open_ts"]
-        settle(now)
-        if now // 86_400_000 != day:
-            day, day_start, streak = now // 86_400_000, equity, 0
-        if now != batch_ts:
-            batch_ts, batch_n = now, 0
-        if datetime.fromtimestamp(now / 1000, timezone.utc).hour in bot.BLOCKED_HOURS_UTC:
-            continue
-        if batch_n >= bot.MAX_SIGNALS_PER_RUN or len(open_pos) >= 2:
-            continue
-        if sum(p["direction"] == t["direction"] for p in open_pos) >= bot.OKX_MAX_SAME_DIR_POSITIONS:
-            continue
-        if any(p["symbol"] == t["symbol"] for p in open_pos):
-            continue
-        if now - last_close.get(t["symbol"], -10**15) < bot.REENTRY_COOLDOWN_HOURS * HOUR:
-            continue
-        drawdown = max(0.0, (day_start - equity) / day_start * 100)
-        if drawdown >= bot.OKX_MAX_DAILY_LOSS_PCT or streak >= bot.OKX_MAX_CONSECUTIVE_SL:
-            continue
-        mult = (0.8 if equity < bot.OKX_BASE_EQUITY_USD else 1.0) * (0.65 if streak else 1.0)
-        if drawdown >= bot.OKX_MAX_DAILY_LOSS_PCT * 0.5:
-            mult *= 0.7
-        used = sum(p["margin"] for p in open_pos)
-        size = bot.compute_dynamic_sizing(equity, 1.0, 1.0 - t["risk"], used, mult)
-        if size["notional_usd"] <= 0:
-            continue
-        pos = dict(t, pnl=size["notional_usd"] * t["net"], margin=size["margin_usd"])
-        open_pos.append(pos)
-        taken.append(pos)
-        batch_n += 1
-    settle(10**15)
-    return taken, equity, max_dd
-
-
-def stats(name, trades):
-    if not trades:
-        return f"| {name} | 0 | - | - | - | - |"
-    r = pd.Series([t["r"] for t in trades])
-    wins, losses = r[r > 0].sum(), -r[r <= 0].sum()
-    ci = 1.96 * r.std() / len(r) ** 0.5 if len(r) > 1 else float("nan")
-    return (f"| {name} | {len(r)} | {(r > 0).mean() * 100:.1f}% | {r.mean():+.3f} ± {ci:.3f} | "
-            f"{wins / losses if losses else float('inf'):.2f} | {sum(t['net'] for t in trades) * 100:+.1f}% |")
-
-
-def report(trades, inverse, rnd, symbols, start_ms):
-    mid = start_ms + (int(time.time() * 1000) - start_ms) // 2
-    taken, equity, max_dd = portfolio(trades)
-    head = ["| Вариант | Сделок | Прибыльных | Среднее, R | Profit factor | Сумма |", "|---|---|---|---|---|---|"]
-    lines = [f"## Проверка стратегии: {DAYS} дней, монет: {len(symbols)}",
-             f"Комиссия {FEE * 100:.2f}% и проскальзывание {SLIP * 100:.2f}% за сторону, фандинг не учтён.",
-             "", "R - результат сделки в долях риска до стопа. Выше нуля - прибыль после издержек.", "", *head,
-             stats("Все сигналы", trades),
-             stats("Первая половина периода", [t for t in trades if t["open_ts"] < mid]),
-             stats("Вторая половина периода", [t for t in trades if t["open_ts"] >= mid]),
-             stats("Только LONG", [t for t in trades if t["direction"] == "LONG"]),
-             stats("Только SHORT", [t for t in trades if t["direction"] == "SHORT"]),
-             stats("Для сравнения: наоборот", inverse),
-             stats("Для сравнения: случайная сторона", rnd),
-             stats("С ограничениями бота", taken)]
-    if trades:
-        g = pd.Series([t["gross"] / t["risk"] for t in trades]).mean()
-        c = pd.Series([t["cost"] / t["risk"] for t in trades]).mean()
-        lines += ["", f"Средняя сделка до издержек: {g:+.3f} R, издержки: {c:.3f} R."]
-    lines += ["", f"Счёт 100 USDT с правилами бота: итог **{equity:.2f} USDT**, максимальная просадка {max_dd:.1f}%.",
-              "", "Оговорка: монеты отобраны по сегодняшнему объёму, это может искажать результат. "
-              "Прошлый результат не гарантирует будущий."]
-    return "\n".join(lines)
+def table(results):
+    lines = ["| Вариант | В год | Из 77 USDT стало бы | Макс. просадка | Sharpe | Худший день | Лет до 150 000 |",
+             "|---|---|---|---|---|---|---|"]
+    for name, ret in results.items():
+        m = metrics(ret)
+        need = f"{math.log(150000 / 77) / math.log(1 + m['cagr']):.0f}" if m["cagr"] > 0.001 else "никогда"
+        lines.append(f"| {name} | {m['cagr'] * 100:+.1f}% | {77 * m['mult']:.0f} | {m['dd'] * 100:.0f}% | "
+                     f"{m['sharpe']:.2f} | {m['worst'] * 100:.1f}% | {need} |")
+    return lines
 
 
 def main():
-    markets = bot.exchange.load_markets()
-    tickers = bot.exchange.fetch_tickers()
-    symbols = bot.get_top_symbols(tickers, markets=markets)
-    symbols.sort(key=lambda s: bot.estimate_usdt_volume(tickers[s], markets.get(s)), reverse=True)
-    symbols = symbols[:TOP_N]
-    start = (int(time.time() * 1000) - DAYS * 86_400_000) // BAR * BAR
+    ex = ccxt.okx({"enableRateLimit": True})
+    markets = ex.load_markets()
+    tickers = ex.fetch_tickers()
+    pairs = [s for s, m in markets.items()
+             if m.get("spot") and m.get("quote") == "USDT" and m.get("active") is not False
+             and m.get("base") not in SKIP and s in tickers]
+    pairs.sort(key=lambda s: float(tickers[s].get("quoteVolume") or 0), reverse=True)
+    pairs = pairs[:CANDIDATES]
+    for must in ("ETH/USDT", "BTC/USDT"):
+        if must not in pairs:
+            pairs.insert(0, must)
 
-    btc = fetch_history(bot.BTC_FILTER_SYMBOL, "15m", BAR, start)
-    btc_move = dict(zip(btc.timestamp + BAR, btc.close.pct_change() * 100))
-
-    rng = random.Random(1)
-    trades, inverse, rnd, used = [], [], [], []
-    for n, symbol in enumerate(symbols, 1):
+    data = {}
+    for n, symbol in enumerate(pairs, 1):
+        base = symbol.split("/")[0]
         try:
-            df = fetch_history(symbol, "15m", BAR, start)
-            df_1h = fetch_history(symbol, "1h", HOUR, start - 60 * HOUR)
-            if len(df) < 200:
-                continue
-            df, signals = find_signals(symbol, df, df_1h)
+            df = fetch_daily(ex, symbol)
         except Exception as e:
             print(f"пропуск {symbol}: {e}")
             continue
-        used.append(symbol)
-        for sig in signals:
-            move = btc_move.get(int(df.timestamp.iat[sig["i"]]) + BAR, 0.0)
-            regime = ("BTC_PUMP" if move >= bot.MAX_BTC_IMPULSE_PCT_15M
-                      else "BTC_DUMP" if move <= -bot.MAX_BTC_IMPULSE_PCT_15M else "NEUTRAL")
-            if not bot.is_btc_regime_compatible(sig["direction"], regime):
-                continue
-            for bucket, flip in ((trades, False), (inverse, True), (rnd, rng.random() < 0.5)):
-                result = simulate(df, sig, flip=flip)
-                if result:
-                    bucket.append(result)
-        print(f"{n}/{len(symbols)} {symbol}: сигналов {len(signals)}")
+        if len(df) < 366:
+            print(f"{n}/{len(pairs)} {base}: мало истории")
+            continue
+        data[base] = df
+        print(f"{n}/{len(pairs)} {base}: с {df.index[0].date()}, дней {len(df)}")
 
-    text = report(trades, inverse, rnd, used, start)
+    close = pd.DataFrame({k: v.close for k, v in data.items()}).sort_index()
+    close = close.asfreq("D").ffill(limit=3)
+    dollar_vol = pd.DataFrame({k: v.close * v.volume for k, v in data.items()}).reindex(close.index)
+    signals = pd.DataFrame({k: trend_signal(close[k].dropna()) for k in close}).reindex(close.index)
+    vol = pd.DataFrame({k: close[k].pct_change(fill_method=None).rolling(90).std() * math.sqrt(365) for k in close})
+
+    results, extra, curves = {}, [], {}
+    for name, variant in VARIANTS.items():
+        ret, exposure, turnover = run(variant, close, dollar_vol, signals, vol)
+        ret = ret[TRADE_FROM:]
+        results[name] = ret
+        curves[name] = (1 + ret).cumprod() * 77
+        extra.append(f"| {name} | {exposure[TRADE_FROM:].mean() * 100:.0f}% | "
+                     f"{turnover[TRADE_FROM:].mean() * 365:.0f}x |")
+    hold = close["BTC"].pct_change(fill_method=None)[TRADE_FROM:].dropna()
+    results["Для сравнения: купил BTC и держу"] = hold
+
+    new = {k: v[NEW_DATA:] for k, v in results.items()}
+    lines = [f"## Дневной тренд, {TRADE_FROM} - {close.index[-1].date()}, монет в выборке: {len(data)}",
+             f"Издержки {COST * 100:.2f}% с оборота, фандинг (допущение) {FUNDING * 100:.2f}% в день на позицию.",
+             "", "### Весь период", "", *table(results),
+             "", f"### Только новые данные, с {NEW_DATA} (главная проверка)", "", *table(new),
+             "", "### Доходность по годам", "",
+             "| Вариант | " + " | ".join(str(y) for y in sorted(set(hold.index.year))) + " |",
+             "|---|" + "---|" * len(set(hold.index.year))]
+    for name, ret in results.items():
+        yearly = (1 + ret).groupby(ret.index.year).prod() - 1
+        lines.append(f"| {name} | " + " | ".join(f"{v * 100:+.0f}%" for v in yearly) + " |")
+    lines += ["", "| Вариант | Средняя позиция к депозиту | Оборот в год |", "|---|---|---|", *extra]
+
+    base_new = metrics(new["Для сравнения: купил BTC и держу"])
+    lines += ["", "### Проходной балл (задан заранее)",
+              "На новых данных: прибыль выше нуля, Sharpe не ниже 0.8 и выше, чем у держания BTC, просадка меньше 40%.", ""]
+    for name in VARIANTS:
+        m = metrics(new[name])
+        ok = m["cagr"] > 0 and m["sharpe"] >= 0.8 and m["sharpe"] > base_new["sharpe"] and m["dd"] < 0.40
+        lines.append(f"- {name}: {'ПРОШЁЛ' if ok else 'не прошёл'}")
+    lines += ["", "Оговорки: монеты взяты из торгуемых сегодня (исчезнувших нет, это завышает результат "
+              "корзин); минимальный размер ордера не учтён, на 77 USDT корзину из 10-20 монет "
+              "может не получиться исполнить. Прошлое не гарантирует будущее."]
+
+    text = "\n".join(lines)
     print("\n" + text)
-    pd.DataFrame(trades).to_csv("backtest_trades.csv", index=False)
+    pd.DataFrame(curves).to_csv("backtest_trades.csv")
     with open("backtest_report.md", "w", encoding="utf-8") as f:
         f.write(text + "\n")
     if os.environ.get("GITHUB_STEP_SUMMARY"):
