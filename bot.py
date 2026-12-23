@@ -141,7 +141,7 @@ OKX_MIN_LEVERAGE = int(float(os.environ.get("OKX_MIN_LEVERAGE") or "1"))
 OKX_MIN_MARGIN_PCT = float(os.environ.get("OKX_MIN_MARGIN_PCT") or "0.08")
 OKX_MAX_MARGIN_PCT = float(os.environ.get("OKX_MAX_MARGIN_PCT") or "0.22")
 OKX_MAX_TOTAL_MARGIN_RATIO = float(os.environ.get("OKX_MAX_TOTAL_MARGIN_RATIO") or "0.25")
-OKX_MAX_OPEN_POSITIONS = int(float(os.environ.get("OKX_MAX_OPEN_POSITIONS") or "2"))
+OKX_MAX_OPEN_POSITIONS = 0  # новые входы временно отключены
 OKX_MAX_SAME_DIR_POSITIONS = int(float(os.environ.get("OKX_MAX_SAME_DIR_POSITIONS") or "1"))
 OKX_MAX_RISK_PER_TRADE_PCT = float(os.environ.get("OKX_MAX_RISK_PER_TRADE_PCT") or "1.0")
 OKX_MIN_MARGIN_BUFFER_MULT = float(os.environ.get("OKX_MIN_MARGIN_BUFFER_MULT") or "1.25")
@@ -1060,13 +1060,11 @@ def calc_signal_quality_score(sig):
 
 def _ensure_margin_and_leverage(tx, symbol, leverage=OKX_LEVERAGE_FALLBACK, margin_mode=OKX_MARGIN_MODE):
     try:
-        tx.set_margin_mode(margin_mode, symbol=symbol, params={"lever": str(leverage)})
-    except Exception:
-        pass
-    try:
         tx.set_leverage(leverage, symbol=symbol, params={"mgnMode": margin_mode})
-    except Exception:
-        pass
+        return True
+    except Exception as e:
+        print(f"OKX leverage error for {symbol}: {e}")
+        return False
 
 
 def calc_fee_protected_be_price(entry_price, direction, buffer_pct=OKX_BE_BUFFER_PCT):
@@ -1133,20 +1131,23 @@ def _place_stop_loss_order(tx, symbol, direction, amount, stop_price, is_breakev
     effective_amt = min(float(amount), live_qty) if live_qty > 0 else float(amount)
     if effective_amt <= 0:
         return None
-    _purge_okx_algos_for_symbol(tx, symbol, cancel_sl=True, cancel_tp=False)
     cur_px = _fetch_current_mark_or_last_price(tx, symbol, fallback_price=ref_price)
     safe_stop = _sanitize_stop_price_for_market(tx, symbol, direction, stop_price, cur_px)
     if not is_breakeven:
         safe_stop = _sanitize_stop_price_for_market(tx, symbol, direction, _clamp_stop_vs_liquidation(tx, symbol, direction, safe_stop, ref_price or cur_px or safe_stop), cur_px)
+    # сначала ставим новый стоп и только после этого отменяем старый
     try:
-        return _send_sl_order_attempt(tx, symbol, direction, effective_amt, safe_stop)
+        new_id = _send_sl_order_attempt(tx, symbol, direction, effective_amt, safe_stop)
     except Exception:
         retry_px = _sanitize_stop_price_for_market(tx, symbol, direction, safe_stop, cur_px or stop_price, buf_pct=max(1.2, float(OKX_FALLBACK_SL_BUFFER_PCT) * 2.0))
         try:
-            return _send_sl_order_attempt(tx, symbol, direction, effective_amt, retry_px)
+            new_id = _send_sl_order_attempt(tx, symbol, direction, effective_amt, retry_px)
         except Exception as e2:
             print(f"OKX SL retry failed for {symbol}: {e2}")
             return None
+    if new_id:
+        _purge_okx_algos_for_symbol(tx, symbol, cancel_sl=True, cancel_tp=False, keep_algo_ids=[new_id])
+    return new_id
 
 
 def _place_tp_conditional_order(tx, symbol, direction, amount, tp_price, label="TP"):
@@ -1263,9 +1264,13 @@ def monitor_and_manage_okx_positions(signals_state, sent_events, tickers=None):
             if live_qty >= 0:
                 tr["remaining_contracts"] = live_qty
 
+        live_trade = bool(tx is not None and tr and tr.get("enabled") and not tr.get("closed_on_okx"))
+
         tp1_hit = ("tp1" in reported) or (cur_px is not None and tp1 > 0 and ((direction == "LONG" and cur_px >= tp1) or (direction == "SHORT" and cur_px <= tp1)))
         tp2_hit = ("tp2" in reported) or (cur_px is not None and tp2 > 0 and ((direction == "LONG" and cur_px >= tp2) or (direction == "SHORT" and cur_px <= tp2)))
         tp3_hit = ("tp3" in reported) or (cur_px is not None and tp3 > 0 and ((direction == "LONG" and cur_px >= tp3) or (direction == "SHORT" and cur_px <= tp3)))
+        if live_trade and live_qty != 0:
+            tp3_hit = False
 
         if tp1_hit and "tp1" not in reported:
             reported.add("tp1")
@@ -1316,7 +1321,7 @@ def monitor_and_manage_okx_positions(signals_state, sent_events, tickers=None):
             if tx is not None and tr and tr.get("enabled") and not tr.get("closed_on_okx") and live_qty == 0:
                 sl_hit = True
                 tr = _mark_trade_closed_if_flat(tx, tr, sym)
-            elif cur_px is not None and sl > 0:
+            elif not live_trade and cur_px is not None and sl > 0:
                 sl_hit = (direction == "LONG" and cur_px <= sl) or (direction == "SHORT" and cur_px >= sl)
             if sl_hit:
                 ev_tag = "be" if ("tp1" in reported or rec.get("breakeven_active")) else "sl"
@@ -1429,7 +1434,8 @@ def execute_okx_entry_for_signal(sig, markets=None, signals_state=None):
         margin_usd, leverage = float(sizing["margin_usd"]), int(sizing["leverage"])
         if margin_usd <= 0 or sizing["notional_usd"] <= 0 or free_usdt < margin_usd * max(1.0, float(OKX_MIN_MARGIN_BUFFER_MULT)):
             return None
-        _ensure_margin_and_leverage(tx, symbol, leverage=leverage, margin_mode=OKX_MARGIN_MODE)
+        if not _ensure_margin_and_leverage(tx, symbol, leverage=leverage, margin_mode=OKX_MARGIN_MODE):
+            return None
         market = tx.market(symbol)
         contract_size = float(market.get("contractSize") or 1.0)
         contracts = float(tx.amount_to_precision(symbol, float(sizing["notional_usd"]) / max(entry * contract_size, 1e-12)))
@@ -1444,7 +1450,11 @@ def execute_okx_entry_for_signal(sig, markets=None, signals_state=None):
         if not sl_order_id:
             _emergency_close_unprotected_position(tx, symbol, direction, filled_amt)
             return None
-        tp_orders = _place_initial_tp_orders_for_trade(tx, symbol, direction, filled_amt, tp1, tp2, tp3)
+        try:
+            tp_orders = _place_initial_tp_orders_for_trade(tx, symbol, direction, filled_amt, tp1, tp2, tp3)
+        except Exception as e:
+            print(f"OKX TP placement error for {symbol}: {e}")
+            tp_orders = {}
         trade_rec = {
             "enabled": True, "symbol": symbol, "direction": direction, "margin_usd": margin_usd, "leverage": leverage,
             "entry_order_id": (order or {}).get("id"), "entry_price": avg_px, "sl_price": safe_entry_sl,
@@ -2362,7 +2372,6 @@ def main():
         sent_events = load_json_state(SENT_EVENTS_STATE_FILE, {})
 
         state_changed = sanitize_loaded_signals_state(signals_state, now_ts, sent_events=sent_events)
-        state_changed = sync_live_okx_positions_with_state(signals_state, sent_events=sent_events) or state_changed
 
         markets = exchange.load_markets() or {}
         tickers = exchange.fetch_tickers() or {}
@@ -2432,6 +2441,15 @@ def main():
                 if trading_exchange is not None and not okx_trade and not ALLOW_SIGNAL_WITHOUT_OKX_FILL:
                     print(f"Skipping TG/DM for {sym}: OKX entry not filled.")
                     continue
+
+                # сохраняем открытую позицию до графика и Telegram
+                if okx_trade:
+                    signals_state[sig_key] = {
+                        "symbol": sym, "direction": direction, "candle_ts": cand["candle_ts"], "published_at": now_ts,
+                        "entry": cand["entry"], "sl": cand["sl"], "tp1": cand["tp1"], "tp2": cand["tp2"], "tp3": cand["tp3"],
+                        "reported": [], "okx_trade": okx_trade,
+                    }
+                    save_json_state(SIGNALS_STATE_FILE, signals_state)
 
                 exec_meta = {"leverage": okx_trade["leverage"], "margin_usd": okx_trade["margin_usd"]} if isinstance(okx_trade, dict) else None
                 chart_file = _state_path("chart.png")
