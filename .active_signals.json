@@ -8,8 +8,10 @@
     "sl": 3.257,
     "initial_sl": 3.257,
     "breakeven_active": false,
-    "closed": false,
-    "reported": [],
+    "closed": true,
+    "reported": [
+      "sl"
+    ],
     "okx_trade": {
       "enabled": true,
       "symbol": "ZEN/USDT:USDT",
@@ -18,7 +20,7 @@
       "leverage": 10,
       "entry_price": 3.238,
       "initial_contracts": 307.0,
-      "remaining_contracts": 307.0,
+      "remaining_contracts": 0.0,
       "sl_order_id": null,
       "tp1_order_id": null,
       "tp2_order_id": null,
@@ -26,8 +28,13 @@
       "be_stop_price": null,
       "tp1_taken": false,
       "tp2_taken": false,
-      "closed_on_okx": false
-    }
+      "closed_on_okx": true
+    },
+    "last_event": {
+      "event": "sl",
+      "ts": 1798042584.653713
+    },
+    "closed_at": 1798042584.653713
   },
   "AVAX/USDT:USDT:LONG:1796720400000": {
     "symbol": "AVAX/USDT:USDT",
@@ -41,7 +48,7 @@
     "sl": 5.744,
     "initial_sl": 5.696116,
     "breakeven_active": true,
-    "closed": false,
+    "closed": true,
     "vol_ratio": 3.1785550813801646,
     "rsi": 71.28216675193104,
     "adx": 27.697483104551683,
@@ -65,6 +72,7 @@
       "tp1_taken": true,
       "tp2_taken": false,
       "closed_on_okx": false
-    }
+    },
+    "closed_at": 1798042583.014436
   }
 }

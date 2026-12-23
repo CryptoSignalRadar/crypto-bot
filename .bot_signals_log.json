@@ -1,0 +1,26 @@
+{
+  "published_count": 1,
+  "items": {
+    "AVAX/USDT:USDT:LONG:1796720400000": {
+      "symbol": "AVAX/USDT:USDT",
+      "direction": "LONG",
+      "message_id": 347,
+      "candle_ts": 1796720400000,
+      "published_at": 1796721527.072342,
+      "entry": 5.744,
+      "tp1": 5.786615,
+      "tp2": 5.818576,
+      "tp3": 5.855864,
+      "sl": 5.744,
+      "initial_sl": 5.696116,
+      "reported": [
+        "be",
+        "tp1"
+      ],
+      "breakeven_active": true,
+      "closed": true,
+      "closed_at": 1798042583.014436,
+      "last_event": null
+    }
+  }
+}
