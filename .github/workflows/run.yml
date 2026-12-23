@@ -88,7 +88,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          STATE_FILES=".active_signals.json .daily_risk_state.json .sent_report_events.json .digest_history.json .schedule_slots_state.json .last_digest_slot.txt .last_radar_slot.txt .last_x_daily_post_date.txt .last_tt_daily_recap_date.txt .last_radar_ts.txt .last_24h_watch_ts.txt .last_24h_backtest_date.txt"
+          STATE_FILES=".active_signals.json .daily_risk_state.json .sent_report_events.json .digest_history.json .schedule_slots_state.json .last_digest_slot.txt .last_radar_slot.txt .last_x_daily_post_date.txt .last_tt_daily_recap_date.txt .last_radar_ts.txt .last_24h_watch_ts.txt .last_24h_backtest_date.txt .bot_signals_log.json .okx_trades_audit.jsonl"
 
           TMP_STATE_DIR=$(mktemp -d)
           for f in $STATE_FILES; do
