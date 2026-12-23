@@ -66,17 +66,30 @@ MORNING_SLOT_HOUR_LOCAL = int(os.environ.get("MORNING_SLOT_HOUR_LOCAL") or "9")
 MORNING_SLOT_MINUTE_LOCAL = int(os.environ.get("MORNING_SLOT_MINUTE_LOCAL") or "1")
 EVENING_SLOT_HOUR_LOCAL = int(os.environ.get("EVENING_SLOT_HOUR_LOCAL") or "21")
 EVENING_SLOT_MINUTE_LOCAL = int(os.environ.get("EVENING_SLOT_MINUTE_LOCAL") or "1")
-SLOT_WINDOW_MINUTES = int(os.environ.get("SLOT_WINDOW_MINUTES") or "24")
+SLOT_WINDOW_MINUTES = int(os.environ.get("SLOT_WINDOW_MINUTES") or "10")
+
+# Единая директория состояния (чтобы крон/раннер не терял lock и файлы дедупликации)
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+BOT_STATE_DIR = (os.environ.get("BOT_STATE_DIR") or _SCRIPT_DIR).strip() or _SCRIPT_DIR
+
+
+def _state_path(filename):
+    if os.path.isabs(filename):
+        return filename
+    return os.path.join(BOT_STATE_DIR, filename)
+
 
 # Файлы состояния и lock (разведены с btc_10m_bot.py / btc_30m_bot.py)
-BOT_LOCK_FILE = ".bot_run.lock"
-SCHEDULE_SLOTS_STATE_FILE = ".schedule_slots_state.json"
-DIGEST_HISTORY_FILE = ".digest_history.json"
-LAST_DIGEST_SLOT_FILE = ".last_digest_slot.txt"
-SIGNALS_LOG_FILE = ".bot_signals_log.json"
-DAILY_RISK_STATE_FILE = ".daily_risk_state.json"
-SIGNALS_STATE_FILE = ".active_signals.json"
-SENT_EVENTS_STATE_FILE = ".sent_report_events.json"
+BOT_LOCK_FILE = _state_path(".bot_run.lock")
+STATE_IO_LOCK_FILE = _state_path(".bot_state_io.lock")
+SCHEDULE_SLOTS_STATE_FILE = _state_path(".schedule_slots_state.json")
+DIGEST_HISTORY_FILE = _state_path(".digest_history.json")
+LAST_DIGEST_SLOT_FILE = _state_path(".last_digest_slot.txt")
+SIGNALS_LOG_FILE = _state_path(".bot_signals_log.json")
+DAILY_RISK_STATE_FILE = _state_path(".daily_risk_state.json")
+SIGNALS_STATE_FILE = _state_path(".active_signals.json")
+SENT_EVENTS_STATE_FILE = _state_path(".sent_report_events.json")
+OKX_TRADES_AUDIT_FILE = _state_path(".okx_trades_audit.jsonl")
 
 # Цели и защитные лимиты риска
 OKX_MAX_DAILY_LOSS_PCT = float(os.environ.get("OKX_MAX_DAILY_LOSS_PCT") or "3.5")
@@ -90,7 +103,7 @@ BTC_FILTER_SYMBOL = "BTC/USDT:USDT"
 MAX_WICK_AGAINST_RATIO = float(os.environ.get("MAX_WICK_AGAINST_RATIO") or "0.45")
 MAX_BTC_IMPULSE_PCT_15M = float(os.environ.get("MAX_BTC_IMPULSE_PCT_15M") or "2.2")
 MIN_QUALITY_SCORE = float(os.environ.get("MIN_QUALITY_SCORE") or "4.2")
-OKX_MAX_SPREAD_BPS = float(os.environ.get("OKX_MAX_SPREAD_BPS") or "12.0")
+OKX_MAX_SPREAD_BPS = float(os.environ.get("OKX_MAX_SPREAD_BPS") or "18.0")
 SYMBOL_ANY_SL_COOLDOWN_HOURS = float(os.environ.get("SYMBOL_ANY_SL_COOLDOWN_HOURS") or "2.0")
 BLOCKED_HOURS_UTC = {
     int(h.strip())
@@ -98,7 +111,7 @@ BLOCKED_HOURS_UTC = {
     if h.strip().isdigit()
 }
 
-# OKX live execution settings
+# OKX live execution settings (реальная торговля включена)
 OKX_API_KEY = (os.environ.get("OKX_API_KEY") or "").strip()
 OKX_SECRET_KEY = (os.environ.get("OKX_SECRET_KEY") or "").strip()
 OKX_PASSPHRASE = (os.environ.get("OKX_PASSPHRASE") or "").strip()
@@ -161,11 +174,11 @@ MIN_TP1_PCT = 0.55
 FEE_BUFFER_PCT = 0.12
 SLIPPAGE_BUFFER_PCT = 0.08
 
-# Параметры отбора кандидатов
+# Параметры отбора кандидатов (не зажаты)
 VOLUME_SPIKE_MULT = 1.45
 MIN_BODY_RATIO = 0.35
-MAX_RSI_LONG = 72.0
-MIN_RSI_SHORT = 28.0
+MAX_RSI_LONG = 67.0
+MIN_RSI_SHORT = 33.0
 REQUIRE_HTF_TREND = True
 REQUIRE_ADX_FILTER = True
 MIN_ADX = 16.0
@@ -176,12 +189,12 @@ WATCHLIST_24H_MIN_MOVE_PCT = 6.0
 WATCHLIST_EARLY_VOL_MULT = 1.8
 WATCHLIST_COOLDOWN_HOURS = 8
 WATCHLIST_MIN_COINS = 4
-WATCHLIST_STATE_FILE = ".last_24h_watch_ts.txt"
+WATCHLIST_STATE_FILE = _state_path(".last_24h_watch_ts.txt")
 
 RADAR_SPIKE_MULT = 2.4
 RADAR_MIN_COINS = 6
 RADAR_MIN_GAP_HOURS = 6.0
-RADAR_STATE_FILE = ".last_radar_ts.txt"
+RADAR_STATE_FILE = _state_path(".last_radar_ts.txt")
 
 ENABLE_QUIET_CONTENT = False
 QUIET_CARD_INTERVAL_HOURS = 4
@@ -274,6 +287,42 @@ class SingleRunFileLock:
         self.acquired = False
 
 
+class _StateFileLock:
+    def __init__(self, path=STATE_IO_LOCK_FILE, timeout_sec=10.0):
+        self.path = os.path.abspath(path)
+        self.timeout_sec = float(timeout_sec)
+        self.fd = None
+
+    def __enter__(self):
+        if fcntl is None:
+            return self
+        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+        self.fd = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o644)
+        deadline = time.time() + self.timeout_sec
+        while True:
+            try:
+                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.time() >= deadline:
+                    break
+                time.sleep(0.05)
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if self.fd is not None:
+            try:
+                if fcntl is not None:
+                    fcntl.flock(self.fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                os.close(self.fd)
+            except OSError:
+                pass
+            self.fd = None
+
+
 def _build_trading_exchange():
     if not ENABLE_OKX_AUTO_TRADE:
         return None
@@ -293,7 +342,7 @@ trading_exchange = _build_trading_exchange()
 
 
 # =====================================================================
-# АТОМАРНАЯ ЗАПИСЬ ТЕКСТОВЫХ И JSON ФАЙЛОВ СОСТОЯНИЯ
+# АТОМАРНАЯ ЗАПИСЬ И АУДИТ-ЛОГ
 # =====================================================================
 
 def _write_text_atomic(path, content, encoding="utf-8"):
@@ -324,6 +373,17 @@ def _write_json_atomic(path, payload):
     _write_text_atomic(path, json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def append_okx_audit_event(event_type, payload):
+    try:
+        os.makedirs(os.path.dirname(OKX_TRADES_AUDIT_FILE) or ".", exist_ok=True)
+        rec = {"ts": float(datetime.now(timezone.utc).timestamp()), "event": str(event_type), **(payload or {})}
+        with _StateFileLock():
+            with open(OKX_TRADES_AUDIT_FILE, "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception as e:
+        print(f"Audit log write error: {e}")
+
+
 # =====================================================================
 # ПЕРСИСТЕНТНЫЙ ЛОГ ОПУБЛИКОВАННЫХ СИГНАЛОВ (bot.py)
 # =====================================================================
@@ -331,73 +391,75 @@ def _write_json_atomic(path, payload):
 def _record_published_signal_in_log(sig_key, rec):
     if not isinstance(rec, dict) or not rec.get("message_id"):
         return
-    log_data = load_json_state(SIGNALS_LOG_FILE, {"published_count": 0, "items": {}})
-    items = log_data.get("items") if isinstance(log_data.get("items"), dict) else {}
-    existing = items.get(sig_key)
-    if not isinstance(existing, dict):
-        items[sig_key] = {
-            "symbol": rec.get("symbol"), "direction": rec.get("direction"),
-            "message_id": int(rec["message_id"]), "candle_ts": rec.get("candle_ts"),
-            "published_at": float(rec.get("published_at") or datetime.now(timezone.utc).timestamp()),
-            "entry": rec.get("entry"), "tp1": rec.get("tp1"), "tp2": rec.get("tp2"), "tp3": rec.get("tp3"),
-            "sl": rec.get("sl"), "initial_sl": rec.get("initial_sl", rec.get("sl")),
-            "reported": sorted(set(rec.get("reported") or [])),
-            "breakeven_active": bool(rec.get("breakeven_active")),
-            "closed": bool(rec.get("closed")), "closed_at": rec.get("closed_at"), "last_event": rec.get("last_event"),
-        }
-        log_data["published_count"] = int(log_data.get("published_count") or 0) + 1
-    else:
-        existing["reported"] = sorted(set((existing.get("reported") or []) + (rec.get("reported") or [])))
-        existing["breakeven_active"] = bool(existing.get("breakeven_active")) or bool(rec.get("breakeven_active"))
-        existing["closed"] = bool(existing.get("closed")) or bool(rec.get("closed"))
-        if rec.get("closed_at") and not existing.get("closed_at"):
-            existing["closed_at"] = rec.get("closed_at")
-        if rec.get("last_event"):
-            existing["last_event"] = rec.get("last_event")
-        items[sig_key] = existing
-    log_data["items"] = items
-    save_json_state(SIGNALS_LOG_FILE, log_data)
-
-
-def _sync_signals_log_outcomes(signals_state):
-    if not isinstance(signals_state, dict) or not signals_state:
-        return
-    log_data = load_json_state(SIGNALS_LOG_FILE, {"published_count": 0, "items": {}})
-    items = log_data.get("items") if isinstance(log_data.get("items"), dict) else {}
-    changed = False
-    for sig_key, rec in signals_state.items():
-        if not isinstance(rec, dict) or not rec.get("message_id"):
-            continue
-        if sig_key not in items:
+    with _StateFileLock():
+        log_data = load_json_state(SIGNALS_LOG_FILE, {"published_count": 0, "items": {}})
+        items = log_data.get("items") if isinstance(log_data.get("items"), dict) else {}
+        existing = items.get(sig_key)
+        if not isinstance(existing, dict):
             items[sig_key] = {
                 "symbol": rec.get("symbol"), "direction": rec.get("direction"),
                 "message_id": int(rec["message_id"]), "candle_ts": rec.get("candle_ts"),
-                "published_at": float(rec.get("published_at") or _extract_record_published_ts(rec) or 0.0),
+                "published_at": float(rec.get("published_at") or datetime.now(timezone.utc).timestamp()),
                 "entry": rec.get("entry"), "tp1": rec.get("tp1"), "tp2": rec.get("tp2"), "tp3": rec.get("tp3"),
                 "sl": rec.get("sl"), "initial_sl": rec.get("initial_sl", rec.get("sl")),
                 "reported": sorted(set(rec.get("reported") or [])),
                 "breakeven_active": bool(rec.get("breakeven_active")),
                 "closed": bool(rec.get("closed")), "closed_at": rec.get("closed_at"), "last_event": rec.get("last_event"),
             }
-            changed = True
+            log_data["published_count"] = int(log_data.get("published_count") or 0) + 1
         else:
-            existing = items[sig_key]
-            merged_rep = sorted(set((existing.get("reported") or []) + (rec.get("reported") or [])))
-            if merged_rep != (existing.get("reported") or []):
-                existing["reported"] = merged_rep
-                changed = True
-            for flag in ("breakeven_active", "closed"):
-                if bool(rec.get(flag)) and not existing.get(flag):
-                    existing[flag] = True
-                    changed = True
-            for field in ("closed_at", "last_event"):
-                if rec.get(field) and rec.get(field) != existing.get(field):
-                    existing[field] = rec.get(field)
-                    changed = True
-    if changed:
+            existing["reported"] = sorted(set((existing.get("reported") or []) + (rec.get("reported") or [])))
+            existing["breakeven_active"] = bool(existing.get("breakeven_active")) or bool(rec.get("breakeven_active"))
+            existing["closed"] = bool(existing.get("closed")) or bool(rec.get("closed"))
+            if rec.get("closed_at") and not existing.get("closed_at"):
+                existing["closed_at"] = rec.get("closed_at")
+            if rec.get("last_event"):
+                existing["last_event"] = rec.get("last_event")
+            items[sig_key] = existing
         log_data["items"] = items
-        log_data["published_count"] = max(int(log_data.get("published_count") or 0), len(items))
         save_json_state(SIGNALS_LOG_FILE, log_data)
+
+
+def _sync_signals_log_outcomes(signals_state):
+    if not isinstance(signals_state, dict) or not signals_state:
+        return
+    with _StateFileLock():
+        log_data = load_json_state(SIGNALS_LOG_FILE, {"published_count": 0, "items": {}})
+        items = log_data.get("items") if isinstance(log_data.get("items"), dict) else {}
+        changed = False
+        for sig_key, rec in signals_state.items():
+            if not isinstance(rec, dict) or not rec.get("message_id"):
+                continue
+            if sig_key not in items:
+                items[sig_key] = {
+                    "symbol": rec.get("symbol"), "direction": rec.get("direction"),
+                    "message_id": int(rec["message_id"]), "candle_ts": rec.get("candle_ts"),
+                    "published_at": float(rec.get("published_at") or _extract_record_published_ts(rec) or 0.0),
+                    "entry": rec.get("entry"), "tp1": rec.get("tp1"), "tp2": rec.get("tp2"), "tp3": rec.get("tp3"),
+                    "sl": rec.get("sl"), "initial_sl": rec.get("initial_sl", rec.get("sl")),
+                    "reported": sorted(set(rec.get("reported") or [])),
+                    "breakeven_active": bool(rec.get("breakeven_active")),
+                    "closed": bool(rec.get("closed")), "closed_at": rec.get("closed_at"), "last_event": rec.get("last_event"),
+                }
+                changed = True
+            else:
+                existing = items[sig_key]
+                merged_rep = sorted(set((existing.get("reported") or []) + (rec.get("reported") or [])))
+                if merged_rep != (existing.get("reported") or []):
+                    existing["reported"] = merged_rep
+                    changed = True
+                for flag in ("breakeven_active", "closed"):
+                    if bool(rec.get(flag)) and not existing.get(flag):
+                        existing[flag] = True
+                        changed = True
+                for field in ("closed_at", "last_event"):
+                    if rec.get(field) and rec.get(field) != existing.get(field):
+                        existing[field] = rec.get(field)
+                        changed = True
+        if changed:
+            log_data["items"] = items
+            log_data["published_count"] = max(int(log_data.get("published_count") or 0), len(items))
+            save_json_state(SIGNALS_LOG_FILE, log_data)
 
 
 # =====================================================================
@@ -458,7 +520,7 @@ def send_private_signal_dm(direction, confluence_pct, chat_id=None):
 
 
 # =====================================================================
-# КАНОНИЧЕСКАЯ ПРИВЯЗКА К СЛОТАМ
+# КАНОНИЧЕСКАЯ ПРИВЯЗКА К СЛОТАМ (С ФАЙЛОВОЙ БЛОКИРОВКОЙ)
 # =====================================================================
 
 def _brief_local_dt(now_utc=None):
@@ -473,14 +535,16 @@ def _brief_slot_key(local_dt, slot_type):
 def get_active_schedule_slot(now_utc=None):
     dt_local = _brief_local_dt(now_utc)
     date_local = dt_local.strftime("%Y-%m-%d")
-    if dt_local.hour == MORNING_SLOT_HOUR_LOCAL and MORNING_SLOT_MINUTE_LOCAL <= dt_local.minute <= min(59, MORNING_SLOT_MINUTE_LOCAL + SLOT_WINDOW_MINUTES):
+    win = max(1, min(59 - MORNING_SLOT_MINUTE_LOCAL, SLOT_WINDOW_MINUTES))
+    if dt_local.hour == MORNING_SLOT_HOUR_LOCAL and MORNING_SLOT_MINUTE_LOCAL <= dt_local.minute <= MORNING_SLOT_MINUTE_LOCAL + win:
         return "morning", f"{date_local}:morning"
-    if dt_local.hour == EVENING_SLOT_HOUR_LOCAL and EVENING_SLOT_MINUTE_LOCAL <= dt_local.minute <= min(59, EVENING_SLOT_MINUTE_LOCAL + SLOT_WINDOW_MINUTES):
+    win_e = max(1, min(59 - EVENING_SLOT_MINUTE_LOCAL, SLOT_WINDOW_MINUTES))
+    if dt_local.hour == EVENING_SLOT_HOUR_LOCAL and EVENING_SLOT_MINUTE_LOCAL <= dt_local.minute <= EVENING_SLOT_MINUTE_LOCAL + win_e:
         return ("weekly", f"{date_local}:weekly") if dt_local.weekday() == 6 else ("evening", f"{date_local}:evening")
     return None, None
 
 
-def _is_brief_slot_already_sent(slot_type, now_utc=None):
+def _is_brief_slot_already_sent_unlocked(slot_type, now_utc=None):
     slot_key = _brief_slot_key(_brief_local_dt(now_utc), slot_type)
     history = load_json_state(DIGEST_HISTORY_FILE, {})
     if isinstance(history.get(slot_key), dict) and history[slot_key].get("sent"):
@@ -495,7 +559,12 @@ def _is_brief_slot_already_sent(slot_type, now_utc=None):
     return False
 
 
-def _mark_brief_slot_sent(slot_type, now_utc=None):
+def _is_brief_slot_already_sent(slot_type, now_utc=None):
+    with _StateFileLock():
+        return _is_brief_slot_already_sent_unlocked(slot_type, now_utc=now_utc)
+
+
+def _mark_brief_slot_sent_unlocked(slot_type, now_utc=None):
     dt_utc = now_utc or datetime.now(timezone.utc)
     slot_key = _brief_slot_key(_brief_local_dt(dt_utc), slot_type)
     history = load_json_state(DIGEST_HISTORY_FILE, {})
@@ -508,54 +577,67 @@ def _mark_brief_slot_sent(slot_type, now_utc=None):
 
 
 def _is_schedule_task_claimed(task_key, now_ts):
-    slots = load_json_state(SCHEDULE_SLOTS_STATE_FILE, {})
-    entry = slots.get(task_key)
-    if isinstance(entry, dict):
-        ts_val = float(entry.get("ts") or 0.0)
-        status = str(entry.get("status") or "").lower()
-        if status == "sent" and (ts_val <= 0 or (now_ts - ts_val) < 22 * 3600):
-            return True
-        if status == "claimed" and ts_val > 0 and (now_ts - ts_val) < 900:
-            return True
-    if task_key.endswith(":tg_digest"):
-        slot_type = "weekly" if ":weekly:" in task_key else ("morning" if ":morning:" in task_key else ("evening" if ":evening:" in task_key else None))
-        if slot_type and _is_brief_slot_already_sent(slot_type, datetime.fromtimestamp(now_ts, tz=timezone.utc)):
-            return True
-    return False
+    with _StateFileLock():
+        slots = load_json_state(SCHEDULE_SLOTS_STATE_FILE, {})
+        entry = slots.get(task_key)
+        if isinstance(entry, dict):
+            ts_val = float(entry.get("ts") or 0.0)
+            status = str(entry.get("status") or "").lower()
+            if status == "sent" and (ts_val <= 0 or (now_ts - ts_val) < 22 * 3600):
+                return True
+            if status == "claimed" and ts_val > 0 and (now_ts - ts_val) < 900:
+                return True
+        if task_key.endswith(":tg_digest"):
+            slot_type = "weekly" if ":weekly:" in task_key else ("morning" if ":morning:" in task_key else ("evening" if ":evening:" in task_key else None))
+            if slot_type and _is_brief_slot_already_sent_unlocked(slot_type, datetime.fromtimestamp(now_ts, tz=timezone.utc)):
+                return True
+        return False
 
 
 def _claim_schedule_task(task_key, now_ts, meta=None):
-    if _is_schedule_task_claimed(task_key, now_ts):
-        return False
-    slots = load_json_state(SCHEDULE_SLOTS_STATE_FILE, {})
-    slots[task_key] = {"status": "claimed", "ts": float(now_ts), "run_id": os.environ.get("GITHUB_RUN_ID") or "cron", "meta": meta or {}}
-    cutoff = now_ts - (45 * 86400)
-    pruned = {k: v for k, v in slots.items() if isinstance(v, dict) and float(v.get("ts") or now_ts) >= cutoff}
-    try:
-        _write_json_atomic(SCHEDULE_SLOTS_STATE_FILE, pruned)
-    except Exception as e:
-        print(f"Failed to persist schedule slot claim ({task_key}): {e}")
-    return True
+    with _StateFileLock():
+        slots = load_json_state(SCHEDULE_SLOTS_STATE_FILE, {})
+        entry = slots.get(task_key)
+        if isinstance(entry, dict):
+            ts_val = float(entry.get("ts") or 0.0)
+            status = str(entry.get("status") or "").lower()
+            if status == "sent" and (ts_val <= 0 or (now_ts - ts_val) < 22 * 3600):
+                return False
+            if status == "claimed" and ts_val > 0 and (now_ts - ts_val) < 900:
+                return False
+        if task_key.endswith(":tg_digest"):
+            slot_type = "weekly" if ":weekly:" in task_key else ("morning" if ":morning:" in task_key else ("evening" if ":evening:" in task_key else None))
+            if slot_type and _is_brief_slot_already_sent_unlocked(slot_type, datetime.fromtimestamp(now_ts, tz=timezone.utc)):
+                return False
+        slots[task_key] = {"status": "claimed", "ts": float(now_ts), "run_id": os.environ.get("GITHUB_RUN_ID") or "cron", "meta": meta or {}}
+        cutoff = now_ts - (45 * 86400)
+        pruned = {k: v for k, v in slots.items() if isinstance(v, dict) and float(v.get("ts") or now_ts) >= cutoff}
+        try:
+            _write_json_atomic(SCHEDULE_SLOTS_STATE_FILE, pruned)
+        except Exception as e:
+            print(f"Failed to persist schedule slot claim ({task_key}): {e}")
+        return True
 
 
 def _finalize_schedule_task(task_key, now_ts, ok=True):
-    slots = load_json_state(SCHEDULE_SLOTS_STATE_FILE, {})
-    if ok:
-        cur = slots.get(task_key)
-        payload = cur if isinstance(cur, dict) else {"ts": float(now_ts), "run_id": os.environ.get("GITHUB_RUN_ID") or "cron"}
-        payload["status"] = "sent"
-        payload["finished_ts"] = float(now_ts)
-        slots[task_key] = payload
-        if task_key.endswith(":tg_digest"):
-            slot_type = "weekly" if ":weekly:" in task_key else ("morning" if ":morning:" in task_key else ("evening" if ":evening:" in task_key else None))
-            if slot_type:
-                _mark_brief_slot_sent(slot_type, datetime.fromtimestamp(now_ts, tz=timezone.utc))
-    else:
-        slots.pop(task_key, None)
-    try:
-        _write_json_atomic(SCHEDULE_SLOTS_STATE_FILE, slots)
-    except Exception:
-        pass
+    with _StateFileLock():
+        slots = load_json_state(SCHEDULE_SLOTS_STATE_FILE, {})
+        if ok:
+            cur = slots.get(task_key)
+            payload = cur if isinstance(cur, dict) else {"ts": float(now_ts), "run_id": os.environ.get("GITHUB_RUN_ID") or "cron"}
+            payload["status"] = "sent"
+            payload["finished_ts"] = float(now_ts)
+            slots[task_key] = payload
+            if task_key.endswith(":tg_digest"):
+                slot_type = "weekly" if ":weekly:" in task_key else ("morning" if ":morning:" in task_key else ("evening" if ":evening:" in task_key else None))
+                if slot_type:
+                    _mark_brief_slot_sent_unlocked(slot_type, datetime.fromtimestamp(now_ts, tz=timezone.utc))
+        else:
+            slots.pop(task_key, None)
+        try:
+            _write_json_atomic(SCHEDULE_SLOTS_STATE_FILE, slots)
+        except Exception:
+            pass
 
 
 # =====================================================================
@@ -604,33 +686,96 @@ def _inspect_live_swap_positions(tx):
     return info
 
 
+def fetch_closed_okx_24h_summary(now_ts=None):
+    """Подтягивает реальные закрытые позиции/PnL с OKX за 24ч (с fallback на аудит-лог)."""
+    ts_now = float(now_ts or datetime.now(timezone.utc).timestamp())
+    cutoff_ms = int((ts_now - 24 * 3600) * 1000)
+    summary = {"closed_count": 0, "realized_pnl": 0.0, "wins": 0, "losses": 0, "symbols": []}
+    tx = trading_exchange
+    if tx is not None:
+        try:
+            if not tx.markets:
+                tx.load_markets()
+            res = tx.privateGetAccountPositionsHistory({"instType": "SWAP", "limit": "50"})
+            rows = (res or {}).get("data") or []
+            seen_syms = []
+            for r in rows:
+                u_time = float(r.get("uTime") or r.get("cTime") or 0.0)
+                if u_time < cutoff_ms:
+                    continue
+                pnl = float(r.get("realizedPnl") or 0.0)
+                summary["closed_count"] += 1
+                summary["realized_pnl"] += pnl
+                if pnl > 0:
+                    summary["wins"] += 1
+                elif pnl < 0:
+                    summary["losses"] += 1
+                inst_id = str(r.get("instId") or "")
+                if inst_id and inst_id not in seen_syms:
+                    seen_syms.append(inst_id)
+            summary["symbols"] = seen_syms[:5]
+            return summary
+        except Exception as e:
+            print(f"OKX positions history fetch error: {e}")
+
+    # Fallback на локальный аудит-лог
+    if os.path.exists(OKX_TRADES_AUDIT_FILE):
+        try:
+            cutoff_sec = ts_now - 24 * 3600
+            seen_syms = []
+            with open(OKX_TRADES_AUDIT_FILE, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    rec = json.loads(line)
+                    if float(rec.get("ts") or 0.0) < cutoff_sec:
+                        continue
+                    if rec.get("event") == "close":
+                        pnl = float(rec.get("realized_pnl") or 0.0)
+                        summary["closed_count"] += 1
+                        summary["realized_pnl"] += pnl
+                        if pnl > 0:
+                            summary["wins"] += 1
+                        elif pnl < 0:
+                            summary["losses"] += 1
+                        sym = str(rec.get("symbol") or "")
+                        if sym and sym not in seen_syms:
+                            seen_syms.append(sym)
+            summary["symbols"] = seen_syms[:5]
+        except Exception:
+            pass
+    return summary
+
+
 def update_and_check_daily_risk_guard(equity_usd, signals_state=None, now_ts=None):
     ts = float(now_ts or datetime.now(timezone.utc).timestamp())
     day_key = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
     eq = max(0.0, float(equity_usd or 0.0))
-    state = load_json_state(DAILY_RISK_STATE_FILE, {})
-    day_rec = state.get(day_key)
-    if not isinstance(day_rec, dict) or float(day_rec.get("start_equity") or 0.0) <= 0:
-        day_rec = {"date": day_key, "start_equity": eq, "peak_equity": eq, "consecutive_sl": 0}
-    else:
-        day_rec["peak_equity"] = max(float(day_rec.get("peak_equity") or eq), eq)
-    day_start_ts = datetime.strptime(day_key, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
-    today_sl_events, last_win_ts = [], 0.0
-    for rec in (signals_state or {}).values():
-        if not isinstance(rec, dict):
-            continue
-        rep = set(rec.get("reported") or [])
-        last_ev = rec.get("last_event") if isinstance(rec.get("last_event"), dict) else {}
-        ev_ts = float(last_ev.get("ts") or rec.get("closed_at") or rec.get("published_at") or 0.0)
-        if "sl" in rep and "tp1" not in rep and "be" not in rep and ev_ts >= day_start_ts:
-            today_sl_events.append(ev_ts)
-        if ("tp1" in rep or "tp2" in rep or "tp3" in rep) and ev_ts >= day_start_ts:
-            last_win_ts = max(last_win_ts, ev_ts)
-    streak = sum(1 for t in today_sl_events if t > last_win_ts)
-    day_rec["consecutive_sl"] = streak
-    state[day_key] = day_rec
-    cutoff_day = datetime.fromtimestamp(ts - 14 * 86400, tz=timezone.utc).strftime("%Y-%m-%d")
-    _write_json_atomic(DAILY_RISK_STATE_FILE, {k: v for k, v in state.items() if k >= cutoff_day})
+    with _StateFileLock():
+        state = load_json_state(DAILY_RISK_STATE_FILE, {})
+        day_rec = state.get(day_key)
+        if not isinstance(day_rec, dict) or float(day_rec.get("start_equity") or 0.0) <= 0:
+            day_rec = {"date": day_key, "start_equity": eq, "peak_equity": eq, "consecutive_sl": 0}
+        else:
+            day_rec["peak_equity"] = max(float(day_rec.get("peak_equity") or eq), eq)
+        day_start_ts = datetime.strptime(day_key, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
+        today_sl_events, last_win_ts = [], 0.0
+        for rec in (signals_state or {}).values():
+            if not isinstance(rec, dict):
+                continue
+            rep = set(rec.get("reported") or [])
+            last_ev = rec.get("last_event") if isinstance(rec.get("last_event"), dict) else {}
+            ev_ts = float(last_ev.get("ts") or rec.get("closed_at") or rec.get("published_at") or 0.0)
+            if "sl" in rep and "tp1" not in rep and "be" not in rep and ev_ts >= day_start_ts:
+                today_sl_events.append(ev_ts)
+            if ("tp1" in rep or "tp2" in rep or "tp3" in rep) and ev_ts >= day_start_ts:
+                last_win_ts = max(last_win_ts, ev_ts)
+        streak = sum(1 for t in today_sl_events if t > last_win_ts)
+        day_rec["consecutive_sl"] = streak
+        state[day_key] = day_rec
+        cutoff_day = datetime.fromtimestamp(ts - 14 * 86400, tz=timezone.utc).strftime("%Y-%m-%d")
+        _write_json_atomic(DAILY_RISK_STATE_FILE, {k: v for k, v in state.items() if k >= cutoff_day})
     start_eq = float(day_rec.get("start_equity") or eq)
     daily_dd_pct = ((start_eq - eq) / start_eq * 100.0) if start_eq > 0 and eq < start_eq else 0.0
     if daily_dd_pct >= float(OKX_MAX_DAILY_LOSS_PCT):
@@ -770,6 +915,7 @@ def _mark_trade_closed_if_flat(tx, trade_rec, symbol):
     _purge_okx_algos_for_symbol(tx, symbol, cancel_sl=True, cancel_tp=True)
     trade_rec["remaining_contracts"] = 0.0
     trade_rec["closed_on_okx"] = True
+    append_okx_audit_event("close", {"symbol": symbol, "direction": trade_rec.get("direction"), "entry_price": trade_rec.get("entry_price")})
     return trade_rec
 
 
@@ -1299,13 +1445,15 @@ def execute_okx_entry_for_signal(sig, markets=None, signals_state=None):
             _emergency_close_unprotected_position(tx, symbol, direction, filled_amt)
             return None
         tp_orders = _place_initial_tp_orders_for_trade(tx, symbol, direction, filled_amt, tp1, tp2, tp3)
-        return {
+        trade_rec = {
             "enabled": True, "symbol": symbol, "direction": direction, "margin_usd": margin_usd, "leverage": leverage,
             "entry_order_id": (order or {}).get("id"), "entry_price": avg_px, "sl_price": safe_entry_sl,
             "initial_contracts": filled_amt, "remaining_contracts": filled_amt, "sl_order_id": sl_order_id,
             "tp1_order_id": tp_orders.get("tp1_order_id"), "tp2_order_id": tp_orders.get("tp2_order_id"), "tp3_order_id": tp_orders.get("tp3_order_id"),
             "be_stop_price": None, "tp1_taken": False, "tp2_taken": False, "closed_on_okx": False,
         }
+        append_okx_audit_event("open", {"symbol": symbol, "direction": direction, "entry_price": avg_px, "contracts": filled_amt, "leverage": leverage, "margin_usd": margin_usd})
+        return trade_rec
     except Exception as e:
         print(f"OKX entry execution failed for {symbol}: {e}")
         return None
@@ -1367,7 +1515,8 @@ def save_json_state(path, data):
         if path == SIGNALS_STATE_FILE and isinstance(data, dict):
             now_ts = datetime.now(timezone.utc).timestamp()
             data = {k: (normalize_signal_record(v, now_ts=now_ts) if isinstance(v, dict) else v) for k, v in data.items()}
-        _write_json_atomic(path, data)
+        with _StateFileLock():
+            _write_json_atomic(path, data)
     except Exception as e:
         print(f"Failed to save state {path}: {e}")
 
@@ -1483,7 +1632,6 @@ def is_trading_hour_allowed(now_utc=None):
 
 
 def fetch_btc_regime_explicit():
-    """Явный фильтр режима BTC для защиты мульти-монетных альт-входов."""
     try:
         ohlcv = exchange.fetch_ohlcv(BTC_FILTER_SYMBOL, timeframe=TIMEFRAME, limit=30)
         if not ohlcv or len(ohlcv) < 10:
@@ -1733,11 +1881,12 @@ def dispatch_x_draft_to_telegram(tweet_text, context_label="DAILY 24H RECAP"):
 
 def _has_meaningful_recap_reason(summary, scanned_cache=None):
     total = int((summary or {}).get("total") or 0)
+    okx_closed = int((summary or {}).get("okx_closed_24h") or 0)
     events = sum(int((summary or {}).get(k) or 0) for k in ("tp1", "tp2", "tp3", "be", "sl"))
     btc_chg = abs(float((summary or {}).get("btc_chg") or 0.0))
     eth_chg = abs(float((summary or {}).get("eth_chg") or 0.0))
     max_vol = max([float(x.get("vol_ratio") or 0.0) for x in (scanned_cache or []) if isinstance(x, dict)] or [0.0])
-    return total > 0 or events > 0 or btc_chg >= 2.0 or eth_chg >= 2.5 or max_vol >= 2.5
+    return total > 0 or okx_closed > 0 or events > 0 or btc_chg >= 2.0 or eth_chg >= 2.5 or max_vol >= 2.5
 
 
 def build_x_daily_recap_tweet(tickers, signals_state, scanned_cache=None, summary=None):
@@ -1859,7 +2008,7 @@ def render_tiktok_video_isolated(slides_spec, video_path="tiktok_reel.mp4", char
 
 
 # =====================================================================
-# ЕДИНАЯ СТАТИСТИКА И ОТЧЁТЫ В TELEGRAM
+# ЕДИНАЯ СТАТИСТИКА И ОТЧЁТЫ В TELEGRAM (С УЧЁТОМ OKX)
 # =====================================================================
 
 def _extract_record_event_ts(rec):
@@ -1951,6 +2100,7 @@ def _calc_honest_deal_move_pct(rec):
 def collect_24h_honest_deal_summary(signals_state, scanned_cache=None, tickers=None):
     pub_24h, _ = _collect_window_signal_records(signals_state, window_hours=24)
     stats_24h = collect_published_signal_stats(signals_state, window_hours=24)
+    okx_24h = fetch_closed_okx_24h_summary()
     open_cnt = sum(1 for r in pub_24h if not bool(r.get("closed")))
     top_deals, net_sum = [], 0.0
     for rec in pub_24h:
@@ -1963,7 +2113,7 @@ def collect_24h_honest_deal_summary(signals_state, scanned_cache=None, tickers=N
     max_vol_str = f"${vol_spikes[0][0]} x{vol_spikes[0][1]:.1f}" if vol_spikes else "x1.5+"
     btc_chg = float(((tickers or {}).get("BTC/USDT:USDT") or {}).get("percentage") or 0.0)
     eth_chg = float(((tickers or {}).get("ETH/USDT:USDT") or {}).get("percentage") or 0.0)
-    chart_file = "tt_recap_chart.png"
+    chart_file = _state_path("tt_recap_chart.png")
     chart_built = False
     cache_by_sym = {str(x["symbol"]): x["df"] for x in (scanned_cache or []) if isinstance(x, dict) and x.get("symbol") and x.get("df") is not None}
     if cache_by_sym:
@@ -1974,6 +2124,10 @@ def collect_24h_honest_deal_summary(signals_state, scanned_cache=None, tickers=N
         **stats_24h, "open": open_cnt, "net_pct_sum": net_sum, "top_deals": top_deals[:3],
         "btc_chg": btc_chg, "eth_chg": eth_chg, "max_vol_str": max_vol_str,
         "chart_path": chart_file if chart_built else None,
+        "okx_closed_24h": int(okx_24h.get("closed_count") or 0),
+        "okx_pnl_24h": float(okx_24h.get("realized_pnl") or 0.0),
+        "okx_wins_24h": int(okx_24h.get("wins") or 0),
+        "okx_losses_24h": int(okx_24h.get("losses") or 0),
     }
 
 
@@ -1989,7 +2143,7 @@ def generate_daily_deals_recap_reel(summary, scanned_cache=None):
         {"kicker": "СЕТАПЫ", "big_stat": f"{summary.get('net_pct_sum', 0.0):+.1f}%", "headline": "Отработка уровней", "bullets": [f"${d['sym']} {d['pct']:+.1f}% ({d['stage']})" for d in top_deals] or ["Ждём чистый вход"], "voiceover": (f"Лучший ход: {top_deals[0]['sym']} {top_deals[0]['pct']:+.1f}%." if top_deals else "Рынок в отборе, без лишних входов."), "show_chart": bool(summary.get("chart_path")), "is_bull": float(summary.get("net_pct_sum") or 0.0) >= 0},
         {"kicker": "ИТОГ", "big_stat": f"{total} SIG", "headline": f"TP1 {tp1} · BE {be} · SL {sl}", "bullets": [f"Канал: {tg_short}", "Стоп в БУ после TP1"], "voiceover": f"За сутки {total} сигналов, стопов {sl}. Все апдейты в Telegram.", "is_bull": sl == 0},
     ]
-    video_path, caption_path = "tiktok_reel.mp4", "tiktok_caption.txt"
+    video_path, caption_path = _state_path("tiktok_reel.mp4"), _state_path("tiktok_caption.txt")
     try:
         if not render_tiktok_video_isolated(slides, video_path=video_path, chart_path=summary.get("chart_path")):
             return False
@@ -2074,7 +2228,7 @@ def post_channel_message(text, reply_to_message_id=None):
         return _ErrResp()
 
 
-def send_telegram_signal(symbol, direction, entry, tp1, tp2, tp3, sl, vol_ratio, rsi_val, adx_val, htf_text, binance_coins, bybit_coins, mexc_coins, okx_coins=None, rotation_idx=0, exec_meta=None):
+def send_telegram_signal(symbol, direction, entry, tp1, tp2, tp3, sl, vol_ratio, rsi_val, adx_val, htf_text, binance_coins, bybit_coins, mexc_coins, okx_coins=None, rotation_idx=0, exec_meta=None, chart_path="chart.png"):
     clean_symbol = symbol.split("/")[0].upper()
     emoji = "🟢" if direction == "LONG" else "🔴"
     exec_line = f"⚙️ <b>OKX:</b> {int(exec_meta['leverage'])}x | <code>${float(exec_meta['margin_usd']):.2f}</code>\n" if isinstance(exec_meta, dict) and exec_meta.get("leverage") else ""
@@ -2092,7 +2246,7 @@ def send_telegram_signal(symbol, direction, entry, tp1, tp2, tp3, sl, vol_ratio,
     markup = build_compact_signal_buttons(clean_symbol, binance_coins, bybit_coins, mexc_coins, okx_coins=okx_coins, rotation_idx=rotation_idx)
     if markup:
         payload["reply_markup"] = json.dumps(markup)
-    r = http_request_with_retry("POST", f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendPhoto", data=payload, file_factory=lambda: {"photo": open("chart.png", "rb")}, timeout=25)
+    r = http_request_with_retry("POST", f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendPhoto", data=payload, file_factory=lambda: {"photo": open(chart_path, "rb")}, timeout=25)
     if not r.ok:
         return None
     msg_id = ((r.json() or {}).get("result") or {}).get("message_id")
@@ -2128,6 +2282,7 @@ def send_scheduled_digests(tickers, signals_state=None, slot_type=None, slot_id=
     s_24h = collect_published_signal_stats(signals_state or {}, window_hours=24)
     s_7d = collect_published_signal_stats(signals_state or {}, window_hours=24 * 7)
     s_30d = collect_published_signal_stats(signals_state or {}, window_hours=24 * 30)
+    okx_24h = fetch_closed_okx_24h_summary(now_ts=now_ts)
 
     dt_local = _brief_local_dt(now_utc)
     tz_sign = "+" if BRIEF_TZ_OFFSET_HOURS >= 0 else ""
@@ -2136,7 +2291,11 @@ def send_scheduled_digests(tickers, signals_state=None, slot_type=None, slot_id=
         f"🎯 <b>24h ({s_24h['total']} sig):</b> TP1 {s_24h['tp1']} · TP2 {s_24h['tp2']} · TP3 {s_24h['tp3']} · BE {s_24h['be']} · SL {s_24h['sl']}{_format_compact_tail_stats(s_7d, s_30d)}"
         if s_24h["total"] > 0 else f"🎯 <b>24h:</b> 0 sig{_format_compact_tail_stats(s_7d, s_30d)}"
     )
-    text = f"<b>{header}</b>\n\n₿ BTC <code>${fmt_price(btc_price)}</code> ({btc_chg:+.2f}%)\nΞ ETH <code>${fmt_price(eth_price)}</code> ({eth_chg:+.2f}%)\n\n{sig_block}"
+    okx_line = ""
+    if int(okx_24h.get("closed_count") or 0) > 0:
+        pnl_v = float(okx_24h.get("realized_pnl") or 0.0)
+        okx_line = f"\n🏦 <b>OKX 24h:</b> {okx_24h['closed_count']} closed (W {okx_24h['wins']} / L {okx_24h['losses']}) | PnL <code>{pnl_v:+.2f} USDT</code>"
+    text = f"<b>{header}</b>\n\n₿ BTC <code>${fmt_price(btc_price)}</code> ({btc_chg:+.2f}%)\nΞ ETH <code>${fmt_price(eth_price)}</code> ({eth_chg:+.2f}%)\n\n{sig_block}{okx_line}"
     r = post_channel_message(text)
     _finalize_schedule_task(task_key, now_ts, ok=bool(r.ok))
     return bool(r.ok), False
@@ -2215,6 +2374,7 @@ def main():
         _sync_signals_log_outcomes(signals_state)
 
         live_open_symbols = _get_live_open_symbols(trading_exchange) if trading_exchange is not None else set()
+        attempted_symbols_this_run = set()
 
         binance_coins = get_binance_coins()
         bybit_coins = get_bybit_coins(binance_coins)
@@ -2240,7 +2400,7 @@ def main():
 
         btc_regime, btc_move = fetch_btc_regime_explicit()
         hour_allowed = is_trading_hour_allowed(now_utc)
-        print(f"BTC regime: {btc_regime} ({btc_move:+.2f}%) | hour_allowed={hour_allowed} | scanned={len(scanned_cache)}")
+        print(f"BTC regime: {btc_regime} ({btc_move:+.2f}%) | hour_allowed={hour_allowed} | scanned={len(scanned_cache)} | state_dir={BOT_STATE_DIR}")
 
         candidate_signals.sort(key=calc_signal_quality_score, reverse=True)
         signals_sent = 0
@@ -2249,6 +2409,8 @@ def main():
                 if signals_sent >= MAX_SIGNALS_PER_RUN:
                     break
                 sym, direction = cand["symbol"], cand["direction"]
+                if sym in attempted_symbols_this_run:
+                    continue
                 if not is_btc_regime_compatible(direction, btc_regime):
                     print(f"Skipping {sym} ({direction}): incompatible with {btc_regime}.")
                     continue
@@ -2263,6 +2425,8 @@ def main():
                 if sig_key in signals_state or has_active_position_for_symbol(signals_state, sym, live_open_symbols, sent_events, direction):
                     continue
 
+                attempted_symbols_this_run.add(sym)
+
                 # 1) Сначала исполняем ордер на OKX
                 okx_trade = execute_okx_entry_for_signal(cand, markets=markets, signals_state=signals_state)
                 if trading_exchange is not None and not okx_trade and not ALLOW_SIGNAL_WITHOUT_OKX_FILL:
@@ -2270,13 +2434,14 @@ def main():
                     continue
 
                 exec_meta = {"leverage": okx_trade["leverage"], "margin_usd": okx_trade["margin_usd"]} if isinstance(okx_trade, dict) else None
-                generate_chart(cand["df"], sym, cand["entry"], cand["tp1"], cand["tp2"], cand["tp3"], cand["sl"])
+                chart_file = _state_path("chart.png")
+                generate_chart(cand["df"], sym, cand["entry"], cand["tp1"], cand["tp2"], cand["tp3"], cand["sl"], filename=chart_file)
 
                 # 2) Только после подтверждённого входа шлём сигнал в канал и DM
                 msg_id = send_telegram_signal(
                     sym, direction, cand["entry"], cand["tp1"], cand["tp2"], cand["tp3"], cand["sl"],
                     cand["vol_ratio"], cand["rsi"], cand["adx"], cand["htf_text"],
-                    binance_coins, bybit_coins, mexc_coins, okx_coins=okx_coins, rotation_idx=signals_sent, exec_meta=exec_meta,
+                    binance_coins, bybit_coins, mexc_coins, okx_coins=okx_coins, rotation_idx=signals_sent, exec_meta=exec_meta, chart_path=chart_file,
                 )
                 if msg_id is not None:
                     confluence_pct = int(cand.get("confluence_pct") or calc_confluence_pct(cand))
