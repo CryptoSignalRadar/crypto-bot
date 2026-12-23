@@ -1232,6 +1232,30 @@ def _emergency_close_unprotected_position(tx, symbol, direction, amount):
         return False
 
 
+def _okx_algo_filled(tx, algo_id):
+    """True, если биржевой тейк с этим algoId действительно сработал."""
+    try:
+        res = tx.privateGetTradeOrderAlgo({"algoId": str(algo_id)})
+        data = (res or {}).get("data") or [{}]
+        return str(data[0].get("state") or "") in ("effective", "partially_effective")
+    except Exception as e:
+        print(f"OKX algo status error for {algo_id}: {e}")
+        return False
+
+
+def _fetch_fill_price(tx, symbol, order_id):
+    """Реальная средняя цена исполнения ордера или None."""
+    for _ in range(3):
+        try:
+            avg = float((tx.fetch_order(order_id, symbol) or {}).get("average") or 0.0)
+            if avg > 0:
+                return avg
+        except Exception as e:
+            print(f"OKX fill price error for {symbol}: {e}")
+        time.sleep(1.0)
+    return None
+
+
 def monitor_and_manage_okx_positions(signals_state, sent_events, tickers=None):
     if not isinstance(signals_state, dict) or not signals_state:
         return False
@@ -1269,39 +1293,57 @@ def monitor_and_manage_okx_positions(signals_state, sent_events, tickers=None):
         tp1_hit = ("tp1" in reported) or (cur_px is not None and tp1 > 0 and ((direction == "LONG" and cur_px >= tp1) or (direction == "SHORT" and cur_px <= tp1)))
         tp2_hit = ("tp2" in reported) or (cur_px is not None and tp2 > 0 and ((direction == "LONG" and cur_px >= tp2) or (direction == "SHORT" and cur_px <= tp2)))
         tp3_hit = ("tp3" in reported) or (cur_px is not None and tp3 > 0 and ((direction == "LONG" and cur_px >= tp3) or (direction == "SHORT" and cur_px <= tp3)))
-        if live_trade and live_qty != 0:
-            tp3_hit = False
+        # если на бирже есть тейк-ордер, верим только его статусу, а не текущей цене
+        if live_trade:
+            if tr.get("tp1_order_id") and "tp1" not in reported:
+                tp1_hit = _okx_algo_filled(tx, tr["tp1_order_id"])
+            if tr.get("tp2_order_id") and "tp2" not in reported:
+                tp2_hit = _okx_algo_filled(tx, tr["tp2_order_id"])
+            if tr.get("tp3_order_id") and "tp3" not in reported:
+                tp3_hit = _okx_algo_filled(tx, tr["tp3_order_id"])
+            if live_qty != 0:
+                tp3_hit = False
 
-        if tp1_hit and "tp1" not in reported:
+        new_tp1 = tp1_hit and "tp1" not in reported
+        new_tp2 = tp2_hit and "tp2" not in reported
+        if new_tp1:
             reported.add("tp1")
             rec["breakeven_active"] = True
-            ev_key = f"{sym}:{direction}:tp1"
-            if ev_key not in sent_events:
-                post_channel_message(f"🎯 <b>TP1</b> #{sym.split('/')[0]} ({direction}) @ <code>{fmt_price(tp1)}</code> — стоп в БУ", reply_to_message_id=msg_id)
-                sent_events[ev_key] = now_ts
             rec["last_event"] = {"event": "tp1", "ts": now_ts}
-            if tx is not None and tr and has_live and live_qty > 0:
-                be_px = calc_fee_protected_be_price(entry, direction)
-                new_sl_id = _place_stop_loss_order(tx, sym, direction, live_qty, be_px, is_breakeven=True, ref_price=cur_px or entry)
-                if new_sl_id:
-                    tr["sl_order_id"] = new_sl_id
-                    tr["be_stop_price"] = be_px
+            changed = True
+        if new_tp2:
+            reported.add("tp2")
+            rec["last_event"] = {"event": "tp2", "ts": now_ts}
             changed = True
 
-        if tp2_hit and "tp2" not in reported:
-            reported.add("tp2")
-            ev_key = f"{sym}:{direction}:tp2"
-            if ev_key not in sent_events:
-                post_channel_message(f"🚀 <b>TP2</b> #{sym.split('/')[0]} ({direction}) @ <code>{fmt_price(tp2)}</code> — трейлинг к TP1", reply_to_message_id=msg_id)
-                sent_events[ev_key] = now_ts
-            rec["last_event"] = {"event": "tp2", "ts": now_ts}
-            if tx is not None and tr and has_live and live_qty > 0 and tp1 > 0:
-                trail_px = calc_tp2_trail_stop_price(tp1, direction)
-                new_sl_id = _place_stop_loss_order(tx, sym, direction, live_qty, trail_px, is_breakeven=True, ref_price=cur_px or tp2)
+        # перенос стопа повторяется на каждом запуске, пока не получится
+        stop_moved = False
+        if tx is not None and tr and has_live and live_qty > 0 and "tp1" in reported and "tp3" not in reported:
+            if "tp2" in reported and tp1 > 0:
+                want_px = calc_tp2_trail_stop_price(tp1, direction)
+            else:
+                want_px = calc_fee_protected_be_price(entry, direction)
+            if tr.get("be_stop_price") != want_px:
+                new_sl_id = _place_stop_loss_order(tx, sym, direction, live_qty, want_px, is_breakeven=True, ref_price=cur_px or entry)
                 if new_sl_id:
                     tr["sl_order_id"] = new_sl_id
-                    tr["be_stop_price"] = trail_px
-            changed = True
+                    tr["be_stop_price"] = want_px
+                    changed = True
+            stop_moved = tr.get("be_stop_price") == want_px
+
+        if new_tp1:
+            ev_key = f"{sym}:{direction}:tp1"
+            if ev_key not in sent_events:
+                note = " — стоп в БУ" if stop_moved else ""
+                post_channel_message(f"🎯 <b>TP1</b> #{sym.split('/')[0]} ({direction}) @ <code>{fmt_price(tp1)}</code>{note}", reply_to_message_id=msg_id)
+                sent_events[ev_key] = now_ts
+
+        if new_tp2:
+            ev_key = f"{sym}:{direction}:tp2"
+            if ev_key not in sent_events:
+                note = " — трейлинг к TP1" if stop_moved else ""
+                post_channel_message(f"🚀 <b>TP2</b> #{sym.split('/')[0]} ({direction}) @ <code>{fmt_price(tp2)}</code>{note}", reply_to_message_id=msg_id)
+                sent_events[ev_key] = now_ts
 
         if tp3_hit and "tp3" not in reported:
             reported.add("tp3")
@@ -1324,7 +1366,10 @@ def monitor_and_manage_okx_positions(signals_state, sent_events, tickers=None):
             elif not live_trade and cur_px is not None and sl > 0:
                 sl_hit = (direction == "LONG" and cur_px <= sl) or (direction == "SHORT" and cur_px >= sl)
             if sl_hit:
-                ev_tag = "be" if ("tp1" in reported or rec.get("breakeven_active")) else "sl"
+                if tr and tr.get("enabled"):
+                    ev_tag = "be" if tr.get("be_stop_price") else "sl"
+                else:
+                    ev_tag = "be" if ("tp1" in reported or rec.get("breakeven_active")) else "sl"
                 reported.add(ev_tag)
                 ev_key = f"{sym}:{direction}:{ev_tag}"
                 if ev_key not in sent_events:
@@ -1445,6 +1490,13 @@ def execute_okx_entry_for_signal(sig, markets=None, signals_state=None):
         order = tx.create_order(symbol, "market", "buy" if direction == "LONG" else "sell", contracts, None, {"tdMode": OKX_MARGIN_MODE})
         avg_px = float((order or {}).get("average") or (order or {}).get("price") or entry)
         filled_amt = float((order or {}).get("filled") or contracts) or contracts
+        fill_px = _fetch_fill_price(tx, symbol, (order or {}).get("id"))
+        if fill_px:
+            avg_px = fill_px
+            # сдвигаем уровни на разницу между сигнальной и реальной ценой
+            shift = fill_px - entry
+            sl, tp1, tp2, tp3 = sl + shift, tp1 + shift, tp2 + shift, tp3 + shift
+            sig.update({"entry": fill_px, "sl": sl, "tp1": tp1, "tp2": tp2, "tp3": tp3})
         safe_entry_sl = _clamp_stop_vs_liquidation(tx, symbol, direction, sl, avg_px)
         sl_order_id = _place_stop_loss_order(tx, symbol, direction, filled_amt, safe_entry_sl, is_breakeven=False, ref_price=avg_px)
         if not sl_order_id:
