@@ -1,0 +1,25 @@
+{
+  "2026-12-23:evening:tg_digest": {
+    "status": "sent",
+    "ts": 1798052555.8104,
+    "run_id": "51413535951",
+    "meta": {
+      "slot_type": "evening"
+    },
+    "finished_ts": 1798052555.8104
+  },
+  "2026-12-23:evening:x_recap": {
+    "status": "sent",
+    "ts": 1798052556.832775,
+    "run_id": "51413535951",
+    "meta": {},
+    "finished_ts": 1798052556.832775
+  },
+  "2026-12-23:evening:tiktok_recap": {
+    "status": "sent",
+    "ts": 1798052557.175576,
+    "run_id": "51413535951",
+    "meta": {},
+    "finished_ts": 1798052557.175576
+  }
+}
