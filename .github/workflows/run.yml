@@ -98,9 +98,8 @@ jobs:
           done
 
           git fetch origin main
-          git checkout -B main origin/main
 
-          HAS_CHANGES=0
+          HAS_CHANGES=1
           for f in $STATE_FILES; do
             if [ -f "$TMP_STATE_DIR/$f" ]; then
               if [ ! -f "./$f" ] || ! cmp -s "$TMP_STATE_DIR/$f" "./$f"; then
