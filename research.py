@@ -1,241 +1,139 @@
-import io, sys, zipfile, itertools
+"""Разбор минутных колебаний: что цена делает после резкого рывка (в т.ч. на новостях).
+
+Событие: за 5 минут цена прошла >= Z обычных отклонений при объёме >= 3x.
+Считаем ход цены В СТОРОНУ рывка со следующей минуты: плюс = движение продолжается,
+минус = откат. Подходящее правило ищем на 2022-2024, а 2025-2026 смотрим один раз
+и только для него. Реальных ордеров нет.
+
+    python research.py              # настоящие данные Binance USDT-M
+    python research.py --selftest   # случайные данные (не должно пройти)
+"""
+import io, sys, zipfile
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pandas as pd
-import requests
 
-BASE = "https://data.binance.vision/data/futures/um"
-SYMBOLS = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT",
-           "DOGEUSDT", "ADAUSDT", "AVAXUSDT", "LINKUSDT", "LTCUSDT"]
-START, END = "2022-01-01", "2026-11-30"
-PERIODS = {"train": ("2022-01-01", "2024-07-01"),
-           "check": ("2024-07-01", "2025-09-01"),
-           "final": ("2025-09-01", "2026-12-01")}
-
-COST_SIDE = 0.0005 + 0.0003     # комиссия тейкера + проскальзывание
-FUNDING_8H = 0.0001             # фандинг всегда считаем расходом (с запасом)
-TARGET_R = 2.0
-STOP_ATR = 2.0
-RISK = 0.01                     # 1% капитала на сделку
-MAX_OPEN = 4
-
-# k - окно часов, m - сила движения в ATR, d - падение OI, h - макс. часов в сделке
-GRID = [dict(k=k, m=m, d=d, h=h) for k, m, d, h in
-        itertools.product([4, 12], [1.5, 2.5], [0.03, 0.06], [24, 72])]
+BASE = "https://data.binance.vision/data/futures/um/monthly/klines"
+SYMBOLS = "BTCUSDT ETHUSDT SOLUSDT BNBUSDT XRPUSDT DOGEUSDT ADAUSDT AVAXUSDT LINKUSDT LTCUSDT".split()
+START, SPLIT, END = "2022-01", "2025-01-01", "2026-11"
+Z_LEVELS = [5, 8]
+HORIZONS = [5, 15, 60, 240]     # минут в сделке
+COOLDOWN = 240                  # минут между событиями по одной монете
+COST = 2 * (0.0005 + 0.0005)    # вход и выход: комиссия + повышенное проскальзывание на рывке
 
 
-# ---------------------------------------------------------------- данные
-def fetch_csv(url, session):
+def fetch(url, session):
     for attempt in range(4):
         try:
-            r = session.get(url, timeout=60)
+            r = session.get(url, timeout=120)
             if r.status_code == 404:
                 return None
             r.raise_for_status()
             z = zipfile.ZipFile(io.BytesIO(r.content))
-            return z.read(z.namelist()[0]).decode()
+            data = z.read(z.namelist()[0])
+            d = pd.read_csv(io.BytesIO(data), header=None, skiprows=0 if data[:1].isdigit() else 1,
+                            usecols=[0, 1, 4, 5])
+            d.columns = ["ts", "open", "close", "vol"]
+            return d
         except Exception:
             if attempt == 3:
                 raise
 
 
-def parse_klines(text):
-    skip = 0 if text[0].isdigit() else 1
-    df = pd.read_csv(io.StringIO(text), header=None, skiprows=skip).iloc[:, :5]
-    df.columns = ["ts", "open", "high", "low", "close"]
-    unit = "us" if df.ts.iloc[0] > 1e14 else "ms"
-    df["ts"] = pd.to_datetime(df.ts, unit=unit).astype("datetime64[ns]")
-    return df
-
-
 def load(symbol):
+    import requests
     s = requests.Session()
     months = pd.period_range(START, END, freq="M")
-    days = pd.date_range(START, END, freq="D")
-    with ThreadPoolExecutor(16) as ex:
-        kl = list(ex.map(lambda m: fetch_csv(
-            f"{BASE}/monthly/klines/{symbol}/1h/{symbol}-1h-{m}.zip", s), months))
-        mt = list(ex.map(lambda d: fetch_csv(
-            f"{BASE}/daily/metrics/{symbol}/{symbol}-metrics-{d:%Y-%m-%d}.zip", s), days))
-    k = pd.concat([parse_klines(t) for t in kl if t], ignore_index=True)
-    m = pd.concat([pd.read_csv(io.StringIO(t), usecols=["create_time", "sum_open_interest"])
-                   for t in mt if t], ignore_index=True)
-    print(f"{symbol}: свечей {len(k)}, дней с OI {sum(1 for t in mt if t)}/{len(days)}")
-    return merge(k, m)
+    with ThreadPoolExecutor(8) as ex:
+        parts = list(ex.map(lambda m: fetch(f"{BASE}/{symbol}/1m/{symbol}-1m-{m}.zip", s), months))
+    d = pd.concat([p for p in parts if p is not None], ignore_index=True)
+    d["ts"] = pd.to_datetime(d.ts, unit="us" if d.ts.iloc[0] > 1e14 else "ms")
+    print(f"{symbol}: минутных свечей {len(d)}", flush=True)
+    return d
 
 
-def merge(k, m):
-    m = m.rename(columns={"sum_open_interest": "oi"})
-    m["t"] = pd.to_datetime(m.create_time).astype("datetime64[ns]")
-    m = m[m.oi > 0].sort_values("t")
-    k = k.sort_values("ts").drop_duplicates("ts").copy()
-    k["ts"] = k.ts.astype("datetime64[ns]")
-    # OI берём не позже чем за 5 минут до закрытия свечи (без заглядывания вперёд)
-    k["t"] = k.ts + pd.Timedelta(minutes=55)
-    out = pd.merge_asof(k, m[["t", "oi"]], on="t", direction="backward",
-                        tolerance=pd.Timedelta(minutes=30))
-    return out.drop(columns="t").reset_index(drop=True)
-
-
-# ---------------------------------------------------------------- стратегия
-def prepare(df):
-    prev = df.close.shift()
-    tr = pd.concat([df.high - df.low, (df.high - prev).abs(), (df.low - prev).abs()], axis=1).max(axis=1)
-    a = {c: df[c].to_numpy() for c in ["ts", "open", "high", "low", "close"]}
-    a["atr"] = tr.rolling(48).mean().to_numpy()
-    for k in {p["k"] for p in GRID}:
-        a[f"move{k}"] = ((df.close - df.close.shift(k)) / (tr.rolling(48).mean() * np.sqrt(k))).to_numpy()
-        a[f"oi{k}"] = (df.oi / df.oi.shift(k) - 1).to_numpy()
-    return a
-
-
-def signals(a, p):
-    k = p["k"]
-    flush = a[f"oi{k}"] <= -p["d"]
-    side = np.zeros(len(flush), dtype=int)
-    side[flush & (a[f"move{k}"] <= -p["m"])] = -1
-    side[flush & (a[f"move{k}"] >= p["m"])] = 1
-    return side
-
-
-def simulate(a, i, side, p):
-    """Вход по открытию следующей свечи. Возвращает (R, индекс выхода) или None."""
-    e = i + 1
-    if e + p["h"] >= len(a["open"]) or not np.isfinite(a["atr"][i]):
-        return None
-    entry, atr = a["open"][e], a["atr"][i]
-    dist = STOP_ATR * atr
-    stop = entry - side * dist
-    target = entry + side * TARGET_R * dist
-    exit_price, j = None, e
-    for j in range(e, e + p["h"]):
-        o, h, l = a["open"][j], a["high"][j], a["low"][j]
-        if (l <= stop) if side == 1 else (h >= stop):     # стоп проверяем первым
-            exit_price = min(o, stop) if side == 1 else max(o, stop)
-            break
-        if (h >= target) if side == 1 else (l <= target):
-            exit_price = target
-            break
-    if exit_price is None:
-        exit_price = a["close"][j]
-    hours = j - e + 1
-    cost = entry * (2 * COST_SIDE + FUNDING_8H * hours / 8)
-    return (side * (exit_price - entry) - cost) / dist, j
-
-
-def backtest(data, p):
-    trades = []
-    for sym, a in data.items():
-        side, busy = signals(a, p), -1
-        for i in np.flatnonzero(side):
-            if i <= busy:
-                continue
-            res = simulate(a, i, side[i], p)
-            if res is None:
-                continue
-            r, j = res
-            busy = j
-            trades.append((a["ts"][i + 1], a["ts"][j] + np.timedelta64(1, "h"), sym, side[i], r))
-    t = pd.DataFrame(trades, columns=["entry", "exit", "sym", "side", "r"])
-    return t.sort_values(["entry", "sym"]).reset_index(drop=True)
-
-
-def portfolio(t):
-    """Не больше MAX_OPEN сделок сразу."""
-    open_exits, keep = [], []
-    for row in t.itertuples():
-        open_exits = [x for x in open_exits if x > row.entry]
-        keep.append(len(open_exits) < MAX_OPEN)
-        if keep[-1]:
-            open_exits.append(row.exit)
-    return t[np.array(keep, dtype=bool)]
-
-
-def stats(t, period):
-    a, b = (pd.Timestamp(x) for x in PERIODS[period])
-    t = portfolio(t[(t.entry >= a) & (t.entry < b)])
-    if len(t) < 10:
-        return dict(n=len(t), mean=0, pf=0, t=0, dd=0, growth=0)
-    r = t.r.to_numpy()
-    eq = np.cumprod(1 + RISK * t.sort_values("exit").r.to_numpy())
-    peak = np.maximum.accumulate(np.maximum(eq, 1))
-    # сделки одной недели зависимы (рынок падает весь сразу) -> t-статистика по неделям
-    w = t.groupby(t.entry.dt.to_period("W")).r.agg(["sum", "count"])
-    resid = w["sum"] - r.mean() * w["count"]
-    se = np.sqrt((resid ** 2).sum()) / len(r)
-    loss = -r[r < 0].sum()
-    return dict(n=len(r), mean=r.mean(), pf=r[r > 0].sum() / loss if loss else 99,
-                t=r.mean() / se if se else 0, dd=(1 - eq / peak).max(), growth=eq[-1] - 1)
-
-
-def random_benchmark(data, p, t, period, runs=200):
-    """Те же монеты, направления и выходы, но моменты входа случайные."""
-    a_, b_ = (np.datetime64(x) for x in PERIODS[period])
-    sel = t[(t.entry >= a_) & (t.entry < b_)]
-    rng = np.random.default_rng(1)
-    means = []
-    for _ in range(runs):
-        rs = []
-        for (sym, side), g in sel.groupby(["sym", "side"]):
-            a = data[sym]
-            idx = np.flatnonzero((a["ts"] >= a_) & (a["ts"] < b_))
-            for i in rng.choice(idx, len(g)):
-                res = simulate(a, i, side, p)
-                if res:
-                    rs.append(res[0])
-        means.append(np.mean(rs))
-    return np.percentile(means, 95)
-
-
-def show(s):
-    return (f"сделок {s['n']:4d} | средняя {s['mean']:+.3f}R | PF {s['pf']:.2f} | "
-            f"t {s['t']:+.2f} | просадка {s['dd']:.1%} | капитал {s['growth']:+.1%}")
-
-
-def research(data):
+def events(d, symbol):
+    # полная минутная сетка: пропуски в данных не должны сдвигать время
+    d = d.drop_duplicates("ts").set_index("ts").sort_index().asfreq("min")
+    close, opn = d.close, d.open.to_numpy()
+    r5 = close / close.shift(5) - 1
+    sigma = r5.rolling(1440, min_periods=1000).std().shift(5)       # только прошлое
+    vol5 = d.vol.rolling(5).sum()
+    normal = d.vol.rolling(1440, min_periods=1000).mean().shift(5) * 5
+    z, spike = (r5 / sigma).to_numpy(), (vol5 >= 3 * normal).to_numpy()
     rows = []
-    for p in GRID:
-        t = backtest(data, p)
-        tr, ch = stats(t, "train"), stats(t, "check")
-        rows.append((p, t, tr, ch))
-        print(p, "\n   train:", show(tr), "\n   check:", show(ch))
-    ok = [x for x in rows if x[2]["n"] >= 100 and x[3]["n"] >= 40
-          and x[2]["mean"] > 0 and x[3]["mean"] > 0]
-    print(f"\nПлюс на train и check при достаточном числе сделок (>=100 и >=40): {len(ok)} из {len(GRID)}")
-    if not ok:
-        print("ИТОГ: НЕ ПРОЙДЕНО (нет кандидата). Final не открывался.")
+    for level in Z_LEVELS:
+        last = -COOLDOWN
+        for i in np.flatnonzero(spike & (np.abs(z) >= level)):
+            if i - last < COOLDOWN or i + 1 + max(HORIZONS) >= len(d):
+                continue
+            last = i
+            side = 1 if z[i] > 0 else -1
+            entry = opn[i + 1]
+            for h in HORIZONS:
+                ret = side * (opn[i + 1 + h] / entry - 1)
+                if np.isfinite(ret):
+                    rows.append((symbol, d.index[i], level, "рост" if side > 0 else "падение", h, ret))
+    return pd.DataFrame(rows, columns=["sym", "time", "z", "move", "h", "ret"])
+
+
+def tstat(x, days):
+    """t-статистика по дням: в один день монеты двигаются вместе."""
+    n, mean = len(x), x.mean()
+    g = pd.DataFrame(dict(x=x.to_numpy() - mean, d=days.to_numpy())).groupby("d").x.sum()
+    se = np.sqrt((g ** 2).sum()) / n
+    return mean / se if se > 0 else 0.0
+
+
+def analyze(ev):
+    old, new = ev[ev.time < SPLIT], ev[ev.time >= SPLIT]
+    print(f"\n2022-2024. Ход в сторону рывка, до издержек (издержки {COST:.2%}):")
+    found = []
+    for key, g in old.groupby(["z", "move", "h"]):
+        mean, t = g.ret.mean(), tstat(g.ret, g.time.dt.date)
+        way = 1 if mean > 0 else -1             # по рывку или против
+        net = way * mean - COST
+        print(f"  Z>={key[0]} {key[1]:8s} {key[2]:3d} мин: событий {len(g):5d} | {mean:+.3%} | "
+              f"t {t:+.2f} | после издержек {net:+.3%} ({'по рывку' if way > 0 else 'против'})")
+        if len(g) >= 150 and net > 0 and abs(t) >= 3:
+            found.append((net, key, way))
+    if not found:
+        print("\nИТОГ: НЕ НАЙДЕНО правила, которое покрывает издержки. 2025-2026 не открывались.")
         return False
-    p, t, tr, ch = max(ok, key=lambda x: min(x[2]["t"], x[3]["t"]))
-    f = stats(t, "final")
-    rnd = random_benchmark(data, p, t, "final")
-    print(f"\nВыбран: {p}\nFINAL: {show(f)}\nСлучайные входы (95-й процентиль): {rnd:+.3f}R")
-    checks = {"сделок >= 60": f["n"] >= 60, "средняя > 0": f["mean"] > 0,
-              "PF >= 1.2": f["pf"] >= 1.2, "t >= 1.65": f["t"] >= 1.65,
-              "просадка <= 20%": f["dd"] <= 0.20, "лучше случайных входов": f["mean"] > rnd}
-    for name, v in checks.items():
-        print(f"  [{'OK' if v else '--'}] {name}")
-    passed = all(checks.values())
-    print("ИТОГ:", "ПРОЙДЕНО" if passed else "НЕ ПРОЙДЕНО")
+    net, key, way = max(found)
+    g = new[(new.z == key[0]) & (new.move == key[1]) & (new.h == key[2])]
+    if len(g) < 50:
+        print(f"\nИТОГ: НЕ ПОДТВЕРЖДЕНО, в 2025-2026 всего {len(g)} событий")
+        return False
+    res = way * g.ret - COST
+    t = tstat(res, g.time.dt.date)
+    print(f"\nВыбрано: Z>={key[0]}, после рывка ({key[1]}) {'по' if way > 0 else 'против'} движению, {key[2]} мин")
+    print(f"2025-2026: сделок {len(res)} | средняя после издержек {res.mean():+.3%} | "
+          f"прибыльных {(res > 0).mean():.0%} | t {t:+.2f} | худшая {res.min():+.1%}")
+    passed = res.mean() > 0 and t >= 2
+    print("ИТОГ:", "ПОДТВЕРЖДЕНО" if passed else "НЕ ПОДТВЕРЖДЕНО")
     return passed
 
 
-def synthetic(seed):
+def synthetic(seed, plant=0.0):
     rng = np.random.default_rng(seed)
-    ts = pd.date_range(START, END, freq="h")
+    ts = pd.date_range(START, "2026-11-30 23:59", freq="min")
     n = len(ts)
-    close = 100 * np.exp(np.cumsum(rng.standard_t(4, n) * 0.006))
-    op = np.r_[100, close[:-1]]
-    k = pd.DataFrame(dict(ts=ts, open=op, close=close,
-                          high=np.maximum(op, close) * (1 + abs(rng.normal(0, 0.003, n))),
-                          low=np.minimum(op, close) * (1 - abs(rng.normal(0, 0.003, n)))))
-    oi = 1e6 * np.exp(np.cumsum(rng.standard_t(4, n) * 0.01))
-    m = pd.DataFrame(dict(create_time=ts + pd.Timedelta(minutes=50), sum_open_interest=oi))
-    return merge(k, m)
+    ret = rng.normal(0, 0.0008, n)
+    vol = rng.lognormal(3, 0.3, n)
+    for i in rng.choice(np.arange(2000, n - 500), 1200, replace=False):
+        side = rng.choice([-1, 1])
+        ret[i] += side * 0.03                           # рывок целиком в одну минуту
+        vol[i] *= 40
+        ret[i + 5:i + 65] += side * plant / 60          # заложенное продолжение движения
+    close = 100 * np.exp(np.cumsum(ret))
+    return pd.DataFrame(dict(ts=ts, open=np.r_[100, close[:-1]], close=close, vol=vol))
 
 
 if __name__ == "__main__":
-    if "--selftest" in sys.argv:
-        data = {s: prepare(synthetic(n)) for n, s in enumerate(SYMBOLS)}
-    else:
-        data = {s: prepare(load(s)) for s in SYMBOLS}
-    research(data)
+    test = "--selftest" in sys.argv
+    plant = 0.008 if "--plant" in sys.argv else 0.0
+    parts = []
+    for n, s in enumerate(SYMBOLS):
+        parts.append(events(synthetic(n, plant) if test else load(s), s))
+    analyze(pd.concat(parts, ignore_index=True))
