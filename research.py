@@ -14,7 +14,8 @@ PERIODS = {"train": ("2022-01-01", "2024-07-01"),
 
 COST_SIDE = 0.0005 + 0.0003     # комиссия тейкера + проскальзывание
 FUNDING_8H = 0.0001             # фандинг всегда считаем расходом (с запасом)
-TARGET_R = 1.5
+TARGET_R = 2.0
+STOP_ATR = 2.0
 RISK = 0.01                     # 1% капитала на сделку
 MAX_OPEN = 4
 
@@ -85,8 +86,6 @@ def prepare(df):
     for k in {p["k"] for p in GRID}:
         a[f"move{k}"] = ((df.close - df.close.shift(k)) / (tr.rolling(48).mean() * np.sqrt(k))).to_numpy()
         a[f"oi{k}"] = (df.oi / df.oi.shift(k) - 1).to_numpy()
-        a[f"lo{k}"] = df.low.rolling(k).min().to_numpy()
-        a[f"hi{k}"] = df.high.rolling(k).max().to_numpy()
     return a
 
 
@@ -94,8 +93,8 @@ def signals(a, p):
     k = p["k"]
     flush = a[f"oi{k}"] <= -p["d"]
     side = np.zeros(len(flush), dtype=int)
-    side[flush & (a[f"move{k}"] <= -p["m"])] = 1
-    side[flush & (a[f"move{k}"] >= p["m"])] = -1
+    side[flush & (a[f"move{k}"] <= -p["m"])] = -1
+    side[flush & (a[f"move{k}"] >= p["m"])] = 1
     return side
 
 
@@ -104,13 +103,9 @@ def simulate(a, i, side, p):
     e = i + 1
     if e + p["h"] >= len(a["open"]) or not np.isfinite(a["atr"][i]):
         return None
-    entry, atr, k = a["open"][e], a["atr"][i], p["k"]
-    extreme = a[f"lo{k}"][i] if side == 1 else a[f"hi{k}"][i]
-    stop = extreme - side * 0.25 * atr
-    dist = side * (entry - stop)
-    if dist < atr:
-        dist = atr
-        stop = entry - side * dist
+    entry, atr = a["open"][e], a["atr"][i]
+    dist = STOP_ATR * atr
+    stop = entry - side * dist
     target = entry + side * TARGET_R * dist
     exit_price, j = None, e
     for j in range(e, e + p["h"]):
@@ -206,7 +201,7 @@ def research(data):
         print(p, "\n   train:", show(tr), "\n   check:", show(ch))
     ok = [x for x in rows if x[2]["n"] >= 100 and x[3]["n"] >= 40
           and x[2]["mean"] > 0 and x[3]["mean"] > 0]
-    print(f"\nПлюс и на train, и на check: {len(ok)} из {len(GRID)}")
+    print(f"\nПлюс на train и check при достаточном числе сделок (>=100 и >=40): {len(ok)} из {len(GRID)}")
     if not ok:
         print("ИТОГ: НЕ ПРОЙДЕНО (нет кандидата). Final не открывался.")
         return False
