@@ -1,3 +1,14 @@
+"""Стратегия из набора факторов.
+
+Для каждого часа считаются факторы и то, чем закончилась бы сделка LONG и SHORT
+(после издержек). Модель учится отличать прибыльные ситуации от убыточных.
+Обучение всегда только на прошлом (каждый квартал заново).
+Вариант выбирается на dev1+dev2, на final проверяется только ОДИН.
+
+    python factors.py              # настоящий прогон
+    python factors.py --selftest   # на случайных данных (не должен пройти)
+Нужен research.py рядом (используются издержки, расчёт сделок и критерии).
+"""
 import io, sys
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
@@ -6,6 +17,10 @@ import requests
 from sklearn.ensemble import HistGradientBoostingRegressor
 import research as R
 
+# Расширение до 30 монет: те же факторы, варианты и критерии.
+# Список составлен сегодня, то есть из монет, доживших до сегодняшнего дня.
+R.SYMBOLS = R.SYMBOLS + [c + "USDT" for c in
+             "DOT BCH UNI ATOM NEAR FIL ETC TRX XLM AAVE ALGO SAND MANA CRV COMP SNX GRT DYDX AXS THETA".split()]
 R.PERIODS.update(dev1=("2023-01-01", "2024-07-01"), dev2=("2024-07-01", "2025-09-01"))
 HOLD = 48                       # максимум часов в сделке (стоп 2 ATR, цель 2R из research.py)
 P = {"h": HOLD}
