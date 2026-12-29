@@ -317,48 +317,70 @@ def settle_pending_30m_outcomes(logs, ex, now_ts, limit=40):
     return changed
 
 
+STOPS_TO_CHECK = (0.10, 0.20, 0.50)     # убыток на стопе (с комиссиями), только для статистики
+
+
+def first_hit(ex, ts, sign):
+    """Обратная позиция: что было раньше, тейк или стоп, для каждого стопа. До 24 часов."""
+    moves = {f"{int(x * 100)}": x / (MARGIN_PCT * LEVERAGE) - FEE_MOVE for x in STOPS_TO_CHECK}
+    since, end = (ts // 60) * 60000, (ts + 86400) * 1000
+    entry, found = None, {}
+    while since < end and len(found) < len(moves):
+        bars = ex.fetch_ohlcv(SYMBOL, "1m", since=since, limit=100)   # биржа отдаёт частями
+        bars = [b for b in bars or [] if b[0] >= since]
+        if not bars:
+            break
+        for bar in bars:
+            entry = entry or float(bar[1])
+            low, high = float(bar[3]) / entry - 1, float(bar[2]) / entry - 1
+            for name, stop in moves.items():
+                if name in found:
+                    continue
+                worst, best = (low, high) if sign == 1 else (-high, -low)
+                if worst <= -stop:           # обе цели в одной свече: считаем стоп
+                    found[name] = "SL"
+                elif best >= TP_MOVE:
+                    found[name] = "TP"
+        since = int(bars[-1][0]) + 60000
+    if entry is None:
+        return None
+    return {name: found.get(name, "open") for name in moves}
+
+
 def check_tp_sl(logs, ex, now_ts, limit=40):
-    """Чем закончилась бы обратная позиция: что раньше, тейк или стоп (по минутным свечам)."""
     changed, done = False, 0
     for item in logs:
         if done >= limit:
             break
         ts = int(item.get("ts") or 0)
-        if item.get("bot") != "30m" or item.get("filtered_out") or item.get("tpsl") or ts <= 0 or now_ts < ts + 5 * 3600:
+        if item.get("bot") != "30m" or item.get("filtered_out") or item.get("grid") or ts <= 0 or now_ts < ts + 86400:
             continue
         done += 1
+        sign = -1 if str(item.get("direction") or "UP").upper() == "UP" else 1
         try:
-            bars = ex.fetch_ohlcv(SYMBOL, "1m", since=(ts // 60) * 60000, limit=300)
+            result = first_hit(ex, ts, sign)
         except Exception as e:
             print(f"[30m] tp/sl check error: {e}")
             continue
-        if not bars:
-            continue
-        entry = float(bars[0][1])
-        sign = -1 if str(item.get("direction") or "UP").upper() == "UP" else 1
-        result = "open"
-        for bar in bars:
-            high, low = float(bar[2]), float(bar[3])
-            worst, best = (low, high) if sign == 1 else (high, low)
-            if sign * (worst / entry - 1) <= -SL_MOVE:      # обе цели в одной свече: считаем стоп
-                result = "SL"
-                break
-            if sign * (best / entry - 1) >= TP_MOVE:
-                result = "TP"
-                break
-        item["tpsl"] = result
-        changed = True
+        if result:
+            item["grid"] = result
+            changed = True
     return changed
 
 
 def tpsl_line(logs):
-    res = [x["tpsl"] for x in logs if x.get("tpsl") in ("TP", "SL")]
-    if not res:
-        return "[30m] Тейк/стоп на истории: пока нет данных"
-    share = res.count("TP") / len(res)
-    result = res.count("TP") * TARGET_PCT - res.count("SL") * STOP_PCT
-    return (f"[30m] Тейк/стоп на истории: {len(res)} сделок | тейк {share:.1%} (для нуля нужно 50%) | "
-            f"в среднем за сделку {result / len(res):+.1%} депозита")
+    rows = [x for x in logs if x.get("bot") == "30m" and not x.get("filtered_out")]
+    done = [x["grid"] for x in rows if x.get("grid")]
+    lines = [f"[30m] Тейк +10% против разных стопов: посчитано {len(done)} из {len(rows)}"]
+    for stop in STOPS_TO_CHECK:
+        res = [g[f"{int(stop * 100)}"] for g in done]
+        tp, sl = res.count("TP"), res.count("SL")
+        if tp + sl == 0:
+            continue
+        lines.append(f"[30m]   стоп -{stop:.0%}: тейк {tp / (tp + sl):.1%} (для нуля нужно "
+                     f"{stop / (TARGET_PCT + stop):.1%}) | за сделку {(tp * TARGET_PCT - sl * stop) / (tp + sl):+.1%}"
+                     f" | не закрылись за сутки: {res.count('open')}")
+    return "\n".join(lines)
 
 
 def stats_line(logs):
