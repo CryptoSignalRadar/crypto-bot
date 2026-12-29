@@ -14,9 +14,12 @@ concurrency:
 jobs:
   run-btc-30m:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repo
         uses: actions/checkout@v4
+        with:
+          ref: main          # всегда свежее состояние, а не на момент постановки в очередь
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -31,6 +34,14 @@ jobs:
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           DM_CHAT_ID: ${{ secrets.DM_CHAT_ID }}
+          # ТОРГОВЛЯ: off = без ордеров, demo = демо-счёт OKX, live = РЕАЛЬНЫЕ ДЕНЬГИ
+          EVENT_TRADE_MODE: "off"
+          OKX_API_KEY: ${{ secrets.OKX_API_KEY }}
+          OKX_SECRET_KEY: ${{ secrets.OKX_SECRET_KEY }}
+          OKX_PASSPHRASE: ${{ secrets.OKX_PASSPHRASE }}
+          OKX_DEMO_API_KEY: ${{ secrets.OKX_DEMO_API_KEY }}
+          OKX_DEMO_SECRET_KEY: ${{ secrets.OKX_DEMO_SECRET_KEY }}
+          OKX_DEMO_PASSPHRASE: ${{ secrets.OKX_DEMO_PASSPHRASE }}
           MIN_CONFIDENCE_PCT: "62.0"
           MIN_VOL_RATIO: "0.95"
           MAX_VOL_RATIO: "1.95"
@@ -48,6 +59,7 @@ jobs:
         run: python btc_30m_bot.py
 
       - name: Save cooldown and signals log
+        if: always()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -56,11 +68,15 @@ jobs:
               git add "$f"
             fi
           done
-          if ! git diff --cached --quiet; then
-            git commit -m "chore: update btc 30m signal state and log"
-            for i in 1 2 3; do
-              git pull --rebase --autostash origin main && git push origin HEAD:main && break
-              echo "Push retry $i..."
-              sleep 2
-            done
+          if git diff --cached --quiet; then
+            exit 0
           fi
+          git commit -m "chore: update btc 30m signal state and log"
+          for i in 1 2 3; do
+            git pull --rebase --autostash origin main && git push origin HEAD:main && exit 0
+            git rebase --abort 2>/dev/null || true
+            echo "Push retry $i..."
+            sleep 5
+          done
+          echo "ERROR: состояние не сохранено"
+          exit 1
