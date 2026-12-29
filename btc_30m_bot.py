@@ -38,6 +38,19 @@ APPLY_SHADOW_INVERT_TO_DM = (
 PAYOUT_RATE = float(os.environ.get("EVENT_PAYOUT_RATE") or "0.80")
 MAX_LOG_ENTRIES = int(os.environ.get("MAX_LOG_ENTRIES") or "5000")
 
+# Сигнал уходит как есть, а позиция на OKX открывается в ОБРАТНУЮ сторону. off = без ордеров, demo = демо-счёт, live = реальные деньги
+EVENT_TRADE_MODE = (os.environ.get("EVENT_TRADE_MODE") or "off").strip().lower()
+SYMBOL = "BTC/USDT:USDT"
+INST_ID = "BTC-USDT-SWAP"
+LEVERAGE = 50
+MARGIN_PCT = 0.96            # весь депозит; 4% остаётся на комиссию, иначе OKX отклонит ордер
+TARGET_PCT = 0.10            # прибыльная сделка: +10% депозита после комиссий
+STOP_PCT = 0.10              # убыточная сделка: -10% депозита вместе с комиссиями
+FEE_MOVE = 0.001             # комиссии за вход и выход, в долях цены
+HOLD_SEC = 30 * 60           # горизонт для статистики сигналов; позиция по времени НЕ закрывается
+TP_MOVE = TARGET_PCT / (MARGIN_PCT * LEVERAGE) + FEE_MOVE   # движение цены до тейка
+SL_MOVE = STOP_PCT / (MARGIN_PCT * LEVERAGE) - FEE_MOVE     # движение цены до стопа
+
 STATE_FILE = ".btc_30m_state.json"
 OTHER_TF_STATE_FILE = ".btc_10m_state.json"
 SIGNALS_LOG_FILE = ".signals_log.json"
@@ -263,56 +276,201 @@ def get_30m_loss_streak(logs):
     return streak
 
 
-def settle_pending_30m_outcomes(logs, df_5m, now_ts):
-    if not logs or df_5m is None or df_5m.empty:
-        return False
-    changed = False
-    ts_series = df_5m["timestamp"].astype(int).tolist()
-    close_series = df_5m["close"].astype(float).tolist()
-    price_by_ts = dict(zip(ts_series, close_series))
-    latest_ts = int(ts_series[-1])
-    latest_px = float(close_series[-1])
+def price_at(ex, ts):
+    """Цена в момент ts (секунды): открытие минутной свечи. Биржа отдаёт миллисекунды."""
+    minute = int(ts // 60 * 60) * 1000
+    for bar in ex.fetch_ohlcv(SYMBOL, "1m", since=minute, limit=2) or []:
+        if int(bar[0]) == minute:
+            return float(bar[1])
+    return None
 
+
+def settle_pending_30m_outcomes(logs, ex, now_ts, limit=40):
+    """Считает новые и заново пересчитывает старые исходы по точному времени."""
+    changed, done = False, 0
     for item in logs:
-        if not isinstance(item, dict) or item.get("bot") != "30m":
+        if done >= limit:
+            break
+        ts = int(item.get("ts") or 0)
+        if item.get("bot") != "30m" or item.get("settle_v") == 2 or ts <= 0 or now_ts < ts + HOLD_SEC + 120:
             continue
-        norm = normalize_outcome(item.get("outcome"))
-        if norm is not None:
-            if item.get("outcome") != norm:
-                item["outcome"] = norm
-                changed = True
+        done += 1
+        try:
+            entry, exit_px = price_at(ex, ts), price_at(ex, ts + HOLD_SEC)
+        except Exception as e:
+            print(f"[30m] settle error: {e}")
             continue
-        eval_ts = int(item.get("eval_ts") or (int(item.get("ts") or 0) + 1800))
-        if now_ts < eval_ts:
+        if not entry or not exit_px:
             continue
-        entry_px = float(item.get("entry_price") or 0.0)
-        if entry_px <= 0:
-            continue
-
-        exit_px = None
-        for offset in range(0, 301, 10):
-            cand = price_by_ts.get(eval_ts - offset)
-            if cand is not None:
-                exit_px = float(cand)
-                break
-        if exit_px is None and latest_ts >= eval_ts and (now_ts - latest_ts) <= 300:
-            exit_px = latest_px
-        if exit_px is None:
-            continue
-
-        direction = str(item.get("direction") or "UP").upper()
-        is_flat = exit_px == entry_px
-        win = (direction == "UP" and exit_px > entry_px) or (direction == "DOWN" and exit_px < entry_px)
-        item["exit_price"] = round(exit_px, 2)
-        item["move_pct"] = round(((exit_px - entry_px) / entry_px) * 100.0, 4)
-        item["outcome"] = "W" if win else "L"
-        item["shadow_inv_direction"] = "DOWN" if direction == "UP" else "UP"
-        item["shadow_inv_win"] = False if is_flat else (not win)
-        item["is_flat_tie"] = is_flat
-        item["settled_ts"] = now_ts
+        up = str(item.get("direction") or "UP").upper() == "UP"
+        flat = exit_px == entry
+        win = exit_px > entry if up else exit_px < entry
+        item.update({
+            "entry_price": entry, "exit_price": exit_px,
+            "move_pct": round((exit_px / entry - 1) * 100.0, 4),
+            "outcome": "W" if win else "L",
+            "shadow_inv_direction": "DOWN" if up else "UP",
+            "shadow_inv_win": (not win) and not flat,
+            "is_flat_tie": flat, "settled_ts": now_ts, "settle_v": 2,
+        })
         changed = True
-
     return changed
+
+
+def check_tp_sl(logs, ex, now_ts, limit=40):
+    """Чем закончилась бы обратная позиция: что раньше, тейк или стоп (по минутным свечам)."""
+    changed, done = False, 0
+    for item in logs:
+        if done >= limit:
+            break
+        ts = int(item.get("ts") or 0)
+        if item.get("bot") != "30m" or item.get("filtered_out") or item.get("tpsl") or ts <= 0 or now_ts < ts + 5 * 3600:
+            continue
+        done += 1
+        try:
+            bars = ex.fetch_ohlcv(SYMBOL, "1m", since=(ts // 60) * 60000, limit=300)
+        except Exception as e:
+            print(f"[30m] tp/sl check error: {e}")
+            continue
+        if not bars:
+            continue
+        entry = float(bars[0][1])
+        sign = -1 if str(item.get("direction") or "UP").upper() == "UP" else 1
+        result = "open"
+        for bar in bars:
+            high, low = float(bar[2]), float(bar[3])
+            worst, best = (low, high) if sign == 1 else (high, low)
+            if sign * (worst / entry - 1) <= -SL_MOVE:      # обе цели в одной свече: считаем стоп
+                result = "SL"
+                break
+            if sign * (best / entry - 1) >= TP_MOVE:
+                result = "TP"
+                break
+        item["tpsl"] = result
+        changed = True
+    return changed
+
+
+def tpsl_line(logs):
+    res = [x["tpsl"] for x in logs if x.get("tpsl") in ("TP", "SL")]
+    if not res:
+        return "[30m] Тейк/стоп на истории: пока нет данных"
+    share = res.count("TP") / len(res)
+    result = res.count("TP") * TARGET_PCT - res.count("SL") * STOP_PCT
+    return (f"[30m] Тейк/стоп на истории: {len(res)} сделок | тейк {share:.1%} (для нуля нужно 50%) | "
+            f"в среднем за сделку {result / len(res):+.1%} депозита")
+
+
+def stats_line(logs):
+    rows = [x for x in logs if x.get("bot") == "30m" and not x.get("filtered_out")]
+    good = [x for x in rows if x.get("settle_v") == 2]
+    if not good:
+        return f"[30m] Пересчитано 0, ждут: {len(rows)}"
+    n = len(good)
+    wr = sum(x["outcome"] == "W" for x in good) / n
+    inv = sum(bool(x.get("shadow_inv_win")) for x in good) / n
+    return (f"[30m] Верная статистика: сигналов {n} (ждут {len(rows) - n}) | "
+            f"прямое {wr:.1%} | обратное {inv:.1%}")
+
+
+# ---------------------------------------------------------------- торговля на OKX
+def trade_client():
+    if EVENT_TRADE_MODE not in ("demo", "live"):
+        return None
+    prefix = "OKX_DEMO_" if EVENT_TRADE_MODE == "demo" else "OKX_"
+    keys = [(os.environ.get(prefix + k) or "").strip() for k in ("API_KEY", "SECRET_KEY", "PASSPHRASE")]
+    if not all(keys):
+        print(f"[30m] Нет ключей {prefix}*, торговля пропущена.")
+        return None
+    tx = ccxt.okx({"apiKey": keys[0], "secret": keys[1], "password": keys[2],
+                   "options": {"defaultType": "swap"}, "enableRateLimit": True})
+    if EVENT_TRADE_MODE == "demo":
+        tx.set_sandbox_mode(True)
+    tx.load_markets()
+    return tx
+
+
+def open_position(tx):
+    """Открытая позиция по BTC или None. Ошибка биржи поднимается наверх."""
+    for p in tx.fetch_positions([SYMBOL]) or []:
+        if p.get("symbol") == SYMBOL and abs(float(p.get("contracts") or 0)) > 0:
+            return p
+    return None
+
+
+def pending_algos(tx):
+    found = []
+    for kind in ("oco", "conditional"):
+        res = tx.privateGetTradeOrdersAlgoPending({"ordType": kind, "instId": INST_ID})
+        found += (res or {}).get("data") or []
+    return found
+
+
+def cancel_algos(tx):
+    items = [{"algoId": x["algoId"], "instId": INST_ID} for x in pending_algos(tx)]
+    if items:
+        tx.privatePostTradeCancelAlgos(items[:10])
+
+
+def close_position(tx, direction, contracts):
+    side = "sell" if direction == "LONG" else "buy"
+    tx.create_order(SYMBOL, "market", side, contracts, None, {"tdMode": "isolated", "reduceOnly": True})
+    cancel_algos(tx)
+
+
+def manage_trade(tx, trade, now_ts):
+    pos = trade.get("open")
+    if not pos:
+        return
+    live = open_position(tx)
+    if live is None:
+        cancel_algos(tx)
+        trade["open"] = None
+        print("[30m] Позиция закрыта на бирже (тейк или стоп).")
+    else:
+        print("[30m] Позиция открыта, ждём тейк или стоп.")
+
+
+def open_trade(tx, direction, trade, now_ts):
+    """direction: LONG или SHORT, то есть сторона позиции. True, если вошли."""
+    if trade.get("open"):
+        return False
+    if open_position(tx) is not None:
+        print("[30m] По BTC уже есть позиция, вход пропущен.")
+        return False
+    usdt = tx.fetch_balance({"type": "swap"}).get("USDT") or {}
+    free, total = float(usdt.get("free") or 0), float(usdt.get("total") or 0)
+    margin = total * MARGIN_PCT
+    price = float(tx.fetch_ticker(SYMBOL)["last"])
+    size = float(tx.market(SYMBOL).get("contractSize") or 0.01)
+    contracts = float(tx.amount_to_precision(SYMBOL, margin * LEVERAGE / (price * size)))
+    if contracts <= 0 or free < margin * 1.025:
+        print("[30m] Недостаточно средств для входа.")
+        return False
+    tx.set_leverage(LEVERAGE, symbol=SYMBOL, params={"mgnMode": "isolated"})
+    sign = 1 if direction == "LONG" else -1
+    tp = tx.price_to_precision(SYMBOL, price * (1 + sign * TP_MOVE))
+    sl = tx.price_to_precision(SYMBOL, price * (1 - sign * SL_MOVE))
+    # стоп и тейк уходят одним запросом вместе с ордером: позиции без стопа не бывает
+    tx.create_order(SYMBOL, "market", "buy" if sign == 1 else "sell", contracts, None, {
+        "tdMode": "isolated",
+        "attachAlgoOrds": [{"tpTriggerPx": str(tp), "tpOrdPx": "-1", "tpTriggerPxType": "last",
+                            "slTriggerPx": str(sl), "slOrdPx": "-1", "slTriggerPxType": "last"}],
+    })
+    trade["open"] = {"direction": direction, "contracts": contracts, "opened": now_ts}
+    time.sleep(2)
+    try:
+        protected = bool(pending_algos(tx))
+    except Exception as e:
+        print(f"[30m] Не удалось проверить стоп: {e}")
+        protected = False
+    if not protected and open_position(tx) is not None:
+        close_position(tx, direction, contracts)
+        trade["open"] = None
+        print("[30m] Стоп не подтверждён, позиция закрыта.")
+        return False
+    print(f"[30m] {EVENT_TRADE_MODE}: {direction} {contracts} около {price}, TP {tp}, SL {sl}")
+    return True
 
 
 def compute_30m_bias_and_confidence(df_5m, df_15m, streak_l=0):
@@ -501,6 +659,20 @@ def main():
     hour_utc = int(dt_utc.strftime("%H"))
     session_tag = get_session_tag(hour_utc)
 
+    # сначала обслуживаем открытую позицию
+    tx = None
+    try:
+        tx = trade_client()
+        if tx is not None:
+            state = load_state()
+            trade = state.get("trade") or {}
+            manage_trade(tx, trade, now_ts)
+            state["trade"] = trade
+            save_state(state)
+    except Exception as e:
+        print(f"[30m] Ошибка обслуживания позиции: {e}")
+        tx = None
+
     df_5m, src_5m = fetch_btc_ohlcv("5m", limit=240)
     df_15m, src_15m = fetch_btc_ohlcv("15m", limit=120)
     if df_5m is None or df_15m is None:
@@ -509,8 +681,13 @@ def main():
 
     with FileLock():
         logs = load_signal_logs()
-        if settle_pending_30m_outcomes(logs, df_5m, now_ts):
+        history = ccxt.okx({"options": {"defaultType": "swap"}, "enableRateLimit": True})
+        if settle_pending_30m_outcomes(logs, history, now_ts):
             save_signal_logs(logs)
+        if check_tp_sl(logs, history, now_ts):
+            save_signal_logs(logs)
+        print(stats_line(logs))
+        print(tpsl_line(logs))
         streak_l = get_30m_loss_streak(logs)
 
     direction, conf_pct, metrics = compute_30m_bias_and_confidence(df_5m, df_15m, streak_l=streak_l)
@@ -547,7 +724,7 @@ def main():
         reject_reasons.append(f"low_conf({conf_pct}<{MIN_CONFIDENCE_PCT:.0f})")
 
     inverted_dir = "DOWN" if direction == "UP" else "UP"
-    exec_direction = inverted_dir if (SHADOW_INVERT_MODE and APPLY_SHADOW_INVERT_TO_DM) else direction
+    exec_direction = direction         # в Telegram уходит сигнал как есть
 
     state = load_state()
     last_dir = state.get("last_direction")
@@ -601,12 +778,23 @@ def main():
         print(f"[30m] Cooldown active for {exec_direction} ({rem}s left), skipping duplicate.")
         return
 
-    if send_short_dm(exec_direction, conf_pct):
-        state["last_direction"] = exec_direction
-        state["last_sent_ts"] = now_ts
-        state["last_conf_pct"] = conf_pct
+    state["last_direction"] = exec_direction
+    state["last_sent_ts"] = now_ts
+    state["last_conf_pct"] = conf_pct
+    save_state(state)
+    append_signal_log(entry)
+
+    entered = False
+    if tx is not None:
+        trade = state.get("trade") or {}
+        try:
+            entered = open_trade(tx, "LONG" if inverted_dir == "UP" else "SHORT", trade, now_ts)
+        except Exception as e:
+            print(f"[30m] Ошибка входа: {e}")
+        state["trade"] = trade
         save_state(state)
-        append_signal_log(entry)
+
+    if send_short_dm(exec_direction, conf_pct):
         print(f"[30m] Sent DM signal: 30м {'↗' if exec_direction == 'UP' else '↘'} {conf_pct}%")
 
 
