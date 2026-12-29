@@ -8298,7 +8298,7 @@
     "direction": "UP",
     "exec_direction": "UP",
     "shadow_inv_direction": "DOWN",
-    "entry_price": 48646.1,
+    "entry_price": 48642.0,
     "conf": 75,
     "mom_pct": 0.418,
     "vol_ratio": 1.3493,
@@ -8319,10 +8319,12 @@
     "reject_reasons": [],
     "outcome": "W",
     "shadow_inv_win": false,
-    "exit_price": 48747.9,
-    "move_pct": 0.2093,
+    "exit_price": 48801.5,
+    "move_pct": 0.3279,
     "is_flat_tie": false,
-    "settled_ts": 1798472151
+    "settled_ts": 1798550750,
+    "settle_v": 2,
+    "tpsl": "TP"
   },
   {
     "ts": 1798489550,
@@ -8336,7 +8338,7 @@
     "direction": "UP",
     "exec_direction": "UP",
     "shadow_inv_direction": "DOWN",
-    "entry_price": 48761.3,
+    "entry_price": 48758.4,
     "conf": 62,
     "mom_pct": 0.1896,
     "vol_ratio": 0.9994,
@@ -8357,10 +8359,12 @@
     "reject_reasons": [],
     "outcome": "L",
     "shadow_inv_win": true,
-    "exit_price": 48540.9,
-    "move_pct": -0.452,
+    "exit_price": 48545.8,
+    "move_pct": -0.436,
     "is_flat_tie": false,
-    "settled_ts": 1798491354
+    "settled_ts": 1798550750,
+    "settle_v": 2,
+    "tpsl": "TP"
   },
   {
     "ts": 1798492856,
@@ -8374,7 +8378,7 @@
     "direction": "UP",
     "exec_direction": "UP",
     "shadow_inv_direction": "DOWN",
-    "entry_price": 48774.4,
+    "entry_price": 48764.0,
     "conf": 90,
     "mom_pct": 0.1952,
     "vol_ratio": 1.7771,
@@ -8395,10 +8399,12 @@
     "reject_reasons": [],
     "outcome": "L",
     "shadow_inv_win": true,
-    "exit_price": 48672.7,
-    "move_pct": -0.2085,
+    "exit_price": 48650.4,
+    "move_pct": -0.233,
     "is_flat_tie": false,
-    "settled_ts": 1798494656
+    "settled_ts": 1798550750,
+    "settle_v": 2,
+    "tpsl": "SL"
   },
   {
     "ts": 1798506657,
@@ -8450,7 +8456,7 @@
     "direction": "UP",
     "exec_direction": "UP",
     "shadow_inv_direction": "DOWN",
-    "entry_price": 48994.9,
+    "entry_price": 49006.2,
     "conf": 69,
     "mom_pct": 0.4706,
     "vol_ratio": 1.8481,
@@ -8471,10 +8477,12 @@
     "reject_reasons": [],
     "outcome": "L",
     "shadow_inv_win": true,
-    "exit_price": 48927.1,
-    "move_pct": -0.1384,
+    "exit_price": 48917.7,
+    "move_pct": -0.1806,
     "is_flat_tie": false,
-    "settled_ts": 1798513284
+    "settled_ts": 1798550750,
+    "settle_v": 2,
+    "tpsl": "SL"
   },
   {
     "ts": 1798522558,
@@ -8488,7 +8496,7 @@
     "direction": "UP",
     "exec_direction": "UP",
     "shadow_inv_direction": "DOWN",
-    "entry_price": 49223.9,
+    "entry_price": 49219.9,
     "conf": 74,
     "mom_pct": 0.1893,
     "vol_ratio": 1.45,
@@ -8509,10 +8517,12 @@
     "reject_reasons": [],
     "outcome": "L",
     "shadow_inv_win": true,
-    "exit_price": 48987.4,
-    "move_pct": -0.4805,
+    "exit_price": 49005.1,
+    "move_pct": -0.4364,
     "is_flat_tie": false,
-    "settled_ts": 1798524659
+    "settled_ts": 1798550750,
+    "settle_v": 2,
+    "tpsl": "TP"
   },
   {
     "ts": 1798532159,
@@ -8564,7 +8574,7 @@
     "direction": "DOWN",
     "exec_direction": "DOWN",
     "shadow_inv_direction": "UP",
-    "entry_price": 48578.3,
+    "entry_price": 48578.5,
     "conf": 69,
     "mom_pct": -0.1435,
     "vol_ratio": 1.2766,
@@ -8585,10 +8595,11 @@
     "reject_reasons": [],
     "outcome": "W",
     "shadow_inv_win": false,
-    "exit_price": 48268.6,
-    "move_pct": -0.6375,
+    "exit_price": 48348.7,
+    "move_pct": -0.473,
     "is_flat_tie": false,
-    "settled_ts": 1798541454
+    "settled_ts": 1798550750,
+    "settle_v": 2
   },
   {
     "ts": 1798542088,
@@ -8640,7 +8651,7 @@
     "direction": "DOWN",
     "exec_direction": "DOWN",
     "shadow_inv_direction": "UP",
-    "entry_price": 48285.8,
+    "entry_price": 48279.2,
     "conf": 80,
     "mom_pct": -0.2706,
     "vol_ratio": 0.982,
@@ -8661,10 +8672,11 @@
     "reject_reasons": [],
     "outcome": "L",
     "shadow_inv_win": true,
-    "exit_price": 48331.5,
-    "move_pct": 0.0946,
+    "exit_price": 48345.4,
+    "move_pct": 0.1371,
     "is_flat_tie": false,
-    "settled_ts": 1798547148
+    "settled_ts": 1798550750,
+    "settle_v": 2
   },
   {
     "ts": 1798550454,
