@@ -181,5 +181,14 @@
     "run_id": "52363979649",
     "meta": {},
     "finished_ts": 1798484531.52168
+  },
+  "2026-12-29:morning:tg_digest": {
+    "status": "sent",
+    "ts": 1798527742.75172,
+    "run_id": "52469148237",
+    "meta": {
+      "slot_type": "morning"
+    },
+    "finished_ts": 1798527742.75172
   }
 }
