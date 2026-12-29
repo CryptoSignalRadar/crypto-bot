@@ -391,8 +391,14 @@ def stats_line(logs):
     n = len(good)
     wr = sum(x["outcome"] == "W" for x in good) / n
     inv = sum(bool(x.get("shadow_inv_win")) for x in good) / n
+    # обратная позиция на фьючерсе с выходом ровно через 30 минут, без тейка и стопа
+    moves = [(-1 if str(x.get("direction")).upper() == "UP" else 1) * float(x["move_pct"]) / 100.0 for x in good]
+    net = [m - FEE_MOVE for m in moves]
+    exposure = MARGIN_PCT * LEVERAGE
     return (f"[30m] Верная статистика: сигналов {n} (ждут {len(rows) - n}) | "
-            f"прямое {wr:.1%} | обратное {inv:.1%}")
+            f"прямое {wr:.1%} | обратное {inv:.1%}\n"
+            f"[30m] Выход через 30 мин: движение в нашу сторону в среднем {sum(moves) / n:+.3%}, комиссия {FEE_MOVE:.2%} | "
+            f"за сделку {sum(net) / n * exposure:+.1%} депозита при 50x | худшая {min(net) * exposure:+.1%}")
 
 
 # ---------------------------------------------------------------- торговля на OKX
