@@ -3359,7 +3359,12 @@
     "settled_ts": 1798550160,
     "is_flat_tie": false,
     "settle_v": 2,
-    "tpsl": "SL"
+    "tpsl": "SL",
+    "grid": {
+      "10": "SL",
+      "20": "SL",
+      "50": "TP"
+    }
   },
   {
     "ts": 1797792947,
@@ -3398,7 +3403,12 @@
     "settled_ts": 1798550160,
     "is_flat_tie": false,
     "settle_v": 2,
-    "tpsl": "TP"
+    "tpsl": "TP",
+    "grid": {
+      "10": "TP",
+      "20": "TP",
+      "50": "TP"
+    }
   },
   {
     "ts": 1797795959,
@@ -3437,7 +3447,12 @@
     "settled_ts": 1798550160,
     "is_flat_tie": false,
     "settle_v": 2,
-    "tpsl": "SL"
+    "tpsl": "SL",
+    "grid": {
+      "10": "SL",
+      "20": "TP",
+      "50": "TP"
+    }
   },
   {
     "ts": 1797798947,
@@ -3548,7 +3563,12 @@
     "settled_ts": 1798550160,
     "is_flat_tie": false,
     "settle_v": 2,
-    "tpsl": "SL"
+    "tpsl": "SL",
+    "grid": {
+      "10": "SL",
+      "20": "SL",
+      "50": "SL"
+    }
   },
   {
     "ts": 1797802265,
@@ -3623,7 +3643,12 @@
     "settled_ts": 1798550160,
     "is_flat_tie": false,
     "settle_v": 2,
-    "tpsl": "SL"
+    "tpsl": "SL",
+    "grid": {
+      "10": "SL",
+      "20": "TP",
+      "50": "TP"
+    }
   },
   {
     "ts": 1797807677,
@@ -3734,7 +3759,12 @@
     "settled_ts": 1798550160,
     "is_flat_tie": false,
     "settle_v": 2,
-    "tpsl": "SL"
+    "tpsl": "SL",
+    "grid": {
+      "10": "SL",
+      "20": "SL",
+      "50": "SL"
+    }
   },
   {
     "ts": 1797813968,
@@ -3809,7 +3839,12 @@
     "settled_ts": 1798550160,
     "is_flat_tie": false,
     "settle_v": 2,
-    "tpsl": "SL"
+    "tpsl": "SL",
+    "grid": {
+      "10": "SL",
+      "20": "SL",
+      "50": "SL"
+    }
   },
   {
     "ts": 1797822087,
@@ -3848,7 +3883,12 @@
     "settled_ts": 1798550160,
     "is_flat_tie": false,
     "settle_v": 2,
-    "tpsl": "TP"
+    "tpsl": "TP",
+    "grid": {
+      "10": "TP",
+      "20": "TP",
+      "50": "TP"
+    }
   },
   {
     "ts": 1797822652,
@@ -3959,7 +3999,12 @@
     "settled_ts": 1798550160,
     "is_flat_tie": false,
     "settle_v": 2,
-    "tpsl": "SL"
+    "tpsl": "SL",
+    "grid": {
+      "10": "SL",
+      "20": "SL",
+      "50": "TP"
+    }
   },
   {
     "ts": 1797834671,
@@ -4034,7 +4079,12 @@
     "settled_ts": 1798550160,
     "is_flat_tie": false,
     "settle_v": 2,
-    "tpsl": "SL"
+    "tpsl": "SL",
+    "grid": {
+      "10": "SL",
+      "20": "SL",
+      "50": "TP"
+    }
   },
   {
     "ts": 1797840962,
@@ -4073,7 +4123,12 @@
     "settled_ts": 1798550160,
     "is_flat_tie": false,
     "settle_v": 2,
-    "tpsl": "SL"
+    "tpsl": "SL",
+    "grid": {
+      "10": "SL",
+      "20": "SL",
+      "50": "SL"
+    }
   },
   {
     "ts": 1797842765,
@@ -4148,7 +4203,12 @@
     "settled_ts": 1798550160,
     "is_flat_tie": false,
     "settle_v": 2,
-    "tpsl": "SL"
+    "tpsl": "SL",
+    "grid": {
+      "10": "SL",
+      "20": "SL",
+      "50": "SL"
+    }
   },
   {
     "ts": 1797843680,
@@ -4259,7 +4319,12 @@
     "settled_ts": 1798550160,
     "is_flat_tie": false,
     "settle_v": 2,
-    "tpsl": "SL"
+    "tpsl": "SL",
+    "grid": {
+      "10": "SL",
+      "20": "SL",
+      "50": "SL"
+    }
   },
   {
     "ts": 1797852665,
@@ -4298,7 +4363,12 @@
     "settled_ts": 1798550160,
     "is_flat_tie": false,
     "settle_v": 2,
-    "tpsl": "SL"
+    "tpsl": "SL",
+    "grid": {
+      "10": "SL",
+      "20": "SL",
+      "50": "TP"
+    }
   },
   {
     "ts": 1797859255,
@@ -4337,7 +4407,12 @@
     "settled_ts": 1798550160,
     "is_flat_tie": false,
     "settle_v": 2,
-    "tpsl": "SL"
+    "tpsl": "SL",
+    "grid": {
+      "10": "SL",
+      "20": "TP",
+      "50": "TP"
+    }
   },
   {
     "ts": 1797863146,
@@ -4376,7 +4451,12 @@
     "settled_ts": 1798550160,
     "is_flat_tie": false,
     "settle_v": 2,
-    "tpsl": "SL"
+    "tpsl": "SL",
+    "grid": {
+      "10": "SL",
+      "20": "SL",
+      "50": "TP"
+    }
   },
   {
     "ts": 1797878455,
@@ -4451,7 +4531,12 @@
     "settled_ts": 1798550160,
     "is_flat_tie": false,
     "settle_v": 2,
-    "tpsl": "SL"
+    "tpsl": "SL",
+    "grid": {
+      "10": "SL",
+      "20": "SL",
+      "50": "TP"
+    }
   },
   {
     "ts": 1797881477,
@@ -4490,7 +4575,12 @@
     "settled_ts": 1798550160,
     "is_flat_tie": false,
     "settle_v": 2,
-    "tpsl": "TP"
+    "tpsl": "TP",
+    "grid": {
+      "10": "TP",
+      "20": "TP",
+      "50": "TP"
+    }
   },
   {
     "ts": 1797885343,
@@ -4529,7 +4619,12 @@
     "settled_ts": 1798550160,
     "is_flat_tie": false,
     "settle_v": 2,
-    "tpsl": "SL"
+    "tpsl": "SL",
+    "grid": {
+      "10": "SL",
+      "20": "TP",
+      "50": "TP"
+    }
   },
   {
     "ts": 1797904900,
@@ -4640,7 +4735,12 @@
     "settled_ts": 1798550160,
     "is_flat_tie": false,
     "settle_v": 2,
-    "tpsl": "SL"
+    "tpsl": "SL",
+    "grid": {
+      "10": "SL",
+      "20": "SL",
+      "50": "TP"
+    }
   },
   {
     "ts": 1797949872,
@@ -4680,7 +4780,12 @@
     "is_flat_tie": false,
     "settled_ts": 1798550160,
     "settle_v": 2,
-    "tpsl": "SL"
+    "tpsl": "SL",
+    "grid": {
+      "10": "SL",
+      "20": "SL",
+      "50": "TP"
+    }
   },
   {
     "ts": 1797954056,
@@ -4720,7 +4825,12 @@
     "is_flat_tie": false,
     "settled_ts": 1798550160,
     "settle_v": 2,
-    "tpsl": "SL"
+    "tpsl": "SL",
+    "grid": {
+      "10": "SL",
+      "20": "TP",
+      "50": "TP"
+    }
   },
   {
     "ts": 1797962485,
@@ -4760,7 +4870,12 @@
     "is_flat_tie": false,
     "settled_ts": 1798550160,
     "settle_v": 2,
-    "tpsl": "SL"
+    "tpsl": "SL",
+    "grid": {
+      "10": "SL",
+      "20": "TP",
+      "50": "TP"
+    }
   },
   {
     "ts": 1797970265,
@@ -4800,7 +4915,12 @@
     "is_flat_tie": false,
     "settled_ts": 1798550160,
     "settle_v": 2,
-    "tpsl": "SL"
+    "tpsl": "SL",
+    "grid": {
+      "10": "SL",
+      "20": "SL",
+      "50": "SL"
+    }
   },
   {
     "ts": 1797992460,
@@ -4954,7 +5074,12 @@
     "is_flat_tie": false,
     "settled_ts": 1798550160,
     "settle_v": 2,
-    "tpsl": "SL"
+    "tpsl": "SL",
+    "grid": {
+      "10": "SL",
+      "20": "SL",
+      "50": "TP"
+    }
   },
   {
     "ts": 1798011953,
@@ -4994,7 +5119,12 @@
     "is_flat_tie": false,
     "settled_ts": 1798550160,
     "settle_v": 2,
-    "tpsl": "TP"
+    "tpsl": "TP",
+    "grid": {
+      "10": "TP",
+      "20": "TP",
+      "50": "TP"
+    }
   },
   {
     "ts": 1798015848,
@@ -5110,7 +5240,12 @@
     "is_flat_tie": false,
     "settled_ts": 1798550160,
     "settle_v": 2,
-    "tpsl": "TP"
+    "tpsl": "TP",
+    "grid": {
+      "10": "TP",
+      "20": "TP",
+      "50": "TP"
+    }
   },
   {
     "ts": 1798037761,
@@ -5150,7 +5285,12 @@
     "is_flat_tie": false,
     "settled_ts": 1798550160,
     "settle_v": 2,
-    "tpsl": "TP"
+    "tpsl": "TP",
+    "grid": {
+      "10": "TP",
+      "20": "TP",
+      "50": "TP"
+    }
   },
   {
     "ts": 1798039564,
@@ -5190,7 +5330,12 @@
     "is_flat_tie": false,
     "settled_ts": 1798550160,
     "settle_v": 2,
-    "tpsl": "TP"
+    "tpsl": "TP",
+    "grid": {
+      "10": "TP",
+      "20": "TP",
+      "50": "TP"
+    }
   },
   {
     "ts": 1798039544,
@@ -5306,7 +5451,12 @@
     "is_flat_tie": false,
     "settled_ts": 1798550160,
     "settle_v": 2,
-    "tpsl": "TP"
+    "tpsl": "TP",
+    "grid": {
+      "10": "TP",
+      "20": "TP",
+      "50": "TP"
+    }
   },
   {
     "ts": 1798048262,
@@ -5346,7 +5496,12 @@
     "is_flat_tie": false,
     "settled_ts": 1798550160,
     "settle_v": 2,
-    "tpsl": "SL"
+    "tpsl": "SL",
+    "grid": {
+      "10": "SL",
+      "20": "TP",
+      "50": "TP"
+    }
   },
   {
     "ts": 1798057253,
@@ -5386,7 +5541,12 @@
     "is_flat_tie": false,
     "settled_ts": 1798550160,
     "settle_v": 2,
-    "tpsl": "SL"
+    "tpsl": "SL",
+    "grid": {
+      "10": "SL",
+      "20": "SL",
+      "50": "TP"
+    }
   },
   {
     "ts": 1798063282,
@@ -5464,7 +5624,12 @@
     "is_flat_tie": false,
     "settled_ts": 1798550160,
     "settle_v": 2,
-    "tpsl": "SL"
+    "tpsl": "SL",
+    "grid": {
+      "10": "SL",
+      "20": "TP",
+      "50": "TP"
+    }
   },
   {
     "ts": 1798076146,
@@ -5542,7 +5707,12 @@
     "is_flat_tie": false,
     "settled_ts": 1798550160,
     "settle_v": 2,
-    "tpsl": "SL"
+    "tpsl": "SL",
+    "grid": {
+      "10": "SL",
+      "20": "TP",
+      "50": "TP"
+    }
   },
   {
     "ts": 1798088159,
@@ -5582,7 +5752,12 @@
     "is_flat_tie": false,
     "settled_ts": 1798550160,
     "settle_v": 2,
-    "tpsl": "SL"
+    "tpsl": "SL",
+    "grid": {
+      "10": "SL",
+      "20": "SL",
+      "50": "SL"
+    }
   },
   {
     "ts": 1798089671,
@@ -5622,7 +5797,12 @@
     "is_flat_tie": false,
     "settled_ts": 1798550160,
     "settle_v": 2,
-    "tpsl": "SL"
+    "tpsl": "SL",
+    "grid": {
+      "10": "SL",
+      "20": "SL",
+      "50": "SL"
+    }
   },
   {
     "ts": 1798092351,
@@ -5700,7 +5880,12 @@
     "is_flat_tie": false,
     "settled_ts": 1798550160,
     "settle_v": 2,
-    "tpsl": "SL"
+    "tpsl": "SL",
+    "grid": {
+      "10": "SL",
+      "20": "SL",
+      "50": "SL"
+    }
   },
   {
     "ts": 1798099279,
@@ -5778,7 +5963,12 @@
     "is_flat_tie": false,
     "settled_ts": 1798550160,
     "settle_v": 2,
-    "tpsl": "SL"
+    "tpsl": "SL",
+    "grid": {
+      "10": "SL",
+      "20": "SL",
+      "50": "SL"
+    }
   },
   {
     "ts": 1798107356,
@@ -5856,7 +6046,12 @@
     "is_flat_tie": false,
     "settled_ts": 1798550160,
     "settle_v": 2,
-    "tpsl": "SL"
+    "tpsl": "SL",
+    "grid": {
+      "10": "SL",
+      "20": "TP",
+      "50": "TP"
+    }
   },
   {
     "ts": 1798111866,
@@ -5934,7 +6129,12 @@
     "is_flat_tie": false,
     "settled_ts": 1798550160,
     "settle_v": 2,
-    "tpsl": "SL"
+    "tpsl": "SL",
+    "grid": {
+      "10": "SL",
+      "20": "TP",
+      "50": "TP"
+    }
   },
   {
     "ts": 1798119086,
