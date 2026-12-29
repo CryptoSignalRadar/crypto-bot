@@ -8924,7 +8924,12 @@
     "is_flat_tie": false,
     "settled_ts": 1798550750,
     "settle_v": 2,
-    "tpsl": "TP"
+    "tpsl": "TP",
+    "grid": {
+      "10": "TP",
+      "20": "TP",
+      "50": "TP"
+    }
   },
   {
     "ts": 1798489550,
