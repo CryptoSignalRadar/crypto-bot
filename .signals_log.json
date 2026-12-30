@@ -9476,7 +9476,12 @@
     "move_pct": -0.1995,
     "is_flat_tie": false,
     "settled_ts": 1798557944,
-    "settle_v": 2
+    "settle_v": 2,
+    "grid": {
+      "10": "SL",
+      "20": "SL",
+      "50": "SL"
+    }
   },
   {
     "ts": 1798558557,
@@ -10094,5 +10099,39 @@
     "move_pct": -0.2071,
     "is_flat_tie": false,
     "settled_ts": 1798641954
+  },
+  {
+    "ts": 1798642268,
+    "eval_ts": 1798644068,
+    "day_utc": "2026-12-30",
+    "hour_utc": 14,
+    "session_tag": "us",
+    "src": "mexc/mexc",
+    "bot": "30m",
+    "horizon_min": 30,
+    "direction": "UP",
+    "exec_direction": "UP",
+    "shadow_inv_direction": "DOWN",
+    "entry_price": 48875.3,
+    "conf": 71,
+    "mom_pct": 0.529,
+    "vol_ratio": 1.5765,
+    "rsi": 55.39,
+    "rng": 0.577,
+    "body_atr": 0.1235,
+    "wick_against_ratio": 0.2844,
+    "wick_for_ratio": 0.6102,
+    "dist_to_ext_atr": 1.6026,
+    "spread_bps": 0.02,
+    "cross_tf_agree": true,
+    "atr_pct": 0.2866,
+    "htf_dir": "UP",
+    "streak_l": 0,
+    "payout_rate": 0.8,
+    "shadow_invert_enabled": true,
+    "filtered_out": false,
+    "reject_reasons": [],
+    "outcome": null,
+    "shadow_inv_win": null
   }
 ]
