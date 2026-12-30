@@ -10112,7 +10112,7 @@
     "direction": "UP",
     "exec_direction": "UP",
     "shadow_inv_direction": "DOWN",
-    "entry_price": 48875.3,
+    "entry_price": 48868.4,
     "conf": 71,
     "mom_pct": 0.529,
     "vol_ratio": 1.5765,
@@ -10131,7 +10131,12 @@
     "shadow_invert_enabled": true,
     "filtered_out": false,
     "reject_reasons": [],
-    "outcome": null,
-    "shadow_inv_win": null
+    "outcome": "W",
+    "shadow_inv_win": false,
+    "exit_price": 49044.6,
+    "move_pct": 0.3606,
+    "is_flat_tie": false,
+    "settled_ts": 1798644342,
+    "settle_v": 2
   }
 ]
