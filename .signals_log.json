@@ -9974,7 +9974,12 @@
     "move_pct": 0.0275,
     "is_flat_tie": false,
     "settled_ts": 1798622158,
-    "settle_v": 2
+    "settle_v": 2,
+    "grid": {
+      "10": "SL",
+      "20": "SL",
+      "50": "TP"
+    }
   },
   {
     "ts": 1798623076,
