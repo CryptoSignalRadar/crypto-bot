@@ -240,5 +240,14 @@
       "slot_type": "morning"
     },
     "finished_ts": 1798700547.35048
+  },
+  "2026-12-31:evening:tg_digest": {
+    "status": "sent",
+    "ts": 1798743738.536099,
+    "run_id": "53021657001",
+    "meta": {
+      "slot_type": "evening"
+    },
+    "finished_ts": 1798743738.536099
   }
 }
