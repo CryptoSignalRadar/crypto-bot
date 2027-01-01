@@ -40,5 +40,11 @@
     "start_equity": 9.95386842463423,
     "peak_equity": 9.95386842463423,
     "consecutive_sl": 0
+  },
+  "2027-01-01": {
+    "date": "2027-01-01",
+    "start_equity": 9.95386842463423,
+    "peak_equity": 9.95386842463423,
+    "consecutive_sl": 0
   }
 }
