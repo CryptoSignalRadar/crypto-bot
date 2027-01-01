@@ -258,5 +258,28 @@
       "slot_type": "morning"
     },
     "finished_ts": 1798786937.802299
+  },
+  "2027-01-01:evening:tg_digest": {
+    "status": "sent",
+    "ts": 1798830132.473809,
+    "run_id": "53184622925",
+    "meta": {
+      "slot_type": "evening"
+    },
+    "finished_ts": 1798830132.473809
+  },
+  "2027-01-01:evening:x_recap": {
+    "status": "sent",
+    "ts": 1798830133.547067,
+    "run_id": "53184622925",
+    "meta": {},
+    "finished_ts": 1798830133.547067
+  },
+  "2027-01-01:evening:tiktok_recap": {
+    "status": "sent",
+    "ts": 1798830134.115132,
+    "run_id": "53184622925",
+    "meta": {},
+    "finished_ts": 1798830134.115132
   }
 }
